@@ -17,6 +17,11 @@
  *   - a2a       — the standalone A2A server: the provider Agent Card and
  *                 JSON-RPC (SendMessage / GetTask / ListTasks / CancelTask /
  *                 SubscribeToTask) under /a2a/agents/<agentId>/.
+ *   - facilitator — the x402 facilitator: Concordium account-ownership
+ *                 verification (Path S) under /identity/. Defaults to same
+ *                 origin (no new env var for Path S); a deployment serving
+ *                 the facilitator elsewhere needs a facilitator base
+ *                 configuration (Phase C).
  *
  * Each service has its own base URL, injected at build time from an env
  * var (web/build.mjs). The rules are explicit and fail-closed:
@@ -45,7 +50,7 @@
  * regression suite (test/website-api-routing.test.mts).
  */
 
-export const API_SERVICES = ['pairing', 'resource', 'a2a'];
+export const API_SERVICES = ['pairing', 'resource', 'a2a', 'facilitator'];
 
 /**
  * Route ownership: [path prefix, owning service]. The longest matching
@@ -77,6 +82,8 @@ export const ROUTE_OWNERSHIP = [
   ['/api/x402/', 'pairing'],
   ['/api/skills', 'pairing'],
   ['/api/a2a/tasks', 'pairing'],
+  // Facilitator (services/facilitator/src/server.ts) — Path S identity verification.
+  ['/identity/', 'facilitator'],
   // Resource server (src/x402/resourceServer.ts, src/discovery/http.ts).
   ['/protected', 'resource'],
   ['/api/services', 'resource'],
@@ -138,17 +145,21 @@ export function resolveServiceBase(value, sameOriginDefault) {
 /**
  * Resolve the full per-service config from the injected values.
  *
- * `injected` is { pairing, resource, a2a, legacy } — the values written by
+ * `injected` is { pairing, resource, a2a, facilitator, legacy } — the values written by
  * web/build.mjs (each a URL, '', '__UNSET__', or a literal placeholder).
  * Throws Error('invalid_api_base_url:<service>') on a malformed value.
  * The legacy single base is used as the resource base only when the
  * resource base itself is not configured.
+ * The facilitator has no injected value in Phase B: an absent value means
+ * same origin (the facilitator is reached behind the same origin), exactly
+ * like pairing's same-origin default. No new env var for Path S.
  */
 export function resolveApiConfig(injected) {
   const src = injected && typeof injected === 'object' ? injected : {};
   let pairing;
   let resource;
   let a2a;
+  let facilitator;
   try {
     pairing = resolveServiceBase(src.pairing, true);
   } catch {
@@ -164,6 +175,11 @@ export function resolveApiConfig(injected) {
   } catch {
     throw new Error('invalid_api_base_url:a2a');
   }
+  try {
+    facilitator = resolveServiceBase(src.facilitator ?? '', true);
+  } catch {
+    throw new Error('invalid_api_base_url:facilitator');
+  }
   // Legacy single base (AGENTTRUST_API_BASE_URL): resource fallback only.
   if (!resource.configured && typeof src.legacy === 'string' && src.legacy.length > 0) {
     if (src.legacy.startsWith(PLACEHOLDER_PREFIX)) {
@@ -174,7 +190,7 @@ export function resolveApiConfig(injected) {
       throw new Error('invalid_api_base_url:resource');
     }
   }
-  return { pairing, resource, a2a };
+  return { pairing, resource, a2a, facilitator };
 }
 
 /**

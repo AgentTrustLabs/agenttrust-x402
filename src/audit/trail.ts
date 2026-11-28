@@ -56,7 +56,13 @@ export type AuditEventType =
   | 'payment.rejected'
   | 'payment.settlement.simulated'
   | 'commerce.access.granted'
-  | 'commerce.access.denied';
+  | 'commerce.access.denied'
+  | 'identity.challenge.issued'
+  | 'identity.verified'
+  | 'identity.rejected'
+  | 'identity.expired'
+  | 'identity.revoked'
+  | 'identity.gate.denied';
 
 export type AuditOutcome = 'PASS' | 'FAIL' | 'INCONCLUSIVE' | 'NOT_TESTED' | 'INFO';
 

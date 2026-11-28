@@ -17,6 +17,15 @@
  * session is validated through `GET /api/session` before the UI ever shows
  * an authenticated state.
  *
+ * Path S owner-identity verification (`verifyOwnerIdentity`, after a
+ * successful owner connect) is a separate, explicit step on top of the
+ * flow above — it is NOT part of connect(): the wallet signs a second,
+ * backend-issued challenge bound to (account, agentTokenId, role,
+ * network) and the facilitator verifies it (`/identity/*`). It proves
+ * control of the account only and grants nothing. It does NOT depend on
+ * the pairing session (the website↔pairing-server session contract is
+ * broken at main — audit A2, still open).
+ *
  * The bearer credential lives in memory only (a closure variable). It is
  * never written to localStorage, sessionStorage, IndexedDB, a URL, a log,
  * or page markup, never persists across a page refresh, and is sent only
@@ -34,6 +43,12 @@
  * a fake provider detector and a fake fetch, so no real extension is needed
  * for the unit/integration suites.
  */
+
+// Path S owner-identity verification client (pure, no DOM).
+import {
+  verifyOwnerIdentity as runIdentityVerification,
+  fetchIdentityStatus,
+} from './identity-verify.mjs';
 
 // ── States ──────────────────────────────────────────────────────────────────
 // unavailable: no extension detected (or the helper script is missing).
@@ -76,6 +91,7 @@ export const WalletErrors = Object.freeze({
   SESSION_UNAVAILABLE: 'session_unavailable',
   SESSION_VALIDATION_FAILED: 'session_validation_failed',
   REVOKE_FAILED: 'revoke_failed',
+  IDENTITY_REQUIRES_CONNECTION: 'identity_requires_connection',
 });
 
 function defaultDetectProvider(timeoutMs) {
@@ -93,6 +109,8 @@ function defaultDetectProvider(timeoutMs) {
  *
  * @param {object} opts
  * @param {string} [opts.apiBase=''] API origin; '' means same origin.
+ * @param {string} [opts.identityApiBase] facilitator origin for /identity/*;
+ *        defaults to `apiBase` (same origin when empty).
  * @param {function} [opts.fetchFn] fetch implementation (default: global fetch).
  * @param {function} [opts.detectProvider] provider detector (default: the official helper).
  * @param {number} [opts.timeoutMs=5000] provider-detection timeout.
@@ -104,6 +122,7 @@ function defaultDetectProvider(timeoutMs) {
  */
 export function createWalletConnection(opts = {}) {
   const apiBase = (opts.apiBase ?? '').replace(/\/+$/, '');
+  const identityApiBase = (opts.identityApiBase ?? opts.apiBase ?? '').replace(/\/+$/, '');
   const pairOnConnect = opts.pairOnConnect !== false;
   const fetchFn =
     opts.fetchFn ?? (typeof globalThis !== 'undefined' ? globalThis.fetch?.bind(globalThis) : undefined);
@@ -133,6 +152,15 @@ export function createWalletConnection(opts = {}) {
   let revocation = null;
   /** @type {{ message: string; expiresAt: number } | null} */
   let challenge = null;
+  /**
+   * Outcome of the last Path S owner-identity verification for the
+   * connected account: null (never attempted) or
+   * { status, role, agentTokenId, verifiedAt, verificationExpiresAt,
+   *   lastError, explanation }. VERIFIED proves control of the account
+   * only — it grants no permission and changes no authorization state.
+   * The record itself lives on the facilitator; this is display state.
+   */
+  let identity = null;
   const listeners = [];
 
   const apiUrl = (path) => (apiBase ? apiBase + path : path);
@@ -145,6 +173,7 @@ export function createWalletConnection(opts = {}) {
       wallet: wallet ? { ...wallet } : null,
       session: session ? { ...session } : null,
       challenge: challenge ? { ...challenge } : null,
+      identity: identity ? { ...identity } : null,
       revocation,
       // The credential is deliberately absent: the UI never sees it.
       hasCredential: credential !== null,
@@ -628,6 +657,7 @@ export function createWalletConnection(opts = {}) {
     }
     clearCredential();
     challenge = null;
+    identity = null;
     unsubscribeEvents();
     // The Browser Wallet provides no dApp disconnect method: the extension
     // itself stays connected. Only this site's session is revoked/cleared.
@@ -648,6 +678,91 @@ export function createWalletConnection(opts = {}) {
     return validateSession();
   }
 
+  /**
+   * Path S owner-identity verification — an explicit step AFTER a
+   * successful owner connect. The connect flow above is untouched: this
+   * never runs inside connect() and never changes the wallet state
+   * machine; it only updates `identity` in the context and re-renders.
+   *
+   * Requires a connected wallet (`session-active`, or
+   * `connected-unverified` for owner-only connections). Binds the proof
+   * to (account, agentTokenId, role, network) — never to the pairing
+   * session, which is broken at main (audit A2, still open). A VERIFIED
+   * result proves control of the account only; it grants nothing.
+   */
+  async function verifyOwnerIdentity({ agentTokenId, role }) {
+    if (!provider || !wallet) {
+      identity = {
+        status: 'UNVERIFIED',
+        role: role ?? null,
+        agentTokenId: agentTokenId ?? null,
+        verifiedAt: null,
+        verificationExpiresAt: null,
+        lastError: WalletErrors.IDENTITY_REQUIRES_CONNECTION,
+        explanation: 'Connect the owner wallet first.',
+      };
+      onStateChange(state, context());
+      return false;
+    }
+    if (state !== 'session-active' && state !== 'connected-unverified') {
+      identity = {
+        status: 'UNVERIFIED',
+        role: role ?? null,
+        agentTokenId: agentTokenId ?? null,
+        verifiedAt: null,
+        verificationExpiresAt: null,
+        lastError: WalletErrors.IDENTITY_REQUIRES_CONNECTION,
+        explanation: 'Connect the owner wallet first.',
+      };
+      onStateChange(state, context());
+      return false;
+    }
+    const out = await runIdentityVerification({
+      fetchFn,
+      base: identityApiBase,
+      provider,
+      account: wallet.account,
+      agentTokenId,
+      role,
+    });
+    identity = {
+      status: out.status,
+      role: role ?? null,
+      agentTokenId: agentTokenId ?? null,
+      verifiedAt: out.verifiedAt ?? null,
+      verificationExpiresAt: out.verificationExpiresAt ?? null,
+      lastError: out.ok ? null : (out.reasonCode ?? 'identity_failed'),
+      explanation: out.explanation ?? null,
+    };
+    onStateChange(state, context());
+    return out.ok;
+  }
+
+  /** Re-read the facilitator's verification status for this account. */
+  async function refreshIdentityStatus({ agentTokenId }) {
+    if (!wallet) return false;
+    try {
+      const { status, body } = await fetchIdentityStatus(fetchFn, identityApiBase, {
+        account: wallet.account,
+        agentTokenId,
+      });
+      if (status !== 200 || !body || typeof body.status !== 'string') return false;
+      identity = {
+        status: body.status,
+        role: body.role ?? identity?.role ?? null,
+        agentTokenId,
+        verifiedAt: body.verifiedAt ?? null,
+        verificationExpiresAt: body.verificationExpiresAt ?? null,
+        lastError: body.reasonCode ?? null,
+        explanation: identity?.explanation ?? null,
+      };
+      onStateChange(state, context());
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
   /** Remove all event listeners and clear the credential. */
   function dispose() {
     unsubscribeEvents();
@@ -655,6 +770,7 @@ export function createWalletConnection(opts = {}) {
     provider = null;
     wallet = null;
     challenge = null;
+    identity = null;
     revocation = null;
     setState('disconnected');
   }
@@ -674,6 +790,8 @@ export function createWalletConnection(opts = {}) {
     disconnect,
     refreshSession,
     validateSession,
+    verifyOwnerIdentity,
+    refreshIdentityStatus,
     authenticatedJson,
     dispose,
     getState,
@@ -824,6 +942,16 @@ export function bindWalletUI(els, opts = {}) {
       if (ctx.revocation) {
         lines.push(`Server revocation: ${ctx.revocation}`);
       }
+      if (ctx.identity) {
+        lines.push(`Identity: ${ctx.identity.status}`);
+        if (ctx.identity.role) lines.push(`Identity role: ${ctx.identity.role}`);
+        if (ctx.identity.verifiedAt) lines.push(`Identity verified: ${ctx.identity.verifiedAt}`);
+        if (ctx.identity.verificationExpiresAt) {
+          lines.push(`Identity expires: ${ctx.identity.verificationExpiresAt}`);
+        }
+        if (ctx.identity.lastError) lines.push(`Identity error: ${ctx.identity.lastError}`);
+        if (ctx.identity.explanation) lines.push(ctx.identity.explanation);
+      }
       if (state === 'session-active') {
         lines.push('The wallet extension stays connected; only this site\u2019s session is revoked on Disconnect.');
       }
@@ -839,6 +967,7 @@ export function bindWalletUI(els, opts = {}) {
     apiBase:
       opts.apiBase ??
       (typeof globalThis !== 'undefined' ? globalThis.window?.AGENTTRUST_API_BASE_URL ?? '' : ''),
+    identityApiBase: opts.identityApiBase,
     timeoutMs: opts.timeoutMs,
     fetchFn: opts.fetchFn,
     detectProvider: opts.detectProvider,

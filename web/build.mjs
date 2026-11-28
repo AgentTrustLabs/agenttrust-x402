@@ -20,7 +20,8 @@
 // + dist/hero.webp (landing hero) + dist/three.module.js (vendored, already in web/)
 // + dist/wallet-connect.mjs + dist/concordiumHelpers.min.js (vendored,
 // official Concordium Browser Wallet helper 3.3.0)
-// + dist/api-routing.mjs + dist/a2a-client.mjs (website modules).
+// + dist/api-routing.mjs + dist/a2a-client.mjs (website modules)
+// + dist/identity-verify.mjs (Path S account-ownership verification client).
 // The base URLs are public API origins; no secrets are involved, and the
 // build reads only this directory.
 import { copyFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
@@ -79,6 +80,7 @@ copyFileSync(join(root, 'wallet-connect.mjs'), join(root, 'dist', 'wallet-connec
 copyFileSync(join(root, 'concordiumHelpers.min.js'), join(root, 'dist', 'concordiumHelpers.min.js'));
 copyFileSync(join(root, 'api-routing.mjs'), join(root, 'dist', 'api-routing.mjs'));
 copyFileSync(join(root, 'a2a-client.mjs'), join(root, 'dist', 'a2a-client.mjs'));
+copyFileSync(join(root, 'identity-verify.mjs'), join(root, 'dist', 'identity-verify.mjs'));
 console.log('built dist/index.html (landing)');
 console.log(`built dist/app.html (pairing: ${pairingBase || '(same origin)'}, resource: ${resourceBase || legacyBase || '(not configured)'}, a2a: ${a2aBase || '(not configured)'})`);
 console.log('built dist/hero.webp');
@@ -87,3 +89,4 @@ console.log('built dist/wallet-connect.mjs (vendored)');
 console.log('built dist/concordiumHelpers.min.js (vendored, official helper 3.3.0)');
 console.log('built dist/api-routing.mjs (API service routing layer)');
 console.log('built dist/a2a-client.mjs (A2A client)');
+console.log('built dist/identity-verify.mjs (Path S identity verification client)');

@@ -1,0 +1,215 @@
+/**
+ * AgentTrust website — Concordium account-ownership verification (Path S).
+ *
+ * Pure module (no DOM, no global fetch): the caller injects fetch and the
+ * wallet provider. Shared by the website and the regression suite.
+ *
+ * Flow: POST /identity/challenge {account, agentTokenId, role} → the
+ * Browser Wallet signs the returned challenge text with `signMessage` →
+ * POST /identity/verify-signature {challengeId, account, signature} →
+ * GET /identity/status shows the result.
+ *
+ * What this proves: the human holds the private key of the named account.
+ * What it does NOT prove: any identity attribute, KYC status, or "verified
+ * human". Signature proof is NOT identity verification (Concordium docs).
+ * What it grants: nothing — VERIFIED changes no permission, grant,
+ * operator, transaction authorization, or payment recipient.
+ *
+ * Session independence: challenges bind to (account, agentTokenId, role,
+ * network), NOT to a website session. The website↔pairing-server session
+ * contract is broken at main (audit §1 condition 3 / Phase A item A2,
+ * still open) and Path S is deliberately designed not to depend on it.
+ * Only sign on wallet.sabokun.my.id, and only the exact challenge text
+ * the backend issued for the account + agent + role shown.
+ */
+
+export const IDENTITY_NETWORK = 'ccd:4221332d34e1694168c2a0c0b3fd0f27';
+
+export const IDENTITY_STATUSES = Object.freeze([
+  'UNVERIFIED',
+  'PENDING',
+  'VERIFIED',
+  'REJECTED',
+  'EXPIRED',
+]);
+
+/**
+ * User-facing explanation for an identity failure reason code, plus the
+ * standing limit of what a signature proof is. Never includes a secret,
+ * a signature, or personal data.
+ */
+export function explainIdentityFailure(reasonCode) {
+  switch (reasonCode) {
+    case 'unbindable_account':
+      return 'This account cannot be verified as an owner: it is a payment recipient or sponsor, not a token owner or operator.';
+    case 'role_account_mismatch':
+      return 'This account does not hold that role for this agent. Check the agent and role, then try the account that holds it.';
+    case 'unknown_agent':
+      return 'Unknown agent. Only agents 1004 and 1500 can be verified.';
+    case 'invalid_role':
+      return 'Unknown role. Use "token-owner" or "operator".';
+    case 'invalid_account':
+      return 'That is not a valid Concordium account address.';
+    case 'challenge_expired':
+      return 'The challenge expired. Request a new one and sign it promptly (challenges live 90 seconds).';
+    case 'verification_expired':
+      return 'The verification expired. Verify again to renew it.';
+    case 'challenge_used':
+    case 'unknown_challenge':
+      return 'This challenge was already used or is unknown. Request a new one.';
+    case 'account_mismatch':
+      return 'The challenge was issued for a different account. Sign with the account shown in the challenge.';
+    case 'invalid_signature':
+      return 'The signature does not match this account. Sign the exact challenge text shown, with the account shown.';
+    case 'account_not_found':
+      return 'The account was not found on Concordium Testnet.';
+    case 'account_info_unavailable':
+      return 'The facilitator could not reach the Testnet node. Try again later — nothing was verified.';
+    case 'rate_limited':
+      return 'Too many challenges requested. Wait a minute and try again.';
+    case 'unsupported_network':
+      return 'Only Concordium Testnet is supported.';
+    default:
+      return 'Verification failed. Request a new challenge and try again.';
+  }
+}
+
+export const IDENTITY_LIMITS =
+  'Verification proves control of the account only. It does not grant spending permission, change the operator, authorize transactions, or change the payment recipient. It is not Concordium ID / KYC verification.';
+
+/**
+ * Minimal fetch helper: POST/GET JSON with a bounded timeout. Throws
+ * Error('api_unreachable') / Error('request_timeout') like api-routing.
+ */
+async function identityJson(fetchImpl, base, path, init, timeoutMs = 10000) {
+  const doFetch = typeof fetchImpl === 'function' ? fetchImpl : fetch;
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+  try {
+    const res = await doFetch((base ?? '') + path, { ...(init || {}), signal: ctrl.signal });
+    let body = null;
+    try {
+      body = await res.json();
+    } catch {
+      body = null;
+    }
+    return { status: res.status, body };
+  } catch (err) {
+    if (err && err.name === 'AbortError') throw new Error('request_timeout');
+    throw new Error('api_unreachable');
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/** POST /identity/challenge — returns { status, body } (body has challengeId/challenge/expiresAt on 200). */
+export async function requestIdentityChallenge(fetchImpl, base, { account, agentTokenId, role }) {
+  return identityJson(fetchImpl, base, '/identity/challenge', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ account, agentTokenId, role }),
+  });
+}
+
+/** POST /identity/verify-signature — returns { status, body } (body has status VERIFIED/REJECTED). */
+export async function submitIdentitySignature(fetchImpl, base, { challengeId, account, signature }) {
+  return identityJson(fetchImpl, base, '/identity/verify-signature', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ challengeId, account, signature }),
+  });
+}
+
+/** GET /identity/status — returns { status, body } (body has status + verifiedAt/verificationExpiresAt when VERIFIED). */
+export async function fetchIdentityStatus(fetchImpl, base, { account, agentTokenId, role }) {
+  const qs = new URLSearchParams({ account, agentTokenId: String(agentTokenId) });
+  if (role) qs.set('role', role);
+  return identityJson(fetchImpl, base, `/identity/status?${qs.toString()}`, { method: 'GET' });
+}
+
+/**
+ * Full Path S flow for a connected wallet provider:
+ * challenge → provider.signMessage(account, challenge) → verify → status.
+ *
+ * `provider` is the Concordium Browser Wallet provider (its own
+ * `signMessage` method — the same call the pairing flow uses). Returns
+ * `{ ok, status, verifiedAt?, verificationExpiresAt?, reasonCode?,
+ * explanation }`. Never throws for an expected failure (bad challenge,
+ * rejected signature, failed verification); only transport errors throw.
+ */
+export async function verifyOwnerIdentity({
+  fetchImpl,
+  base = '',
+  provider,
+  account,
+  agentTokenId,
+  role,
+}) {
+  if (!provider || typeof provider.signMessage !== 'function') {
+    return {
+      ok: false,
+      status: 'REJECTED',
+      reasonCode: 'invalid_request',
+      explanation: 'No wallet provider with signMessage is available.',
+    };
+  }
+  let challengeRes;
+  try {
+    challengeRes = await requestIdentityChallenge(fetchImpl, base, { account, agentTokenId, role });
+  } catch (err) {
+    return {
+      ok: false,
+      status: 'REJECTED',
+      reasonCode: 'api_unreachable',
+      explanation: err instanceof Error ? err.message : 'api_unreachable',
+    };
+  }
+  if (challengeRes.status !== 200 || !challengeRes.body || typeof challengeRes.body.challenge !== 'string') {
+    const reasonCode = challengeRes.body?.reasonCode ?? 'invalid_request';
+    return {
+      ok: false,
+      status: 'REJECTED',
+      reasonCode,
+      explanation: explainIdentityFailure(reasonCode),
+    };
+  }
+  const { challengeId, challenge } = challengeRes.body;
+  let signature;
+  try {
+    signature = await provider.signMessage(account, challenge);
+  } catch {
+    return {
+      ok: false,
+      status: 'REJECTED',
+      reasonCode: 'invalid_signature',
+      explanation: 'The signature was rejected in the wallet. Nothing was verified.',
+    };
+  }
+  let verifyRes;
+  try {
+    verifyRes = await submitIdentitySignature(fetchImpl, base, { challengeId, account, signature });
+  } catch (err) {
+    return {
+      ok: false,
+      status: 'REJECTED',
+      reasonCode: 'api_unreachable',
+      explanation: err instanceof Error ? err.message : 'api_unreachable',
+    };
+  }
+  if (verifyRes.status === 200 && verifyRes.body?.status === 'VERIFIED') {
+    return {
+      ok: true,
+      status: 'VERIFIED',
+      verifiedAt: verifyRes.body.verifiedAt ?? null,
+      verificationExpiresAt: verifyRes.body.verificationExpiresAt ?? null,
+      explanation: IDENTITY_LIMITS,
+    };
+  }
+  const reasonCode = verifyRes.body?.reasonCode ?? 'invalid_signature';
+  return {
+    ok: false,
+    status: 'REJECTED',
+    reasonCode,
+    explanation: explainIdentityFailure(reasonCode),
+  };
+}

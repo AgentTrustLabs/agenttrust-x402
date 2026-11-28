@@ -148,6 +148,19 @@ export interface FacilitatorConfig {
   recoverOnStartup: boolean;
   /** Bounded timeout for the startup recovery pass (ms). Default 30_000. */
   startupRecoveryTimeoutMs: number;
+  /**
+   * Path S identity verification (Concordium account-ownership proof).
+   *
+   * - `identityChallengeTtlSeconds`: challenge lifetime, seconds. Default 90
+   *   (docs recommend 60–90).
+   * - `identityVerificationTtlDays`: how long a VERIFIED status lasts, days.
+   *   Default 90 (Phase A decision pending — recorded here, not decided here).
+   * - `identityChallengesPerMinute`: per-account challenge rate limit.
+   *   Default 5.
+   */
+  identityChallengeTtlSeconds: number;
+  identityVerificationTtlDays: number;
+  identityChallengesPerMinute: number;
 }
 
 export type EvidenceMode = 'none' | 'fixture' | 'grpc';
@@ -505,6 +518,20 @@ export function loadConfig(env: Record<string, string | undefined>): Facilitator
     throw new ConfigurationError('FACILITATOR_STARTUP_RECOVERY_TIMEOUT_MS must be a positive number');
   }
 
+  // ── Path S identity verification ───────────────────────────────────
+  const identityChallengeTtlSeconds = Number(env['FACILITATOR_IDENTITY_CHALLENGE_TTL_SECONDS'] ?? 90);
+  const identityVerificationTtlDays = Number(env['FACILITATOR_IDENTITY_VERIFICATION_TTL_DAYS'] ?? 90);
+  const identityChallengesPerMinute = Number(env['FACILITATOR_IDENTITY_CHALLENGES_PER_MINUTE'] ?? 5);
+  for (const [name, v, lo, hi] of [
+    ['FACILITATOR_IDENTITY_CHALLENGE_TTL_SECONDS', identityChallengeTtlSeconds, 10, 600],
+    ['FACILITATOR_IDENTITY_VERIFICATION_TTL_DAYS', identityVerificationTtlDays, 1, 365],
+    ['FACILITATOR_IDENTITY_CHALLENGES_PER_MINUTE', identityChallengesPerMinute, 1, 60],
+  ] as const) {
+    if (!Number.isInteger(v) || v < lo || v > hi) {
+      throw new ConfigurationError(`${name} must be an integer between ${lo} and ${hi}`);
+    }
+  }
+
   return {
     mode,
     host,
@@ -537,5 +564,8 @@ export function loadConfig(env: Record<string, string | undefined>): Facilitator
     sponsorWalletFile,
     recoverOnStartup,
     startupRecoveryTimeoutMs,
+    identityChallengeTtlSeconds,
+    identityVerificationTtlDays,
+    identityChallengesPerMinute,
   };
 }

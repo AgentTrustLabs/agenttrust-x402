@@ -14,8 +14,9 @@
 
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { fileURLToPath } from 'node:url';
-import { statSync, realpathSync } from 'node:fs';
+import { appendFileSync, statSync, realpathSync } from 'node:fs';
 import { dirname } from 'node:path';
+import type { AccountInfo } from '@concordium/web-sdk';
 import { ConcordiumGRPCNodeClient, credentials } from '@concordium/web-sdk/nodejs';
 import { loadConfig, ConfigurationError } from './config.js';
 import { GrpcAccountInfoProvider } from './grpcAccountInfoProvider.js';
@@ -34,6 +35,18 @@ import { getPaymentDetail } from './paymentDetail.js';
 import { FixtureEvidenceVerifier, type EvidenceVerifier } from './evidence.js';
 import { ConcordiumEvidenceVerifier, type ConcordiumStatusClient } from './concordiumEvidence.js';
 import type { FacilitatorConfig } from './config.js';
+import {
+  IdentityService,
+  type IdentityAuditSink,
+} from './identity/signatureProof.js';
+import {
+  InMemoryIdentityChallengeStore,
+  JsonFileIdentityChallengeStore,
+} from './identity/challengeStore.js';
+import {
+  InMemoryVerificationRecordStore,
+  JsonFileVerificationRecordStore,
+} from './identity/verificationRecordStore.js';
 
 const MAX_BODY_BYTES = 256 * 1024;
 
@@ -99,6 +112,8 @@ function json(res: ServerResponse, status: number, body: unknown): void {
 export interface StartedFacilitator {
   url: string;
   core: FacilitatorCore;
+  /** Path S identity service (challenge → verify → status). */
+  identity: IdentityService;
   close: () => Promise<void>;
 }
 
@@ -278,6 +293,14 @@ export async function startFacilitator(
      * exercise ownership/permission checks without real secret material on disk.
      */
     walletFileInspector?: (path: string) => WalletFileInspection;
+    /**
+     * TEST ONLY: override the fresh account-info lookup Path S verification
+     * uses (`getAccountInfo` against the Testnet node). Lets tests exercise
+     * the identity routes without contacting a node.
+     */
+    identityAccountInfoProvider?: (account: string) => Promise<AccountInfo | null>;
+    /** TEST ONLY: replace the whole Path S identity service. */
+    identityService?: IdentityService;
   } = {},
 ): Promise<StartedFacilitator> {
   const config = loadConfig(env);
@@ -483,6 +506,13 @@ export async function startFacilitator(
   const verifier = opts.verifier ?? (await buildVerifier(config));
   const reconciler = new ReconciliationService({ repository: core.store, verifier });
 
+  // Path S identity verification (Concordium account-ownership proof).
+  // Deliberately independent of the website↔pairing-server session
+  // contract (broken at main, audit A2, still open): challenges bind to
+  // (account, agentTokenId, role, network), never to a session. VERIFIED
+  // grants nothing — the owner gate is Phase C scope, not built here.
+  const identity = buildIdentityService(config, opts);
+
   const server = createServer((req, res) => {
     void (async () => {
       const url = req.url ?? '/';
@@ -605,6 +635,82 @@ export async function startFacilitator(
         });
         return;
       }
+      // ── Path S identity verification ───────────────────────────────
+      // POST /identity/challenge, POST /identity/verify-signature,
+      // GET /identity/status. Testnet only; VERIFIED proves control over
+      // the verified account and grants nothing.
+      if (method === 'POST' && url === '/identity/challenge') {
+        const body = await readBody(req);
+        if (!body.ok) {
+          json(res, body.status, { ok: false, error: 'invalid_request', reasonCode: 'invalid_request', message: body.message });
+          return;
+        }
+        const b = body.value as { account?: unknown; agentTokenId?: unknown; role?: unknown; network?: unknown };
+        if (typeof b !== 'object' || b === null) {
+          json(res, 400, { ok: false, error: 'invalid_request', reasonCode: 'invalid_request' });
+          return;
+        }
+        const out = identity.issueChallenge(
+          b.account,
+          b.agentTokenId,
+          b.role,
+          typeof b.network === 'string' ? b.network : undefined,
+        );
+        if (!out.ok) {
+          json(res, out.status, {
+            ok: false,
+            error: out.status === 429 ? 'rate_limited' : 'invalid_request',
+            reasonCode: out.reasonCode,
+          });
+          return;
+        }
+        json(res, 200, { ok: true, challengeId: out.challengeId, challenge: out.challenge, expiresAt: out.expiresAt });
+        return;
+      }
+      if (method === 'POST' && url === '/identity/verify-signature') {
+        const body = await readBody(req);
+        if (!body.ok) {
+          json(res, body.status, { ok: false, error: 'invalid_request', reasonCode: 'invalid_request', message: body.message });
+          return;
+        }
+        const b = body.value as { challengeId?: unknown; account?: unknown; signature?: unknown };
+        if (typeof b !== 'object' || b === null) {
+          json(res, 400, { ok: false, error: 'invalid_request', reasonCode: 'invalid_request' });
+          return;
+        }
+        const out = await identity.verifySignature(b.challengeId, b.account, b.signature);
+        if (!out.ok) {
+          json(res, out.status, {
+            ok: false,
+            status: 'REJECTED',
+            error:
+              out.status === 401
+                ? 'invalid_signature'
+                : out.status === 503
+                  ? 'account_info_unavailable'
+                  : 'invalid_request',
+            reasonCode: out.reasonCode,
+          });
+          return;
+        }
+        json(res, 200, { ok: true, status: 'VERIFIED', verifiedAt: out.verifiedAt, verificationExpiresAt: out.verificationExpiresAt });
+        return;
+      }
+      if (method === 'GET' && (url === '/identity/status' || url.startsWith('/identity/status?'))) {
+        const qs = new URLSearchParams(url.includes('?') ? url.slice(url.indexOf('?') + 1) : '');
+        const account = qs.get('account');
+        const agentRaw = qs.get('agentTokenId');
+        const role = qs.get('role');
+        if (!account || !agentRaw || !/^\d+$/.test(agentRaw)) {
+          json(res, 400, { ok: false, error: 'invalid_request', reasonCode: 'invalid_request' });
+          return;
+        }
+        json(res, 200, {
+          ok: true,
+          ...identity.getStatus(account, Number(agentRaw), role ?? undefined),
+        });
+        return;
+      }
       if (method === 'GET' && url.startsWith('/payment/')) {
         // Read-only payment detail: the stored record + a fresh live
         // observation of the recorded transaction hash. No state is
@@ -663,8 +769,82 @@ export async function startFacilitator(
   return {
     url: `http://${config.host === '::1' ? '[::1]' : config.host}:${port}`,
     core,
+    identity,
     close: () => new Promise<void>(resolve => server.close(() => resolve())),
   };
+}
+
+// ─── Path S identity service construction ──────────────────────────────
+/**
+ * Identity audit sink: one JSON line per identity event, appended to
+ * `<dbPath>.identity-audit.jsonl` for a durable facilitator, a no-op for
+ * `:memory:` (tests). A write failure must never fail a verification, so
+ * it is swallowed. The hash-chained trail in `src/audit/trail.ts` accepts
+ * the same event-type strings for gateway-side recording (Phase C).
+ */
+function createIdentityAuditSink(dbPath: string): IdentityAuditSink {
+  if (dbPath === ':memory:') return () => {};
+  const file = `${dbPath}.identity-audit.jsonl`;
+  return (event) => {
+    try {
+      appendFileSync(file, JSON.stringify({ ts: new Date().toISOString(), ...event }) + '\n');
+    } catch {
+      // Audit write failure must not fail the verification itself.
+    }
+  };
+}
+
+/**
+ * Build the Path S identity service.
+ *
+ * Stores are durable (JSON files beside the settlement database) when the
+ * facilitator runs with a durable `dbPath`, in-memory otherwise. The
+ * account-info lookup is fresh gRPC when a node is configured, the
+ * injected test provider when one is supplied, and absent otherwise —
+ * in which case verification answers 503 (fail-closed), never VERIFIED.
+ */
+function buildIdentityService(
+  config: FacilitatorConfig,
+  opts: {
+    identityAccountInfoProvider?: (account: string) => Promise<AccountInfo | null>;
+    identityService?: IdentityService;
+  },
+): IdentityService {
+  if (opts.identityService) return opts.identityService;
+  const durable = config.dbPath !== ':memory:';
+  const challengeStore = durable
+    ? new JsonFileIdentityChallengeStore(`${config.dbPath}.identity-challenges.json`)
+    : new InMemoryIdentityChallengeStore();
+  const recordStore = durable
+    ? new JsonFileVerificationRecordStore(`${config.dbPath}.identity-records.json`)
+    : new InMemoryVerificationRecordStore();
+
+  let accountInfo: ((account: string) => Promise<AccountInfo | null>) | undefined;
+  if (opts.identityAccountInfoProvider) {
+    accountInfo = opts.identityAccountInfoProvider;
+  } else if (config.nodeHost !== null && config.nodePort !== null) {
+    // Repo's existing Testnet node config (grpc.testnet.concordium.com:20000).
+    // The 20000-vs-20001 port tension (audit §5g item 7) is unresolved.
+    const provider = new GrpcAccountInfoProvider({
+      host: config.nodeHost,
+      port: config.nodePort,
+      useTls: config.nodeUseTls,
+      network: config.network,
+      timeoutMs: config.senderVerificationTimeoutMs,
+    });
+    accountInfo = (account: string) => provider.getAccountInfo(account, config.network);
+  }
+
+  return new IdentityService({
+    network: config.network,
+    challengeTtlSeconds: config.identityChallengeTtlSeconds,
+    verificationTtlDays: config.identityVerificationTtlDays,
+    challengesPerMinute: config.identityChallengesPerMinute,
+    challengeStore,
+    recordStore,
+    ...(accountInfo ? { accountInfo } : {}),
+    audit: createIdentityAuditSink(config.dbPath),
+  });
 }
 
 // ─── verifier construction ─────────────────────────────────────────────

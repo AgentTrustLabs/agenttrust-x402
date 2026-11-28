@@ -33,6 +33,12 @@ const EVENT_TYPES: readonly string[] = [
   'payment.settlement.simulated',
   'commerce.access.granted',
   'commerce.access.denied',
+  'identity.challenge.issued',
+  'identity.verified',
+  'identity.rejected',
+  'identity.expired',
+  'identity.revoked',
+  'identity.gate.denied',
 ];
 
 const OUTCOMES: readonly string[] = ['PASS', 'FAIL', 'INCONCLUSIVE', 'NOT_TESTED', 'INFO'];
