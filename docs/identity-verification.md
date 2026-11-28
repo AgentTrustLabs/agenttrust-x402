@@ -128,6 +128,7 @@ Run one suite at a time from the repo root:
 ```sh
 node node_modules/tsx/dist/cli.mjs test/identity-signature-proof.test.mts
 node node_modules/tsx/dist/cli.mjs test/identity-challenge-replay.test.mts
+node node_modules/tsx/dist/cli.mjs test/identity-negative-cases.test.mts
 ```
 
 - `identity-signature-proof` — happy path; wrong-account signature →
@@ -138,3 +139,11 @@ node node_modules/tsx/dist/cli.mjs test/identity-challenge-replay.test.mts
 - `identity-challenge-replay` — replay used challenge → 400; older of
   two challenges → 400; cross-network mainnet CAIP-2 → 400; wrong
   account → 400; rate limit → 429.
+- `identity-negative-cases` — storage failure → throw / HTTP 500, status
+  stays UNVERIFIED, corrupt store files start empty; backend unavailable
+  → 503 `account_info_unavailable` (no provider, throwing provider),
+  challenge not consumed, unknown account → 401; unauthorized status
+  modification → no status-write route (404), forged challenge id → 400,
+  failed re-verification cannot downgrade live VERIFIED, illegal state
+  transitions throw; wrong-token isolation (VERIFIED for 1004 never
+  leaks to 1500).
