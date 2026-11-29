@@ -2716,6 +2716,80 @@
       gap: 10px;
     }
 
+    /* Wallet page: the main summary must never force horizontal overflow.
+       At 360px the card measured 419px wide (73px overflow) because grid
+       children default to min-width:auto (min-content) and the diagnostic
+       <pre> carries unbroken 50-char account / 36-char CAIP-2 values.
+       Grid children shrink, long values wrap anywhere. */
+    #page-wallet .vault-chassis > * { min-width: 0; }
+    #page-wallet .router-balance-card { min-width: 0; }
+    #page-wallet .inspector-field { min-width: 0; }
+    #page-wallet #wallet-status {
+      overflow-wrap: anywhere;
+      word-break: break-all;
+    }
+    #page-wallet .wallet-account-line,
+    #page-wallet .wallet-status-expl,
+    #page-wallet .wallet-agent-context,
+    #page-wallet .wallet-action-desc,
+    #page-wallet .wallet-advanced-row {
+      overflow-wrap: anywhere;
+    }
+    #page-wallet .wallet-account-line {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 4px 16px;
+      align-items: baseline;
+    }
+    #page-wallet .wallet-status-expl {
+      font-size: 12px;
+      color: var(--text-secondary);
+      padding: 2px 2px 0;
+    }
+    #page-wallet .wallet-agent-context {
+      font-size: 12px;
+      color: var(--text-secondary);
+      padding-top: 6px;
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+    }
+    #page-wallet .wallet-action-desc {
+      font-size: 12px;
+      color: var(--text-secondary);
+    }
+    #page-wallet #wallet-advanced-details {
+      margin-top: 12px;
+      padding: 10px 12px;
+      border: 1px solid var(--border-hairline);
+      border-radius: var(--radius-xs);
+      background: var(--bg-subtle);
+    }
+    #page-wallet #wallet-advanced-details > summary {
+      cursor: pointer;
+      font-size: 12px;
+      font-weight: 700;
+      color: var(--text-primary);
+    }
+    #page-wallet .wallet-advanced-row {
+      font-size: 12px;
+      color: var(--text-secondary);
+      padding-top: 6px;
+    }
+    #page-wallet .wallet-actions {
+      margin-top: 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      align-items: flex-start;
+    }
+    #page-wallet .wallet-actions-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      align-items: center;
+    }
+
     /* =====================================================================
        PAGE 6: AGENT PERMISSIONS — AgentTrust ROUTER API-KEYS PATTERN
        ===================================================================== */
@@ -3852,9 +3926,9 @@
        D4. #probe-protected-result color omitted: its inline
            color:var(--text-secondary) wins over any stylesheet rule; bg,
            border-color and inset highlight applied as specified.
-       D5. #wallet-session-status / #wallet-session-note color rules
-           omitted: both carry inline colors (already passing contrast); a
-           stylesheet rule cannot override them without !important.
+       D5. #wallet-session-status / #wallet-session-note were removed in
+           the wallet UX redesign (single main summary + Advanced Details);
+           the deviation note is kept for the record.
        D6. Table paint scoped to #live-tx-table-mount only: the dashboard
            and wallet mounts render the historical archive
            (buildTxTableHTML), not the live list (buildLiveTxTableHTML);
@@ -4195,7 +4269,7 @@
            the popover so it is easy to reach but not easy to tap by
            accident; "View Wallet" keeps the Wallet-page navigation. -->
       <div class="header-wallet-wrap" id="header-wallet-wrap">
-        <button type="button" class="btn-black-pill header-wallet-btn" id="header-connect-btn">Connect<span class="hw-wide-only"> Wallet</span></button>
+        <button type="button" class="btn-black-pill header-wallet-btn" id="header-connect-btn" title="Connect the Concordium Browser Wallet on Testnet.">Connect<span class="hw-wide-only"> Wallet</span></button>
         <span class="header-wallet-loading" id="header-wallet-loading" hidden><span class="hw-spinner" aria-hidden="true"></span><span id="header-wallet-loading-text">Connecting…</span></span>
         <button type="button" class="btn-black-pill header-wallet-btn" id="header-wallet-menu-btn" hidden aria-expanded="false" aria-controls="header-wallet-popover"><span class="hw-dot" aria-hidden="true"></span><span class="hw-wide-only">Connected · </span><span id="header-wallet-addr">…</span></button>
         <button type="button" class="header-wallet-warning" id="header-wallet-warning-btn" hidden aria-expanded="false" aria-controls="header-wallet-popover"><span class="hw-wide-only">Revocation </span>unconfirmed</button>
@@ -4204,7 +4278,7 @@
           <div class="notify-popover-item" id="header-wallet-popover-warning" hidden>Disconnected locally, but the server did not confirm the revocation. The session may still be active on the server; reconnect and disconnect again, or wait for it to expire.</div>
           <div class="header-wallet-popover-row">
             <a href="#/wallet" class="btn-sm-ghost" id="header-view-wallet-link">View Wallet →</a>
-            <button type="button" class="btn-sm-ghost" id="header-disconnect-btn" hidden>Disconnect Wallet</button>
+            <button type="button" class="btn-sm-ghost" id="header-disconnect-btn" title="Revoke this site's session. The wallet extension stays connected." hidden>Disconnect Wallet</button>
             <button type="button" class="btn-sm-ghost" id="header-reconnect-btn" hidden>Reconnect</button>
           </div>
         </div>
@@ -4898,69 +4972,63 @@
               </div>
             </div>
 
-            <div class="empty-balance-readout">
-              <span style="font-family:var(--font-mono);font-size:11px;color:var(--accent);font-weight:700;text-transform:uppercase;">Session Status</span>
-              <div style="font-size:18px;font-weight:800;color:var(--text-primary);" id="wallet-session-status">DISCONNECTED — no wallet connected</div>
-              <p style="font-size:12.5px;color:var(--text-secondary);" id="wallet-session-note">
-                Connect your Concordium Browser Wallet to verify ownership and open an AgentTrust session on Testnet. This card is the <strong>owner identity wallet</strong> — its balance is not fetched from the chain, so none is shown. Agent wallets and their balances are listed below, separately. Agent payments are signed by each agent's own key, never by this wallet.
-              </p>
+            <!-- Wallet main summary — the ONE place the four independent
+                 statuses are shown. Each status appears exactly once, with
+                 one short explanation; nothing here repeats in another
+                 panel. Full timestamps, endpoint paths, the raw diagnostic
+                 dump and the long disclaimers live in Advanced Details
+                 below (collapsed by default). Account is shortened here;
+                 the full 50-char address is in Advanced Details. -->
+            <div id="wallet-main-summary">
+              <div class="wallet-account-line">
+                <span><span class="inspector-label">Account&nbsp;</span><span class="inspector-val" id="wallet-main-account" style="font-weight:700;">Not connected</span></span>
+                <span><span class="inspector-label">Network&nbsp;</span><span class="inspector-val" id="wallet-main-network" style="font-weight:700;">—</span></span>
+              </div>
+              <p style="font-size:12px;color:var(--text-secondary);margin:8px 0 0;">Owner identity wallet. No balance is shown — it is not fetched from the chain. Agent payments are signed by each agent's own key, never by this wallet.</p>
+
+              <div style="margin-top:12px;padding:10px 12px;border:1px solid var(--border-hairline);border-radius:var(--radius-xs);background:var(--bg-subtle);">
+                <div class="inspector-field">
+                  <span class="inspector-label">Wallet — extension connection</span>
+                  <span class="inspector-val" style="font-weight:700;" id="wallet-four-wallet">DISCONNECTED</span>
+                </div>
+                <div class="wallet-status-expl" id="wallet-four-wallet-expl">No wallet connected. Use Connect Wallet in the header above.</div>
+                <div class="inspector-field" style="margin-top:8px;">
+                  <span class="inspector-label">Identity — Path S record</span>
+                  <span class="inspector-val" style="font-weight:700;" id="wallet-four-identity">UNVERIFIED</span>
+                </div>
+                <div class="wallet-status-expl" id="wallet-four-identity-expl">No verified Path S record for this account on this agent.</div>
+                <div class="inspector-field" style="margin-top:8px;">
+                  <span class="inspector-label">Pairing — pairing session</span>
+                  <span class="inspector-val" style="font-weight:700;" id="wallet-four-pairing">NONE</span>
+                </div>
+                <div class="wallet-status-expl" id="wallet-four-pairing-expl">No pairing session.</div>
+                <div class="inspector-field" style="margin-top:8px;">
+                  <span class="inspector-label">Authorization — IPC owner grant</span>
+                  <span class="inspector-val" style="font-weight:700;" id="wallet-four-authorization">UNKNOWN</span>
+                </div>
+                <div class="wallet-status-expl" id="wallet-four-authorization-expl">Provisioning authorization not confirmed for this agent.</div>
+                <div class="wallet-agent-context">
+                  <span id="wallet-agent-context">Identity verification context: no agent connected.</span>
+                  <span>My Agents does multi-agent discovery separately. <a href="#/agents" class="text-link">My Agents →</a></span>
+                </div>
+              </div>
             </div>
 
-            <div class="vault-terminal-readout">
-              <div class="inspector-field">
-                <span class="inspector-label">Session State</span>
-                <span class="inspector-val" style="font-weight:700;" id="wallet-field-session">DISCONNECTED (No session)</span>
-              </div>
-              <div class="inspector-field">
-                <span class="inspector-label">Connected Address</span>
-                <span class="inspector-val" style="color:var(--text-muted);" id="wallet-field-address">None — not connected</span>
-              </div>
-              <div class="inspector-field">
-                <span class="inspector-label">Network</span>
-                <span class="inspector-val" style="color:var(--text-muted);" id="wallet-field-network">—</span>
-              </div>
-              <div class="inspector-field">
-                <span class="inspector-label">Agent (page context: defaultAgentId)</span>
-                <span class="inspector-val" style="color:var(--text-muted);" id="wallet-field-agent">—</span>
-              </div>
-              <div class="inspector-field">
-                <span class="inspector-label">Account Balance</span>
-                <span class="inspector-val" style="color:var(--text-muted);" id="wallet-field-balance">Not available</span>
-              </div>
-              <div class="inspector-field">
-                <span class="inspector-label">Session Challenge Signing</span>
-                <span class="inspector-val" id="wallet-field-signing">Disabled (no session)</span>
-              </div>
-            </div>
-
-            <!-- Four separate statuses, each from its own source (never one
-                 folded "CONNECTED — UNVERIFIED" label):
-                 WALLET — Browser Wallet extension connection only.
-                 IDENTITY — Path S record (account control only, not KYC/permission).
-                 PAIRING — pairing session only; a failed attempt is its own problem.
-                 AUTHORIZATION — server IPC owner-authorization grant for the shown
-                 (account, agent); never identity verification, never a role claim.
-                 Filled by updateWalletMainUI from deriveWalletStatuses() +
-                 authorizationStatusLabel() + the /api/owner/authorization result. -->
-            <div style="margin-top:12px;padding:10px 12px;border:1px solid var(--border-hairline);border-radius:var(--radius-xs);background:var(--bg-subtle);">
-              <div class="inspector-field">
-                <span class="inspector-label">Wallet — extension connection</span>
-                <span class="inspector-val" style="font-weight:700;" id="wallet-four-wallet">DISCONNECTED</span>
-              </div>
-              <div class="inspector-field">
-                <span class="inspector-label">Identity — Path S record</span>
-                <span class="inspector-val" style="font-weight:700;" id="wallet-four-identity">UNVERIFIED</span>
-              </div>
-              <div class="inspector-field">
-                <span class="inspector-label">Pairing — pairing session</span>
-                <span class="inspector-val" style="font-weight:700;" id="wallet-four-pairing">NONE</span>
-              </div>
-              <div class="inspector-field">
-                <span class="inspector-label">Authorization — IPC owner grant</span>
-                <span class="inspector-val" style="font-weight:700;" id="wallet-four-authorization">UNKNOWN</span>
-              </div>
-              <div id="wallet-four-note" role="status" aria-live="polite" style="font-size:12px;color:var(--text-secondary);padding-top:6px;">No wallet connected.</div>
-            </div>
+            <!-- Advanced Details (collapsed by default): the raw diagnostic
+                 dump, full verified/expires timestamps, endpoint paths and
+                 the long disclaimer sentences. Relocated here, not deleted. -->
+            <details id="wallet-advanced-details">
+              <summary>Advanced Details</summary>
+              <div class="wallet-advanced-row">Identity verified: <span id="wallet-advanced-verified">—</span></div>
+              <div class="wallet-advanced-row">Identity expires: <span id="wallet-advanced-expires">—</span></div>
+              <div class="wallet-advanced-row">Session Challenge Signing: <span id="wallet-advanced-signing">Disabled (no session)</span></div>
+              <div class="wallet-advanced-row" id="wallet-advanced-auth-detail">Provisioning authorization is NOT identity verification and does NOT prove account control.</div>
+              <div class="wallet-advanced-row">Sources: facilitator /identity/status · GET /api/owner/authorization · GET /api/session · /api/config (defaultAgentId — page context, not a discovery result).</div>
+              <!-- Real wallet connection state (T5). Shows only server-derived
+                   data: account, network, agent, pairing, session status/expiry.
+                   No balances, no transaction history, no demo content. -->
+              <pre id="wallet-status" data-wallet-state="disconnected" style="white-space:pre-wrap;margin:12px 0 0;font-size:12px;line-height:1.6;color:var(--text-secondary);">Wallet: disconnected</pre>
+            </details>
 
             <!-- Separate owner authorization. Visible only when the wallet
                  actually connected to this site is the configured owner
@@ -4968,31 +5036,30 @@
                  /api/owner/authorization — never from local browser state. -->
             <div id="wallet-owner-authorization" hidden style="margin-top:12px;padding:10px 12px;border:1px solid var(--border-hairline);border-radius:var(--radius-xs);background:var(--bg-subtle);">
               <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;">
-                <span style="font-size:12px;color:var(--text-secondary)" id="wallet-owner-auth-summary">Owner authorization: checking server state…</span>
+                <span style="font-size:12px;color:var(--text-secondary)" id="wallet-owner-auth-summary">Owner authorization actions.</span>
                 <span style="display:flex;gap:6px;flex-wrap:wrap;">
-                  <button type="button" class="btn-sm-ghost" id="wallet-owner-authorize-btn">Authorize owner (separate)</button>
-                  <button type="button" class="btn-sm-ghost" id="wallet-owner-revoke-btn" hidden>Revoke owner auth</button>
+                  <button type="button" class="btn-sm-ghost" id="wallet-owner-authorize-btn" title="Grant the IPC owner authorization for this agent. Provider pairing is not changed.">Authorize owner (separate)</button>
+                  <button type="button" class="btn-sm-ghost" id="wallet-owner-revoke-btn" title="Revoke the IPC owner authorization for this agent. Provider pairing is not changed." hidden>Revoke owner auth</button>
                 </span>
               </div>
-              <div id="wallet-owner-auth-status" role="status" aria-live="polite" style="font-size:12px;color:var(--text-secondary);padding-top:6px;"></div>
+              <div id="wallet-owner-auth-action-status" role="status" aria-live="polite" style="font-size:12px;color:var(--text-secondary);padding-top:6px;"></div>
             </div>
 
             <!-- Wallet connection lives in the global header, not on this
                  page. This page shows session info only. -->
-            <div style="display:flex;align-items:center;flex-wrap:wrap;gap:12px;">
-              <button type="button" class="btn-sm-ghost" id="connect-wallet-secondary-btn">Inspect WalletConnect Spec →</button>
-            </div>
-            <!-- Real wallet connection state (T5). Shows only server-derived
-                 data: account, network, agent, pairing, session status/expiry.
-                 No balances, no transaction history, no demo content. -->
-            <pre id="wallet-status" data-wallet-state="disconnected" style="white-space:pre-wrap;margin:12px 0 0;font-size:12px;line-height:1.6;color:var(--text-secondary);">Wallet: disconnected</pre>
-            <!-- Path S account-control verification. The button is wired by
-                 bindWalletUI (verifyButton): enabled only while a wallet is
-                 connected and the account holds a role for the page-context
-                 agent (defaultAgentId); the status block above renders
-                 ctx.identity on every state change. The pairing flow is untouched. -->
-            <div style="margin-top:12px;">
-              <button type="button" class="btn-sm-ghost" id="verify-identity-btn" disabled title="Connect the wallet first.">Verify account control</button>
+            <div class="wallet-actions">
+              <div class="wallet-actions-row">
+                <button type="button" class="btn-sm-ghost" id="connect-wallet-secondary-btn" title="WalletConnect is not implemented; this opens an explanatory note.">Inspect WalletConnect Spec →</button>
+              </div>
+              <!-- Path S account-control verification. The button is wired by
+                   bindWalletUI (verifyButton): enabled only while a wallet is
+                   connected and the account holds a role for the page-context
+                   agent (defaultAgentId); the status block above renders
+                   ctx.identity on every state change. The pairing flow is untouched. -->
+              <div class="wallet-actions-row">
+                <button type="button" class="btn-sm-ghost" id="verify-identity-btn" disabled title="Connect the wallet first.">Verify account control</button>
+                <span class="wallet-action-desc">Signs a challenge to prove control of this account. Proves account control only.</span>
+              </div>
             </div>
           </div>
 
@@ -5647,7 +5714,7 @@
   <script src="./concordiumHelpers.min.js"></script>
   <script type="module">
     import * as THREE from 'three';
-    import { bindWalletUI, headerWalletView, walletSessionNote, deriveWalletStatuses, authorizationStatusLabel } from './wallet-connect.mjs';
+    import { bindWalletUI, headerWalletView, deriveWalletStatuses, authorizationStatusLabel, shortAccountAddress, networkDisplayName, authorizationShortLabel, walletAgentContextText } from './wallet-connect.mjs';
     import { identityRoleForAccount } from './identity-verify.mjs';
     import { resolveApiConfig, apiUrlForPath, fetchJsonForPath } from './api-routing.mjs';
     import { discoverAgents, networkNameForCaip2 } from './discovery.mjs';
@@ -6031,7 +6098,6 @@
     async function renderWalletOwnerAuthorization(state, ctx) {
       const panel = document.getElementById('wallet-owner-authorization');
       const summary = document.getElementById('wallet-owner-auth-summary');
-      const status = document.getElementById('wallet-owner-auth-status');
       const authBtn = document.getElementById('wallet-owner-authorize-btn');
       const revokeBtn = document.getElementById('wallet-owner-revoke-btn');
       if (!panel) return;
@@ -6065,7 +6131,6 @@
       const cfg = cfgRes.body;
       const authorized = authRes.body.authorized === true;
       const role = identityRoleForAccount(Number(targetAgentId), ctx.wallet.account);
-      const roleText = role ? `Path S role for this account on agent #${targetAgentId}: ${role}.` : `No Path S role for this account on agent #${targetAgentId}.`;
       if (walletConnection && typeof walletConnection.setAuthorizationStatus === 'function') {
         walletConnection.setAuthorizationStatus({
           authorized,
@@ -6078,10 +6143,11 @@
         && ctx.wallet.network === String(cfg.network);
       if (!isOwner) { panel.hidden = true; return; }
       panel.hidden = false;
-      if (summary) summary.textContent = 'Owner authorization (server-confirmed IPC owner grant): ' + ctx.wallet.account + ' · agent #' + targetAgentId + ' · ' + ctx.wallet.network + ' · ' + roleText;
-      if (status) status.textContent = authorized
-        ? 'Server state: AUTHORIZED for agent #' + targetAgentId + ' provisioning — IPC owner-authorization grant (server-side, for provisioning/permissions). This is NOT identity verification and does NOT prove account control. ' + roleText
-        : 'Server state: NOT AUTHORIZED for agent #' + targetAgentId + ' — this account holds no IPC owner-authorization grant. This says nothing about identity verification. ' + roleText + ' Click Authorize owner (separate) and sign in the Browser Wallet.';
+      // Short action context only. The authorization STATE itself is shown
+      // exactly once, in the main summary's Authorization row; the long
+      // server-state sentence (and the role wording) lives in Advanced
+      // Details. This panel only owns the Authorize / Revoke actions.
+      if (summary) summary.textContent = 'Owner authorization actions — agent #' + targetAgentId + '.';
       if (authBtn) authBtn.hidden = false;
       if (revokeBtn) revokeBtn.hidden = !authorized;
     }
@@ -6106,7 +6172,7 @@
 
     async function separateOwnerAuthorization(mode) {
       const say = (m) => {
-        for (const id of ['create-agent-status', 'wallet-owner-auth-status']) {
+        for (const id of ['create-agent-status', 'wallet-owner-auth-action-status']) {
           const el = document.getElementById(id);
           if (el) el.innerHTML = escapeHtml(m);
         }
@@ -10322,21 +10388,13 @@
     // The wallet state machine in wallet-connect.mjs is the single source of
     // truth for the whole Wallet UI. Every transition calls
     // updateWalletMainUI with the same (state, context) pair, so the page
-    // header, session status, and inspector fields always match the
+    // header, title badge, and main summary always match the
     // integration state. The Disconnect button is shown only while a session
     // is active (the module hides it otherwise), and the Connect button is
     // hidden while a session is active or a flow is in progress.
     function updateWalletMainUI(state, ctx) {
       const badge = document.getElementById('wallet-title-badge');
-      const statusEl = document.getElementById('wallet-session-status');
-      const noteEl = document.getElementById('wallet-session-note');
-      const fSession = document.getElementById('wallet-field-session');
-      const fAddress = document.getElementById('wallet-field-address');
-      const fNetwork = document.getElementById('wallet-field-network');
-      const fAgent = document.getElementById('wallet-field-agent');
-      const fBalance = document.getElementById('wallet-field-balance');
-      const fSigning = document.getElementById('wallet-field-signing');
-      if (!badge || !statusEl) return;
+      if (!badge) return;
 
       const badgeMap = {
         'session-active': ['CONNECTED', 'badge-live'],
@@ -10360,76 +10418,26 @@
       const account = ctx.wallet ? ctx.wallet.account : null;
       const network = (ctx.wallet && ctx.wallet.network) || (ctx.session && ctx.session.network) || null;
       const agent = (ctx.wallet && ctx.wallet.agentId) || (ctx.session && ctx.session.agentId) || null;
-      let statusText;
-      let noteText = walletSessionNote(state, ctx);
-      if (state === 'session-active') {
-        statusText = 'CONNECTED — session active';
-      } else if (state === 'connecting') {
-        statusText = 'CONNECTING — detecting wallet…';
-      } else if (state === 'verifying') {
-        statusText = 'VERIFYING — signing challenge…';
-      } else if (state === 'pairing') {
-        statusText = 'PAIRING — verifying identity…';
-      } else if (state === 'connected-unverified') {
-        // Wallet status only: the extension is connected. Pairing and
-        // identity are separate rows below — a failed pairing attempt is
-        // shown there with its real code, never as a wallet problem.
-        statusText = 'CONNECTED — Browser Wallet extension connected on Testnet';
-        if (ctx.lastError) statusText += ' (pairing failed: ' + ctx.lastError + ' — see Pairing below)';
-      } else if (state === 'unavailable') {
-        statusText = 'UNAVAILABLE — no Concordium Wallet extension detected';
-      } else if (state === 'session-expired') {
-        statusText = 'SESSION EXPIRED — please reconnect';
-      } else if (state === 'session-revoked') {
-        statusText = 'SESSION REVOKED — please reconnect';
-      } else if (state === 'error') {
-        statusText = 'ERROR' + (ctx.lastError ? ' — ' + ctx.lastError : '');
-      } else {
-        // disconnected. Never claim the session was revoked unless the
-        // server confirmed it; an unconfirmed revoke is shown honestly.
-        if (ctx.lastError === 'wrong_network') {
-          statusText = 'DISCONNECTED — wrong network (expected Testnet)';
-        } else if (ctx.revocation === 'confirmed') {
-          statusText = 'DISCONNECTED — server revocation confirmed';
-        } else if (ctx.revocation === 'unconfirmed') {
-          statusText = 'DISCONNECTED — server revocation UNCONFIRMED';
-        } else {
-          statusText = 'DISCONNECTED — no wallet connected';
-        }
-      }
-      statusEl.textContent = statusText;
-      if (noteEl) noteEl.textContent = noteText;
-
-      if (fSession) {
-        const sessionLabel = {
-          'session-active': 'ACTIVE (Session)',
-          'connecting': 'CONNECTING',
-          'verifying': 'VERIFYING',
-          'pairing': 'PAIRING',
-          'connected-unverified': 'NO SESSION (wallet connected)',
-          'disconnected': 'DISCONNECTED (No session)',
-          'unavailable': 'UNAVAILABLE',
-          'session-expired': 'EXPIRED',
-          'session-revoked': 'REVOKED',
-          'error': 'ERROR',
-        }[state] || 'DISCONNECTED (No session)';
-        fSession.textContent = sessionLabel + (ctx.revocation === 'unconfirmed' ? ' — revocation UNCONFIRMED' : '');
-      }
-      if (fAddress) fAddress.textContent = account || 'None — not connected';
-      if (fNetwork) fNetwork.textContent = network || '—';
-      // The agent shown here is the page context: wallet.agentId, which
-      // connect()/restoreWallet() set from /api/config defaultAgentId
-      // ('1004'). It is NOT a discovery result and NOT identity context.
-      if (fAgent) fAgent.textContent = agent ? agent + ' — page context (defaultAgentId)' : '—';
-      // No balance is fetched from the chain; never show a fake one.
-      if (fBalance) fBalance.textContent = 'Not available';
+      // Main summary: account (shortened) + network (Testnet/Mainnet).
+      // The full 50-char address and the CAIP-2 network value live in
+      // Advanced Details (the diagnostic dump), never in the summary.
+      const mainAccount = document.getElementById('wallet-main-account');
+      if (mainAccount) mainAccount.textContent = account ? shortAccountAddress(account) : 'Not connected';
+      const mainNetwork = document.getElementById('wallet-main-network');
+      if (mainNetwork) mainNetwork.textContent = networkDisplayName(network) || '—';
+      // Session challenge signing is enabled only while a pairing session
+      // is active; the field lives in Advanced Details, never in the
+      // main summary (it duplicated the Pairing row there).
+      const fSigning = document.getElementById('wallet-advanced-signing');
       if (fSigning) fSigning.textContent = state === 'session-active' ? 'Enabled (session active)' : 'Disabled (no session)';
-      // Four separate statuses, each from its own source. WALLET /
-      // IDENTITY / PAIRING come from the wallet state machine + the Path S
-      // record (deriveWalletStatuses); AUTHORIZATION comes from the latest
-      // GET /api/owner/authorization result for the shown (account, agent),
-      // reported into the connection context by
-      // renderWalletOwnerAuthorization below.
+      // Four separate statuses, each from its own source, each shown
+      // exactly once with one short explanation. WALLET / IDENTITY /
+      // PAIRING come from the wallet state machine + the Path S record
+      // (deriveWalletStatuses); AUTHORIZATION comes from the latest
+      // GET /api/owner/authorization result for the shown (account,
+      // agent), reported into the connection context by
+      // renderWalletOwnerAuthorization below. Full timestamps, endpoint
+      // paths and the long disclaimers are Advanced Details only.
       {
         const four = deriveWalletStatuses(state, ctx);
         const auth = authorizationStatusLabel(ctx.authorization ?? {});
@@ -10437,27 +10445,29 @@
         const fourIdentity = document.getElementById('wallet-four-identity');
         const fourPairing = document.getElementById('wallet-four-pairing');
         const fourAuth = document.getElementById('wallet-four-authorization');
-        const fourNote = document.getElementById('wallet-four-note');
+        const fourWalletExpl = document.getElementById('wallet-four-wallet-expl');
+        const fourIdentityExpl = document.getElementById('wallet-four-identity-expl');
+        const fourPairingExpl = document.getElementById('wallet-four-pairing-expl');
+        const fourAuthExpl = document.getElementById('wallet-four-authorization-expl');
+        const agentCtx = document.getElementById('wallet-agent-context');
         if (fourWallet) fourWallet.textContent = four.wallet.value;
-        if (fourIdentity) {
-          fourIdentity.textContent = four.identity.value +
-            (four.identity.role ? ` — ${four.identity.role} (agent #${four.identity.agentTokenId})` : '') +
-            (four.identity.verifiedAt ? ` · verified ${four.identity.verifiedAt}` : '') +
-            (four.identity.verificationExpiresAt ? ` · expires ${four.identity.verificationExpiresAt}` : '');
-        }
+        if (fourIdentity) fourIdentity.textContent = four.identity.value;
         if (fourPairing) {
           fourPairing.textContent = four.pairing.value +
             (four.pairing.code ? ` (${four.pairing.code})` : '');
         }
         if (fourAuth) fourAuth.textContent = auth.value;
-        if (fourNote) {
-          fourNote.textContent =
-            `Wallet: ${four.wallet.detail} ` +
-            `Identity: ${four.identity.detail} ` +
-            `Pairing: ${four.pairing.detail} ` +
-            `Authorization: ${auth.detail} ` +
-            `Session challenge signing is enabled only while a pairing session is active.`;
-        }
+        if (fourWalletExpl) fourWalletExpl.textContent = four.wallet.detail;
+        if (fourIdentityExpl) fourIdentityExpl.textContent = four.identity.detail;
+        if (fourPairingExpl) fourPairingExpl.textContent = four.pairing.detail;
+        if (fourAuthExpl) fourAuthExpl.textContent = authorizationShortLabel(ctx.authorization ?? {});
+        if (agentCtx) agentCtx.textContent = walletAgentContextText(four.identity, agent);
+        const advVerified = document.getElementById('wallet-advanced-verified');
+        if (advVerified) advVerified.textContent = four.identity.verifiedAt ?? '—';
+        const advExpires = document.getElementById('wallet-advanced-expires');
+        if (advExpires) advExpires.textContent = four.identity.verificationExpiresAt ?? '—';
+        const advAuthDetail = document.getElementById('wallet-advanced-auth-detail');
+        if (advAuthDetail) advAuthDetail.textContent = auth.detail;
       }
       // Owner authorization is role-specific and server-derived. Refresh it
       // on every wallet state transition; the function hides the control

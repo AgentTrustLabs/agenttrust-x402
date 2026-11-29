@@ -1283,7 +1283,7 @@ export function deriveWalletStatuses(state, ctx = {}) {
             : {
                 value: 'DISCONNECTED',
                 source: 'Browser Wallet extension connection',
-                detail: 'No wallet connected.',
+                detail: 'No wallet connected. Use Connect Wallet in the header above.',
               };
 
   const id = ctx.identity ?? null;
@@ -1414,6 +1414,74 @@ export function authorizationStatusLabel(auth = {}) {
       `Server authorization state not confirmed for this (account, agent) — the server did not answer ` +
       `GET /api/owner/authorization. ${roleText}`,
   };
+}
+
+/**
+ * Short account display for the Wallet main summary. The full 50-char
+ * address lives in Advanced Details (the diagnostic dump); the summary
+ * shows the first/last 4 chars so the line wraps on a 360px viewport.
+ */
+export function shortAccountAddress(account) {
+  if (typeof account !== 'string' || account.length <= 12) return account ?? null;
+  return `${account.slice(0, 4)}…${account.slice(-4)}`;
+}
+
+/**
+ * Short network display for the Wallet main summary. The config carries
+ * the CAIP-2 id (`ccd:<first 16 bytes of the genesis hash, hex>`); the
+ * summary shows Testnet/Mainnet, the full CAIP-2 value stays in Advanced
+ * Details. Anything unrecognised is returned verbatim — never guessed.
+ */
+export function networkDisplayName(network) {
+  if (typeof network !== 'string' || network.length === 0) return null;
+  const n = network.trim().toLowerCase();
+  if (n === 'ccd:4221332d34e1694168c2a0c0b3fd0f27') return 'Testnet';
+  if (n === 'ccd:9dd9ca4d19e9393877d2c44b70f89acb') return 'Mainnet';
+  return network;
+}
+
+/**
+ * One short, scoped explanation for the Authorization row of the Wallet
+ * main summary. The value (AUTHORIZED / NOT AUTHORIZED / UNKNOWN) stays
+ * in the row; this is its only explanation, and it always names the
+ * scope — provisioning for one agent — so AUTHORIZED is never shown
+ * without context. The long disclaimer (NOT identity verification, role
+ * wording) lives in Advanced Details via authorizationStatusLabel().
+ */
+export function authorizationShortLabel(auth = {}) {
+  const agentId = auth.agentId ?? null;
+  const agentText =
+    agentId !== null && agentId !== undefined && agentId !== '' ? `Agent #${agentId}` : 'this agent';
+  if (auth.authorized === true) return `Provisioning authorization — ${agentText}.`;
+  if (auth.authorized === false) return `No provisioning authorization for ${agentText}.`;
+  return `Provisioning authorization not confirmed for ${agentText}.`;
+}
+
+/**
+ * The agent-context line of the Wallet main summary. Agent #1004 here is
+ * the page context (defaultAgentId from /api/config), NOT a discovery
+ * result and NOT the wallet's only agent: My Agents discovers all of the
+ * connected account's agents separately. The role is the Path S role for
+ * (account, agent) — operator is shown as Operator, never as an owner.
+ */
+export function walletAgentContextText(identity = null, agentId = null) {
+  const role = identity?.role ?? null;
+  const agent = identity?.agentTokenId ?? agentId;
+  const roleLabel =
+    role === 'operator'
+      ? 'Operator'
+      : role === 'token-owner'
+        ? 'Token-owner'
+        : role
+          ? String(role)
+          : null;
+  if (agent !== null && agent !== undefined && agent !== '' && roleLabel) {
+    return `Identity verification context: Agent #${agent} — ${roleLabel}`;
+  }
+  if (agent !== null && agent !== undefined && agent !== '') {
+    return `Identity verification context: Agent #${agent} — no verified role`;
+  }
+  return 'Identity verification context: no agent connected';
 }
 
 /**

@@ -31,6 +31,10 @@ import { readFileSync } from 'node:fs';
 import {
   deriveWalletStatuses,
   authorizationStatusLabel,
+  authorizationShortLabel,
+  shortAccountAddress,
+  networkDisplayName,
+  walletAgentContextText,
   verifyButtonView,
   bindWalletUI,
 } from '../web/wallet-connect.mjs';
@@ -404,12 +408,24 @@ test('18. discovery requests no signature: only indexer / badge-check / card rea
 
 // ─── 6. page source: the four-status wiring shipped in the served HTML ─────
 
-test('19. Wallet page ships the four-status block, the sourced Agent label, and no folded badge', () => {
+test('19. Wallet page ships ONE main summary, agent context + My Agents link, no duplicated panels', () => {
   const html = readFileSync(new URL('../web/prototype-v5-6.html', import.meta.url), 'utf8');
+  ok(html.includes('id="wallet-main-summary"'), 'main summary present');
   for (const id of ['wallet-four-wallet', 'wallet-four-identity', 'wallet-four-pairing', 'wallet-four-authorization']) {
-    ok(html.includes(`id="${id}"`), `four-status row present: ${id}`);
+    eq(html.split(`id="${id}"`).length - 1, 1, `four-status row present exactly once: ${id}`);
   }
-  ok(html.includes('Agent (page context: defaultAgentId)'), 'agent field labeled by its source');
+  for (const id of ['wallet-four-wallet-expl', 'wallet-four-identity-expl', 'wallet-four-pairing-expl', 'wallet-four-authorization-expl']) {
+    eq(html.split(`id="${id}"`).length - 1, 1, `one short explanation per status: ${id}`);
+  }
+  for (const id of ['wallet-session-status', 'wallet-session-note', 'wallet-field-session', 'wallet-field-address', 'wallet-field-network', 'wallet-field-agent', 'wallet-field-balance', 'wallet-field-signing', 'wallet-four-note', 'wallet-owner-auth-status']) {
+    notOk(html.includes(`id="${id}"`), `duplicating panel removed: ${id}`);
+  }
+  ok(html.includes('id="wallet-agent-context"'), 'agent context line present');
+  ok(html.includes('Identity verification context:'), 'agent context label present');
+  ok(html.includes('href="#/agents"'), 'My Agents link present');
+  ok(html.includes('My Agents does multi-agent discovery separately'), 'multi-agent discovery note present');
+  notOk(/only agent/i.test(html), 'no "only agent" wording anywhere on the page');
+  notOk(html.includes('Agent (page context: defaultAgentId)'), 'old sourced-agent label gone from the main view');
   ok(html.includes("'connected-unverified': ['CONNECTED', 'badge-pending']"), 'badge is wallet-only CONNECTED');
   notOk(html.includes("'connected-unverified': ['CONNECTED — UNVERIFIED'"), 'folded badge is gone');
   notOk(html.includes('CONNECTED — wallet connected, pairing not verified'), 'folded status text is gone');
@@ -417,6 +433,160 @@ test('19. Wallet page ships the four-status block, the sourced Agent label, and 
   notOk(html.includes('Verify owner identity'), 'old conflating verify label is gone');
   ok(html.includes('Discovery is owner-indexed'), 'operator-discovery limitation stated on the Agents page');
   ok(html.includes('NOT identity verification'), 'authorization scope note present');
+});
+
+// ─── 7. wallet UX redesign: short displays, scoped authorization, agent context ──
+
+test('20. short account + network displays: shortened address, Testnet/Mainnet names', () => {
+  eq(shortAccountAddress(OPERATOR_1004), '3o2g…y2Zf', 'shortened account');
+  eq(shortAccountAddress(OWNER_1004), '4dWn…Zg4d', 'shortened owner account');
+  eq(shortAccountAddress('short'), 'short', 'short values pass through');
+  eq(shortAccountAddress(null), null, 'null passes through');
+  eq(networkDisplayName(CAIP2), 'Testnet', 'testnet CAIP-2 reads Testnet');
+  eq(networkDisplayName('ccd:9dd9ca4d19e9393877d2c44b70f89acb'), 'Mainnet', 'mainnet CAIP-2 reads Mainnet');
+  eq(networkDisplayName('ccd:deadbeefdeadbeefdeadbeefdeadbeef'), 'ccd:deadbeefdeadbeefdeadbeefdeadbeef', 'unknown network returned verbatim, never guessed');
+  eq(networkDisplayName(null), null, 'null network');
+});
+
+test('21. authorization short label always carries its scope (provisioning, agent #)', () => {
+  eq(authorizationShortLabel({ authorized: true, role: 'operator', agentId: '1004' }), 'Provisioning authorization — Agent #1004.', 'authorized, scoped');
+  eq(authorizationShortLabel({ authorized: false, role: 'operator', agentId: '1004' }), 'No provisioning authorization for Agent #1004.', 'not authorized, scoped');
+  eq(authorizationShortLabel({}), 'Provisioning authorization not confirmed for this agent.', 'unknown, scoped');
+  eq(authorizationShortLabel({ authorized: true, role: 'token-owner', agentId: '1500' }), 'Provisioning authorization — Agent #1500.', 'scope follows the agent, not hardcoded 1004');
+  notOk(authorizationShortLabel({ authorized: true, role: 'operator', agentId: '1004' }).includes('OWNER'), 'operator grant never reads as OWNER');
+});
+
+test('22. agent context reads "Identity verification context: Agent #1004 — Operator"', () => {
+  eq(
+    walletAgentContextText({ role: 'operator', agentTokenId: 1004 }, '1004'),
+    'Identity verification context: Agent #1004 — Operator',
+    'operator context, exact string',
+  );
+  eq(
+    walletAgentContextText({ role: 'token-owner', agentTokenId: 1004 }, '1004'),
+    'Identity verification context: Agent #1004 — Token-owner',
+    'token-owner context',
+  );
+  eq(
+    walletAgentContextText({ role: 'token-owner', agentTokenId: 1500 }, '1500'),
+    'Identity verification context: Agent #1500 — Token-owner',
+    'context follows the record agent, not hardcoded 1004',
+  );
+  eq(
+    walletAgentContextText({ role: null, agentTokenId: null }, '1004'),
+    'Identity verification context: Agent #1004 — no verified role',
+    'no role, agent known',
+  );
+  eq(
+    walletAgentContextText(null, null),
+    'Identity verification context: no agent connected',
+    'nothing connected',
+  );
+});
+
+test('23. Advanced Details is collapsed by default and holds the diagnostics, timestamps and endpoints', () => {
+  const html = readFileSync(new URL('../web/prototype-v5-6.html', import.meta.url), 'utf8');
+  const open = html.match(/<details[^>]*id="wallet-advanced-details"[^>]*>/);
+  ok(open, 'Advanced Details block present');
+  notOk(/\bopen\b/.test(open[0]), 'collapsed by default (no open attribute)');
+  const start = html.indexOf('id="wallet-advanced-details"');
+  const pre = html.indexOf('id="wallet-status"', start);
+  const end = html.indexOf('</details>', start);
+  ok(pre > start && pre < end, 'raw diagnostic dump lives inside Advanced Details');
+  ok(html.includes('id="wallet-advanced-verified"'), 'verified timestamp relocated to Advanced Details');
+  ok(html.includes('id="wallet-advanced-expires"'), 'expiry timestamp relocated to Advanced Details');
+  ok(html.includes('id="wallet-advanced-auth-detail"'), 'long authorization disclaimer relocated to Advanced Details');
+  ok(html.includes('/identity/status'), 'identity endpoint named in Advanced Details');
+  ok(html.includes('GET /api/owner/authorization'), 'authorization endpoint named in Advanced Details');
+  ok(html.includes('GET /api/session'), 'session endpoint named in Advanced Details');
+  ok(html.includes('/api/config (defaultAgentId'), 'config source named in Advanced Details');
+  // The main summary itself carries no ISO timestamps and no endpoint paths.
+  const summary = html.slice(html.indexOf('id="wallet-main-summary"'), html.indexOf('id="wallet-advanced-details"'));
+  notOk(/\d{4}-\d{2}-\d{2}T\d{2}:/.test(summary), 'no ISO timestamps in the main summary');
+  notOk(summary.includes('/api/'), 'no endpoint paths in the main summary');
+});
+
+test('24. all six buttons present, each with a short description', () => {
+  const html = readFileSync(new URL('../web/prototype-v5-6.html', import.meta.url), 'utf8');
+  for (const id of ['header-connect-btn', 'header-disconnect-btn', 'verify-identity-btn', 'wallet-owner-authorize-btn', 'wallet-owner-revoke-btn', 'connect-wallet-secondary-btn']) {
+    ok(html.includes(`id="${id}"`), `button present: ${id}`);
+  }
+  ok(html.includes('id="header-connect-btn" title="Connect the Concordium Browser Wallet on Testnet."'), 'connect has a description');
+  ok(html.includes('id="header-disconnect-btn" title="Revoke this site\'s session. The wallet extension stays connected."'), 'disconnect has a description');
+  ok(html.includes('Signs a challenge to prove control of this account. Proves account control only.'), 'verify has a description');
+  ok(html.includes('title="Grant the IPC owner authorization for this agent. Provider pairing is not changed."'), 'authorize has a description');
+  ok(html.includes('title="Revoke the IPC owner authorization for this agent. Provider pairing is not changed."'), 'revoke has a description');
+  ok(html.includes('title="WalletConnect is not implemented; this opens an explanatory note."'), 'inspect has a description');
+});
+
+test('25. disconnected wallet detail tells the user where Connect lives (no dead session note)', () => {
+  const s = deriveWalletStatuses('disconnected', ctxFor('disconnected', { wallet: null }));
+  ok(s.wallet.detail.includes('Use Connect Wallet in the header above'), 'connect hint in the wallet explanation');
+});
+
+test('26. verify button is not hardcoded to agent 1004: 1500 token-owner labels correctly', () => {
+  const v = verifyButtonView(
+    'connected-unverified',
+    ctxFor('connected-unverified', {
+      wallet: { account: OPERATOR_1004, chain: TESTNET_GENESIS, agentId: '1500', network: CAIP2 },
+    }),
+  );
+  eq(v.disabled, false, 'enabled for 1500 token-owner');
+  eq(v.text, 'Verify account control — token-owner (agent 1500)', '1500 token-owner label');
+});
+
+test('27. mobile overflow fix is shipped in the page CSS', () => {
+  const html = readFileSync(new URL('../web/prototype-v5-6.html', import.meta.url), 'utf8');
+  ok(html.includes('#page-wallet .vault-chassis > * { min-width: 0; }'), 'grid children shrink below min-content');
+  ok(html.includes('#page-wallet .router-balance-card { min-width: 0; }'), 'balance card shrinks');
+  ok(html.includes('#page-wallet #wallet-status {'), 'diagnostic dump gets a wrap rule');
+  ok(html.includes('overflow-wrap: anywhere;'), 'long values wrap anywhere');
+  ok(html.includes('word-break: break-all;'), 'unbroken tokens break');
+  // The main summary shows the shortened account, never the full 50-char
+  // address as static content.
+  const summary = html.slice(html.indexOf('id="wallet-main-summary"'), html.indexOf('id="wallet-advanced-details"'));
+  notOk(summary.includes(OPERATOR_1004), 'no full account address in the main summary');
+  notOk(summary.includes(CAIP2), 'no full CAIP-2 network value in the main summary');
+});
+
+test('28. no signature is requested on load/refresh: restoreWallet never signs', async () => {
+  let signCalls = 0;
+  const provider = {
+    requestAccounts: async () => [OPERATOR_1004],
+    getMostRecentlySelectedAccount: async () => OPERATOR_1004,
+    getSelectedChain: async () => TESTNET_GENESIS,
+    signMessage: async () => {
+      signCalls++;
+      throw new Error('must not sign on restore');
+    },
+    on() {},
+    removeListener() {},
+  };
+  const fetchFn = async (url) => {
+    if (String(url) === '/api/config') {
+      return { status: 200, json: async () => ({ network: CAIP2, defaultAgentId: '1004' }) };
+    }
+    return { status: 404, json: async () => null };
+  };
+  const connection = bindWalletUI(
+    { connectButton: fakeEl(), disconnectButton: fakeEl(), verifyButton: fakeEl(), statusEl: fakeEl() },
+    { fetchFn, detectProvider: async () => provider },
+  );
+  await connection.restoreWallet();
+  eq(signCalls, 0, 'restoreWallet made no signature call');
+});
+
+test('29. relocated, not deleted: owner-identity-wallet naming and the session-challenge-signing field', () => {
+  const html = readFileSync(new URL('../web/prototype-v5-6.html', import.meta.url), 'utf8');
+  const summary = html.slice(html.indexOf('id="wallet-main-summary"'), html.indexOf('id="wallet-advanced-details"'));
+  ok(/owner identity wallet/i.test(summary), 'card still named the owner identity wallet, in the summary');
+  ok(html.includes('Session Challenge Signing'), 'signing field label present');
+  const adv = html.slice(html.indexOf('id="wallet-advanced-details"'), html.indexOf('</details>', html.indexOf('id="wallet-advanced-details"')));
+  ok(adv.includes('Session Challenge Signing'), 'signing field lives in Advanced Details, not the main summary');
+  notOk(summary.includes('Session Challenge Signing'), 'signing field does not duplicate into the main summary');
+  ok(html.includes('id="wallet-advanced-signing"'), 'signing value element present');
+  const ui = html.slice(html.indexOf('function updateWalletMainUI'), html.indexOf('function updateWalletHeaderUI'));
+  ok(ui.includes("fSigning.textContent = state === 'session-active' ? 'Enabled (session active)' : 'Disabled (no session)'"), 'signing value only ever reflects the session state');
 });
 
 // ─── runner ──────────────────────────────────────────────────────────────
