@@ -41,6 +41,7 @@ import { readFileSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { eq, ok, notOk } from './helpers.mjs';
+import { vmFunction, vmConstObject, vmHarness } from './vm-sandbox.mts';
 import { generateKeyPairSync, sign } from 'node:crypto';
 import { AccountAddress, signMessage } from '@concordium/web-sdk';
 import { makeFakeAccountInfo } from '../services/facilitator/src/senderVerifier.js';
@@ -86,13 +87,13 @@ function extractConstObject(name: string): unknown {
     if (html[j] === '{') depth++;
     else if (html[j] === '}') {
       depth--;
-      if (depth === 0) return new Function(`return ${html.slice(brace, j + 1)}`)();
+      if (depth === 0) return vmConstObject(html.slice(brace, j + 1));
     }
   }
   throw new Error(`unbalanced const ${name}`);
 }
 
-const escapeHtml = new Function(`return ${extractFunctionSource('escapeHtml')}`)() as unknown as (s: unknown) => string;
+const escapeHtml = vmFunction(extractFunctionSource('escapeHtml')) as unknown as (s: unknown) => string;
 const READINESS_MISSING_PLAIN = extractConstObject('READINESS_MISSING_PLAIN') as Record<string, string>;
 const TESTNET_NETWORK_LABELS = extractConstObject('TESTNET_NETWORK_LABELS') as Record<string, string>;
 
@@ -135,16 +136,17 @@ const sandboxSource = [
   extractFunctionSource('recoveryGuaranteeHtml'),
   extractFunctionSource('walletReadinessHtml'),
 ].join('\n');
-const page = new Function(
-  'escapeHtml', 'formatMicroCcd', 'ccdscanTxUrl', 'TESTNET_NETWORK_LABELS', 'apiJsonTimeout', 'READINESS_MISSING_PLAIN',
+const page = vmHarness(
+  ['escapeHtml', 'formatMicroCcd', 'ccdscanTxUrl', 'TESTNET_NETWORK_LABELS', 'apiJsonTimeout', 'READINESS_MISSING_PLAIN'],
   `${sandboxSource}\nreturn { enrichLiveTxRows, shortAddr, formatLiveAmount, formatLiveFee, formatLiveBlock, formatLiveNetwork, formatLiveEnergy, liveRowStateBadge, liveProofProgress, renderLiveProofProgress, formatLiveTxTime, buildLiveTxTableHTML, liveTxTableSignature, readinessStateLabel, readinessDetailHtml, confirmedAccountAddress, provisioningHtml, recoveryGuaranteeHtml, walletReadinessHtml };`,
-)(
-  escapeHtml,
-  new Function(`return ${extractFunctionSource('formatMicroCcd')}`)(),
-  new Function(`return ${extractFunctionSource('ccdscanTxUrl')}`)(),
-  TESTNET_NETWORK_LABELS,
-  stubApiJsonTimeout,
-  READINESS_MISSING_PLAIN,
+  [
+    escapeHtml,
+    vmFunction(extractFunctionSource('formatMicroCcd')),
+    vmFunction(extractFunctionSource('ccdscanTxUrl')),
+    TESTNET_NETWORK_LABELS,
+    stubApiJsonTimeout,
+    READINESS_MISSING_PLAIN,
+  ],
 ) as {
   enrichLiveTxRows: (payments: unknown[]) => Promise<unknown[]>;
   shortAddr: (addr: unknown) => string;
@@ -526,9 +528,9 @@ test('12. a finalized enriched row renders the Sol six-column table with the Fin
 // inspector (renderTxDetailInspector). This harness runs the verbatim
 // inspector against a stubbed detail fetch so the reachability of those
 // fields is still proven by a test, not by inspection alone.
-const formatMicroCcdFn = new Function(`return ${extractFunctionSource('formatMicroCcd')}`)() as (v: unknown) => string;
-const ccdscanTxUrlFn = new Function(`return ${extractFunctionSource('ccdscanTxUrl')}`)() as (hash: string) => string;
-const formatBlockTimeWibFn = new Function(`return ${extractFunctionSource('formatBlockTimeWib')}`)() as (v: unknown) => string;
+const formatMicroCcdFn = vmFunction(extractFunctionSource('formatMicroCcd')) as (v: unknown) => string;
+const ccdscanTxUrlFn = vmFunction(extractFunctionSource('ccdscanTxUrl')) as (hash: string) => string;
+const formatBlockTimeWibFn = vmFunction(extractFunctionSource('formatBlockTimeWib')) as (v: unknown) => string;
 function makeInspectorHarness(detailBody: unknown, status = 200) {
   const el = { hidden: true, innerHTML: '' };
   const docStub = {
@@ -542,12 +544,13 @@ function makeInspectorHarness(detailBody: unknown, status = 200) {
   };
   const inspSrc = extractFunctionSource('renderTxDetailInspector');
   const asyncInspSrc = inspSrc.startsWith('async ') ? inspSrc : 'async ' + inspSrc;
-  const render = new Function(
-    'document', 'fetch', 'apiUrl', 'realTransactionsData', 'TESTNET_NETWORK_LABELS',
-    'escapeHtml', 'ccdscanTxUrl', 'formatBlockTimeWib', 'formatMicroCcd',
-    'renderTxDetailFallback', 'buildTransitionTimeline', 'errText',
+  const render = vmHarness(
+    ['document', 'fetch', 'apiUrl', 'realTransactionsData', 'TESTNET_NETWORK_LABELS',
+      'escapeHtml', 'ccdscanTxUrl', 'formatBlockTimeWib', 'formatMicroCcd',
+      'renderTxDetailFallback', 'buildTransitionTimeline', 'errText'],
     asyncInspSrc + '\n' + extractFunctionSource('renderTxDetailFallback') + '\n' + extractFunctionSource('buildTransitionTimeline') + '\n' + extractFunctionSource('errText') + '\nreturn renderTxDetailInspector;',
-  )(docStub, fetchStub, (p: string) => p, [], TESTNET_NETWORK_LABELS, escapeHtml, ccdscanTxUrlFn, formatBlockTimeWibFn, formatMicroCcdFn) as (hash: string) => Promise<void>;
+    [docStub, fetchStub, (p: string) => p, [], TESTNET_NETWORK_LABELS, escapeHtml, ccdscanTxUrlFn, formatBlockTimeWibFn, formatMicroCcdFn],
+  ) as (hash: string) => Promise<void>;
   return { render, el };
 }
 

@@ -45,6 +45,7 @@ import { readFileSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { eq, ok, notOk } from './helpers.mjs';
+import { vmFunction, vmConstObject, vmHarness } from './vm-sandbox.mts';
 import { AccountAddress, getAccountAddress } from '@concordium/web-sdk';
 import { createWalletConnection, WalletErrors } from '../web/wallet-connect.mjs';
 
@@ -93,13 +94,13 @@ function extractConstObject(name: string): unknown {
     if (html[j] === '{') depth++;
     else if (html[j] === '}') {
       depth--;
-      if (depth === 0) return new Function(`return ${html.slice(brace, j + 1)}`)();
+      if (depth === 0) return vmConstObject(html.slice(brace, j + 1));
     }
   }
   throw new Error(`unbalanced const ${name}`);
 }
 
-const escapeHtml = new Function(`return ${extractFunctionSource('escapeHtml')}`)() as unknown as (s: unknown) => string;
+const escapeHtml = vmFunction(extractFunctionSource('escapeHtml')) as unknown as (s: unknown) => string;
 const READINESS_MISSING_PLAIN = extractConstObject('READINESS_MISSING_PLAIN') as Record<string, string>;
 const TESTNET_NETWORK_LABELS = extractConstObject('TESTNET_NETWORK_LABELS') as Record<string, string>;
 
@@ -139,16 +140,17 @@ const sandboxSource = [
   extractFunctionSource('recoveryGuaranteeHtml'),
   extractFunctionSource('walletReadinessHtml'),
 ].join('\n');
-const page = new Function(
-  'escapeHtml', 'formatMicroCcd', 'ccdscanTxUrl', 'TESTNET_NETWORK_LABELS', 'apiJsonTimeout', 'READINESS_MISSING_PLAIN',
+const page = vmHarness(
+  ['escapeHtml', 'formatMicroCcd', 'ccdscanTxUrl', 'TESTNET_NETWORK_LABELS', 'apiJsonTimeout', 'READINESS_MISSING_PLAIN'],
   `${sandboxSource}\nreturn { enrichLiveTxRows, shortAddr, formatLiveAmount, formatLiveFee, formatLiveBlock, formatLiveNetwork, formatLiveEnergy, liveRowStateBadge, liveProofProgress, renderLiveProofProgress, formatBlockTimeWib, formatLiveTxTime, buildLiveTxTableHTML, liveTxTableSignature, readinessStateLabel, readinessDetailHtml, confirmedAccountAddress, provisioningHtml, recoveryGuaranteeHtml, walletReadinessHtml };`,
-)(
-  escapeHtml,
-  new Function(`return ${extractFunctionSource('formatMicroCcd')}`)(),
-  new Function(`return ${extractFunctionSource('ccdscanTxUrl')}`)(),
-  TESTNET_NETWORK_LABELS,
-  stubApiJsonTimeout,
-  READINESS_MISSING_PLAIN,
+  [
+    escapeHtml,
+    vmFunction(extractFunctionSource('formatMicroCcd')),
+    vmFunction(extractFunctionSource('ccdscanTxUrl')),
+    TESTNET_NETWORK_LABELS,
+    stubApiJsonTimeout,
+    READINESS_MISSING_PLAIN,
+  ],
 ) as Record<string, (...args: never[]) => unknown>;
 
 /** The API-shaped wallet object the page consumes (as `serialiseWallet` returns it). */
@@ -306,7 +308,7 @@ test('13. authenticatedJson throws session_unavailable with no request when no l
 });
 
 test('14. a 401 from the wallet API maps to the reconnect message and shows no agent wallet data', () => {
-  const errText = new Function(`return ${extractFunctionSource('errText')}`)() as (err: unknown) => string;
+  const errText = vmFunction(extractFunctionSource('errText')) as (err: unknown) => string;
   const msg = errText(new Error('wallets_http_401: session_revoked'));
   ok(msg.includes('reconnect your Concordium Wallet'), 'reconnect message');
   ok(msg.includes('No agent wallet data shown'), 'no data shown on 401');

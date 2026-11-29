@@ -91,6 +91,10 @@ const realEnv = (over: Record<string, string> = {}) => ({
   FACILITATOR_SIGNING_SERVICE_SOCKET: '/tmp/t55-sign.sock',
   FACILITATOR_SIGNING_SERVICE_UID: String(SVC_UID),
   FACILITATOR_AUTHZ_SOCKET: '/tmp/t55-authz.sock',
+  // Real-mode facilitators require a settle bearer token (security
+  // hardening, d52042c4); this fixture token stands in for the
+  // operator-configured shared secret.
+  FACILITATOR_SETTLE_TOKEN_SHA256: createHash('sha256').update('t55-settle-token').digest('hex'),
   FACILITATOR_SIGNING_TIMEOUT_MS: '300',
   FACILITATOR_SENDER_VERIFY_TIMEOUT_MS: '300',
   ...over,

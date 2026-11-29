@@ -23,6 +23,7 @@ import { createIpcSponsorSigner } from '../services/facilitator/src/ipcSponsorSi
 import { IpcAccountSigner, probeSigningService, signingDigestOf } from '../services/facilitator/src/signingService.js';
 import { digestHexToArrayBuffer } from '../src/ipc/digest.js';
 import { startFacilitator } from '../services/facilitator/src/server.js';
+import { hashOperatorToken } from '../services/facilitator/src/auth.js';
 import { FacilitatorCore } from '../services/facilitator/src/core.js';
 import { SqliteSettlementRepository } from '../services/facilitator/src/repository.js';
 import { LocalAuthorizationClient, IpcAuthorizationClient } from '../services/facilitator/src/authorization.js';
@@ -65,6 +66,10 @@ const realEnv = (over: Record<string, string> = {}) => ({
   FACILITATOR_SIGNING_SERVICE_SOCKET: '/tmp/t46-sign.sock',
   FACILITATOR_SIGNING_SERVICE_UID: String(SVC_UID),
   FACILITATOR_AUTHZ_SOCKET: '/tmp/t46-authz.sock',
+  // Real-mode facilitators require a settle bearer token (security
+  // hardening, d52042c4); this fixture token stands in for the
+  // operator-configured shared secret.
+  FACILITATOR_SETTLE_TOKEN_SHA256: hashOperatorToken('test-settle-token'),
   ...over,
 });
 

@@ -18,6 +18,7 @@ import { readFileSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { eq, ok, notOk } from './helpers.mjs';
+import { vmFunction, vmHarness } from './vm-sandbox.mts';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const html = readFileSync(join(root, 'web', 'prototype-v5-6.html'), 'utf8');
@@ -39,14 +40,15 @@ function extractFunctionSource(name: string): string {
   throw new Error(`unbalanced function ${name}`);
 }
 
-const escapeHtml = new Function(`return ${extractFunctionSource('escapeHtml')}`)() as unknown as (s: unknown) => string;
-const getServiceVerificationBadge = new Function(
-  `return ${extractFunctionSource('getServiceVerificationBadge')}`,
-)() as unknown as (s: unknown) => { badgeHtml: string; labelText: string };
-const buildLiveServiceCardHTML = new Function(
-  'escapeHtml', 'getServiceVerificationBadge',
-  `return ${extractFunctionSource('buildLiveServiceCardHTML')}`,
-)(escapeHtml, getServiceVerificationBadge) as unknown as (s: unknown) => string;
+const escapeHtml = vmFunction(extractFunctionSource('escapeHtml')) as unknown as (s: unknown) => string;
+const getServiceVerificationBadge = vmFunction(
+  extractFunctionSource('getServiceVerificationBadge'),
+) as unknown as (s: unknown) => { badgeHtml: string; labelText: string };
+const buildLiveServiceCardHTML = vmFunction(
+  extractFunctionSource('buildLiveServiceCardHTML'),
+  ['escapeHtml', 'getServiceVerificationBadge'],
+  [escapeHtml, getServiceVerificationBadge],
+) as unknown as (s: unknown) => string;
 
 // The live registered service, shaped like the GET /api/services record.
 const liveService = {
@@ -203,10 +205,9 @@ function makeRegistryLoaderHarness(opts: {
     asyncLoaderSrc,
     'return { loadLiveRegistry };',
   ];
-  const harness = new Function('document', 'fetch', 'apiUrl', parts.join('\n'))
-    (documentStub, fetchStub, (p: string) => p) as unknown as {
-      loadLiveRegistry: () => Promise<void>;
-    };
+  const harness = vmHarness(['document', 'fetch', 'apiUrl'], parts.join('\n'), [documentStub, fetchStub, (p: string) => p], { AbortController, setTimeout, clearTimeout, URLSearchParams }) as unknown as {
+    loadLiveRegistry: () => Promise<void>;
+  };
   return {
     load: () => harness.loadLiveRegistry(),
     panelState: () => panel.attrs['data-registry-state'],

@@ -27,7 +27,7 @@
  *   npx tsx scripts/sponsor-wallet-service.mts <socket> <sponsor> <network> <uid> <export-path>
  *
  * The export is read BEFORE the socket is bound. Its contents are never logged or printed.
- * The file must be owned by the service user and must not be world-readable; otherwise the
+ * The file must be owned by the service user and must be mode 0600 exactly; otherwise the
  * service refuses to start. The export's address is cross-checked against
  * FACILITATOR_SPONSOR_ADDRESS before the signer is built: a mismatched export refuses
  * startup, so the service can never sign for an account it was not configured for.
@@ -74,8 +74,18 @@ function validateExportFile(path: string): string | null {
   }
   if (!st.isFile()) return 'wallet export path is not a regular file';
   const mode = st.mode & 0o777;
+  // Strict 0600 (security hardening, d52042c4): the launcher previously
+  // accepted group-readable exports (0o040). The owner-key loader
+  // already requires strict 0600, and the sponsor export holds key
+  // material of the same sensitivity — there is no deployment in which
+  // another user in the group needs to read it. Specific reasons are
+  // kept first so existing diagnostics keep naming the offending bits;
+  // the final check rejects anything else that is not exactly 0600
+  // (e.g. group-execute 0610, which no earlier check caught).
   if (mode & 0o004) return `wallet export file is world-readable (mode=0o${mode.toString(8)})`;
   if (mode & 0o020) return `wallet export file is group-writable (mode=0o${mode.toString(8)})`;
+  if (mode & 0o040) return `wallet export file is group-readable (mode=0o${mode.toString(8)}) — must be 0600`;
+  if (mode !== 0o600) return `wallet export file must be mode 0600 (mode=0o${mode.toString(8)})`;
   const uid = typeof process.getuid === 'function' ? process.getuid() : null;
   if (uid !== null && st.uid !== uid && st.uid !== 0) {
     return 'wallet export file is not owned by the service user';

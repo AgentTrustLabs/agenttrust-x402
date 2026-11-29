@@ -43,8 +43,19 @@ import { createProviderPaymentExecutor } from '../src/pairing/walletX402Client.j
 import { createPairingHandler } from '../src/pairing/server.js';
 import { GrpcAccountInfoProvider } from '../services/facilitator/src/grpcAccountInfoProvider.js';
 import { AgentRegistryMcp } from '../src/registry/mcpClient.js';
+import { isLoopbackHost, isLoopbackPeerAddress } from '../services/facilitator/src/loopback.js';
 
 const HOST = process.env.AGENTTRUST_PAIRING_HOST ?? '127.0.0.1';
+// Loopback enforcement (security hardening, d52042c4): the pairing
+// server is a single-user local service — the same rule the facilitator
+// enforces in all modes. A non-loopback bind is a startup error, before
+// any network I/O or node verification happens.
+if (!isLoopbackHost(HOST)) {
+  console.error(
+    `refusing to start: AGENTTRUST_PAIRING_HOST must be a loopback address (127.0.0.1, ::1, or localhost) — got '${HOST}'`,
+  );
+  process.exit(1);
+}
 const PORT = Number(process.env.AGENTTRUST_PAIRING_PORT ?? 4518);
 const NETWORK = process.env.AGENTTRUST_PAIRING_NETWORK ?? TESTNET.caip2;
 const DEFAULT_AGENT_ID = process.env.AGENTTRUST_PAIRING_AGENT_ID ?? '1004';
@@ -161,7 +172,16 @@ async function main(): Promise<void> {
     { staticHandler: serveStatic },
   );
 
-  const server = createServer(handler);
+  // Defence in depth behind the loopback bind: refuse any request that
+  // did not arrive on a loopback socket, even if the bind was widened.
+  const server = createServer((req, res) => {
+    if (!isLoopbackPeerAddress(req.socket.remoteAddress)) {
+      res.writeHead(403, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ error: 'forbidden', reason: 'loopback only' }));
+      return;
+    }
+    handler(req, res);
+  });
   await new Promise<void>((resolve) => server.listen(PORT, HOST, () => resolve()));
 
   console.log(`AgentTrust pairing server on http://${HOST}:${PORT}`);

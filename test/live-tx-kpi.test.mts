@@ -28,6 +28,7 @@ import { readFileSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { eq, ok, notOk } from './helpers.mjs';
+import { vmConstObject, vmHarness } from './vm-sandbox.mts';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const html = readFileSync(join(root, 'web', 'prototype-v5-6.html'), 'utf8');
@@ -58,7 +59,7 @@ function extractConstObject(name: string): unknown {
     if (html[j] === '{') depth++;
     else if (html[j] === '}') {
       depth--;
-      if (depth === 0) return new Function(`return ${html.slice(brace, j + 1)}`)();
+      if (depth === 0) return vmConstObject(html.slice(brace, j + 1));
     }
   }
   throw new Error(`unbalanced const ${name}`);
@@ -204,9 +205,9 @@ function makeHarness(opts: { fetchImpl?: FetchLike } = {}) {
   // reporter — the loader, capture, and restore all read them.
   const loaderSrc = extractFunctionSource('loadLiveTxTable');
   const asyncLoaderSrc = loaderSrc.startsWith('async ') ? loaderSrc : `async ${loaderSrc}`;
-  const harness = new Function('document', 'fetch', 'apiUrl', 'buildLiveTxTableHTML', 'applyArchiveDedup', 'location',
-    `let lastLiveTxSignature = null;\nlet lastLivePaymentSummary = '';\nlet hasSuccessfulLiveTxSnapshot = false;\nlet liveTxRequestSeq = 0;\nlet liveTxDisplayRepairRequired = false;\nlet liveTxRestoreFailedStep = null;\nlet liveTxRestoreFailedDetail = null;\nconst ARCHIVE_SURFACE_IDS = ['dashboard-tx-table-mount', 'transactions-page-table-mount', 'wallet-tx-table-mount'];\nconst boundLiveTxRows = new WeakSet();\nconst boundArchiveRows = new WeakSet();\nlet liveTxListenersNeedRebind = false;\nlet archiveListenersNeedRebind = false;\n${extractFunctionSource('liveProofProgress')}\n${extractFunctionSource('setLivePaymentStatus')}\n${extractFunctionSource('liveTxTableSignature')}\n${extractFunctionSource('updateLiveTxKpi')}\n${extractFunctionSource('bindLiveTxRowListeners')}\n${extractFunctionSource('bindArchiveRowListeners')}\n${extractFunctionSource('captureLiveTxSnapshot')}\n${extractFunctionSource('restoreLiveTxSnapshot')}\n${extractFunctionSource('reportLiveTxRenderError')}\n${extractFunctionSource('reportLiveTxRestoreError')}\n${asyncLoaderSrc}\n${extractFunctionSource('refreshLiveTxTable')}\nreturn { loadLiveTxTable, refreshLiveTxTable, updateLiveTxKpi, get lastLivePaymentSummary() { return lastLivePaymentSummary; } };`)
-    (documentStub, opts.fetchImpl ?? fetchStub, (p: string) => p, buildStub, () => {}, { hash: '' }) as unknown as {
+  const harness = vmHarness(['document', 'fetch', 'apiUrl', 'buildLiveTxTableHTML', 'applyArchiveDedup', 'location'],
+    `let lastLiveTxSignature = null;\nlet lastLivePaymentSummary = '';\nlet hasSuccessfulLiveTxSnapshot = false;\nlet liveTxRequestSeq = 0;\nlet liveTxDisplayRepairRequired = false;\nlet liveTxRestoreFailedStep = null;\nlet liveTxRestoreFailedDetail = null;\nconst ARCHIVE_SURFACE_IDS = ['dashboard-tx-table-mount', 'transactions-page-table-mount', 'wallet-tx-table-mount'];\nconst boundLiveTxRows = new WeakSet();\nconst boundArchiveRows = new WeakSet();\nlet liveTxListenersNeedRebind = false;\nlet archiveListenersNeedRebind = false;\n${extractFunctionSource('liveProofProgress')}\n${extractFunctionSource('setLivePaymentStatus')}\n${extractFunctionSource('liveTxTableSignature')}\n${extractFunctionSource('updateLiveTxKpi')}\n${extractFunctionSource('bindLiveTxRowListeners')}\n${extractFunctionSource('bindArchiveRowListeners')}\n${extractFunctionSource('captureLiveTxSnapshot')}\n${extractFunctionSource('restoreLiveTxSnapshot')}\n${extractFunctionSource('reportLiveTxRenderError')}\n${extractFunctionSource('reportLiveTxRestoreError')}\n${asyncLoaderSrc}\n${extractFunctionSource('refreshLiveTxTable')}\nreturn { loadLiveTxTable, refreshLiveTxTable, updateLiveTxKpi, get lastLivePaymentSummary() { return lastLivePaymentSummary; } };`,
+    [documentStub, opts.fetchImpl ?? fetchStub, (p: string) => p, buildStub, () => {}, { hash: '' }], { setTimeout, clearTimeout }) as unknown as {
       loadLiveTxTable: (isRefresh?: boolean) => Promise<void>;
       refreshLiveTxTable: () => Promise<void> | void;
       updateLiveTxKpi: (payments: unknown[]) => void;
@@ -303,8 +304,8 @@ function makeRealRendererHarness(opts: { failFirstTableRender?: boolean } = {}) 
     extractFunctionSource('refreshLiveTxTable'),
     'return { loadLiveTxTable, refreshLiveTxTable, updateLiveTxKpi, formatLiveTxTime, buildLiveTxTableHTML };',
   ];
-  const harness = new Function('document', 'fetch', 'apiUrl', 'applyArchiveDedup', 'location', 'TESTNET_NETWORK_LABELS', parts.join('\n'))
-    (documentStub, fetchStub, (p: string) => p, () => {}, { hash: '' }, TESTNET_NETWORK_LABELS) as unknown as {
+  const harness = vmHarness(['document', 'fetch', 'apiUrl', 'applyArchiveDedup', 'location', 'TESTNET_NETWORK_LABELS'], parts.join('\n'),
+    [documentStub, fetchStub, (p: string) => p, () => {}, { hash: '' }, TESTNET_NETWORK_LABELS], { setTimeout, clearTimeout }) as unknown as {
       loadLiveTxTable: (isRefresh?: boolean) => Promise<void>;
       refreshLiveTxTable: () => Promise<void> | void;
       updateLiveTxKpi: (payments: unknown[]) => void;
@@ -452,8 +453,8 @@ function makeAtomicHarness() {
     extractFunctionSource('refreshLiveTxTable'),
     'return { loadLiveTxTable, refreshLiveTxTable, updateLiveTxKpi, get lastLiveTxSignature() { return lastLiveTxSignature; }, get hasSuccessfulLiveTxSnapshot() { return hasSuccessfulLiveTxSnapshot; }, get lastLivePaymentSummary() { return lastLivePaymentSummary; }, get liveTxDisplayRepairRequired() { return liveTxDisplayRepairRequired; }, get liveTxRestoreFailedStep() { return liveTxRestoreFailedStep; } };',
   ];
-  const harness = new Function('document', 'fetch', 'apiUrl', 'renderArchive', 'location', 'TESTNET_NETWORK_LABELS', parts.join('\n'))
-    (documentStub, fetchStub, (p: string) => p, renderArchiveStub, { hash: '' }, TESTNET_NETWORK_LABELS) as unknown as {
+  const harness = vmHarness(['document', 'fetch', 'apiUrl', 'renderArchive', 'location', 'TESTNET_NETWORK_LABELS'], parts.join('\n'),
+    [documentStub, fetchStub, (p: string) => p, renderArchiveStub, { hash: '' }, TESTNET_NETWORK_LABELS], { setTimeout, clearTimeout }) as unknown as {
       loadLiveTxTable: (isRefresh?: boolean) => Promise<void>;
       refreshLiveTxTable: () => Promise<void> | void;
       updateLiveTxKpi: (payments: unknown[]) => void;
@@ -717,8 +718,8 @@ function makeFullAtomicHarness(opts: { fetchImpl?: FetchLike } = {}) {
     extractFunctionSource('refreshLiveTxTable'),
     'return { loadLiveTxTable, refreshLiveTxTable, updateLiveTxKpi, buildLiveTxTableHTML, buildTxTableHTML, get lastLiveTxSignature() { return lastLiveTxSignature; }, get hasSuccessfulLiveTxSnapshot() { return hasSuccessfulLiveTxSnapshot; }, get lastLivePaymentSummary() { return lastLivePaymentSummary; }, get liveTxDisplayRepairRequired() { return liveTxDisplayRepairRequired; }, get liveTxRestoreFailedStep() { return liveTxRestoreFailedStep; }, get liveTxRestoreFailedDetail() { return liveTxRestoreFailedDetail; } };',
   ];
-  const harness = new Function('document', 'fetch', 'apiUrl', 'location', 'TESTNET_NETWORK_LABELS', parts.join('\n'))
-    (documentStub, opts.fetchImpl ?? fetchStub, (p: string) => p, { hash: '' }, TESTNET_NETWORK_LABELS) as unknown as {
+  const harness = vmHarness(['document', 'fetch', 'apiUrl', 'location', 'TESTNET_NETWORK_LABELS'], parts.join('\n'),
+    [documentStub, opts.fetchImpl ?? fetchStub, (p: string) => p, { hash: '' }, TESTNET_NETWORK_LABELS], { setTimeout, clearTimeout }) as unknown as {
       loadLiveTxTable: (isRefresh?: boolean) => Promise<void>;
       refreshLiveTxTable: () => Promise<void> | void;
       updateLiveTxKpi: (payments: unknown[]) => void;
@@ -2287,7 +2288,7 @@ function makeLoadRealStatsHarness() {
     `async ${extractFunctionSource('loadRealStats')}`,
     'return { loadRealStats };',
   ];
-  const harness = new Function('document', 'apiJsonTimeout', parts.join('\n'))(documentStub, stubApiJsonTimeout) as unknown as {
+  const harness = vmHarness(['document', 'apiJsonTimeout'], parts.join('\n'), [documentStub, stubApiJsonTimeout]) as unknown as {
     loadRealStats: () => Promise<void>;
   };
   return {

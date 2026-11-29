@@ -18,7 +18,7 @@ import { signingDigestOf } from '../services/facilitator/src/signingService.js';
 import { generateOwnerAuthorizationKeyPair, ownerAuthorizationPublicKeyHex } from '../services/facilitator/src/ownerAuthorization.js';
 import { requireFacilitatorProcess } from './os-identity.mts';
 import { recomputedEnergyOf } from './owner-authz-helper.mjs';
-import { randomUUID } from 'node:crypto';
+import { randomUUID, createHash } from 'node:crypto';
 
 const SPONSOR = '4EfgogKPXiP1PZpEE4YVZkU4KYFMyvtRKCQ8JEJLdhtaPdQuT5';
 const SENDER = '4dWn8miA4PB7qE7mQpAPtG71JNWz5BBsNJPuq98znRF5evZg4d';
@@ -212,7 +212,7 @@ const stopProc = async (proc: ReturnType<typeof spawn>) => {
   await waitExit(proc, 2000);
 };
 
-const runClient = (sock: string, expectedUid: number, txFile: string, certFile?: string): Promise<{ ok: boolean; signature?: string; error?: string; pid?: number; uid?: number }> => {
+const runClient = (sock: string, expectedUid: number, txFile: string, certFile?: string): Promise<{ ok: boolean; signatureSha256?: string; signaturePrefix?: string; signature?: string; error?: string; pid?: number; uid?: number; rawStdout: string }> => {
   return new Promise((resolve) => {
     // the client carries the Owner authorization certificate for
     // the fixture transaction (and defaults the payment digest to the
@@ -222,8 +222,8 @@ const runClient = (sock: string, expectedUid: number, txFile: string, certFile?:
     let out = '';
     p.stdout.on('data', (c) => (out += c));
     p.on('close', () => {
-      try { resolve(JSON.parse(out.trim())); }
-      catch { resolve({ ok: false, error: `parse error: ${out}` }); }
+      try { resolve({ ...JSON.parse(out.trim()), rawStdout: out }); }
+      catch { resolve({ ok: false, error: `parse error: ${out}`, rawStdout: out }); }
     });
   });
 };
@@ -239,8 +239,16 @@ test('01. valid request returns fake signature (cross-process)', async () => {
   const { proc, ready } = await startService(sock, FACILITATOR_UID);
   try {
     const r = await runClient(sock, FACILITATOR_UID, txFile, certFile);
-    check('01. client ok', r.ok === true, r.error ?? r.signature?.slice(0, 12));
-    check('01. signature returned', typeof r.signature === 'string' && r.signature.length === 128, r.signature?.slice(0, 12));
+    check('01. client ok', r.ok === true, r.error ?? r.signaturePrefix);
+    // Redacted receipt (security hardening, d52042c4): the client no
+    // longer prints the signature. The fake signer returns
+    // 'ee'.repeat(64), so the receipt must be exactly the SHA-256 of
+    // that value plus its 8-char prefix — and the raw stdout must
+    // contain no 128-hex signature material at all.
+    check('01. redacted receipt carries the signature digest', r.signatureSha256 === createHash('sha256').update('ee'.repeat(64)).digest('hex'), r.signatureSha256);
+    check('01. redacted receipt carries an 8-char prefix', r.signaturePrefix === 'eeeeeeee', r.signaturePrefix);
+    check('01. no signature field on stdout', r.signature === undefined && !r.rawStdout.includes('"signature"'), r.rawStdout);
+    check('01. no full signature material on stdout', !/[0-9a-f]{128}/.test(r.rawStdout), r.rawStdout.slice(0, 200));
     // distinct PIDs prove process separation
     check('01. distinct PIDs', r.pid !== proc.pid, `client=${r.pid} service=${proc.pid}`);
   } finally {

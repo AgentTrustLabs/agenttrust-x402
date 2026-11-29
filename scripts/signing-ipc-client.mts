@@ -2,7 +2,16 @@
  * Signing service client process (test harness).
  *
  * A real separate OS process that uses IpcAccountSigner to sign a transaction.
- * Prints the signature (or error) as JSON on stdout and exits.
+ * Prints a redacted receipt (or error) as JSON on stdout and exits.
+ *
+ * The signature itself is NEVER printed: stdout is captured by test
+ * harnesses and CI logs, and full signature material there is an
+ * unnecessary exposure surface (security hardening, d52042c4 — the
+ * previous version printed the whole signature). The receipt carries
+ * `signatureSha256` (SHA-256 of the signature hex, so a caller can
+ * still assert a deterministic signature was returned) and
+ * `signaturePrefix` (first 8 hex chars, enough to correlate with a
+ * log line, not enough to reconstruct anything).
  *
  * Usage: npx tsx scripts/signing-ipc-client.mts <socket-path> <sponsor> <network> <expected-uid> <tx-json-file> [cert-json-file] [payment-digest]
  *
@@ -19,6 +28,7 @@
  */
 
 import { readFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
 import { IpcAccountSigner, signingDigestOf } from '../services/facilitator/src/signingService.js';
 import { digestHexToArrayBuffer } from '../src/ipc/digest.js';
 import type { OwnerAuthorizationCertificate } from '../services/facilitator/src/ownerAuthorization.js';
@@ -70,7 +80,15 @@ const client = new IpcAccountSigner({
 
 try {
   const sig = await client.sign(digestBuffer);
-  console.log(JSON.stringify({ ok: true, signature: sig[0]?.[0], pid: process.pid, uid: process.getuid?.() ?? null }));
+  const sigHex = sig[0]?.[0] ?? '';
+  // Redacted receipt only — never print full signature material (see header).
+  console.log(JSON.stringify({
+    ok: true,
+    signatureSha256: createHash('sha256').update(sigHex).digest('hex'),
+    signaturePrefix: sigHex.slice(0, 8),
+    pid: process.pid,
+    uid: process.getuid?.() ?? null,
+  }));
   process.exit(0);
 } catch (e) {
   console.log(JSON.stringify({ ok: false, error: (e as Error).message, pid: process.pid, uid: process.getuid?.() ?? null }));

@@ -531,7 +531,12 @@ if (!hasIpc) {
     // the Owner must be up (and its public key known) before the service.
     await ensureOwner();
     const env = { ...process.env };
-    if (key) env['TEST_SIGNING_SEED_HEX'] = key.privateKeyHex;
+    if (key) {
+      env['TEST_SIGNING_SEED_HEX'] = key.privateKeyHex;
+      // Explicit test-mode marker (security hardening, d52042c4): the
+      // launcher refuses a set TEST_SIGNING_SEED_HEX without one.
+      env['AGENTTRUST_TEST_MODE'] = '1';
+    }
     env['SIGNING_OWNER_PUBLIC_KEY'] = testOwner.authorization.authorizationPublicKeyHex();
     env['SIGNING_OWNER_SOCKET'] = ownerSock;
     env['SIGNING_OWNER_UID'] = String(FACILITATOR_UID);

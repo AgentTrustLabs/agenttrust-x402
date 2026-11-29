@@ -90,3 +90,50 @@ export function buildOperatorAuth(config: {
 export function hashOperatorToken(token: string): string {
   return createHash('sha256').update(token).digest('hex');
 }
+
+/**
+ * Bearer gate for POST /settle and POST /verify (security hardening, d52042c4).
+ *
+ * Design note — residual question, stated explicitly rather than solved
+ * silently: the x402 protocol defines NO caller credential for the
+ * facilitator. The payment itself is authorized by the sender's
+ * signature (verified against the on-chain key by the SDK in real mode)
+ * plus a consumed Owner authorization certificate — that authorization
+ * is unchanged by this gate. What this gate adds is a network-boundary
+ * credential for the HTTP surface: a shared-secret bearer token, held
+ * as a SHA-256 digest exactly like the /reconcile operator token, so a
+ * process that merely reaches the socket cannot trigger settlements or
+ * use /verify as an oracle. Legitimate callers (the gateway, the x402
+ * resource server) present it as `Authorization: Bearer <token>`; the
+ * HTTP client (`src/payments/x402Sdk.ts` `createHttpFacilitator`) already
+ * accepts arbitrary headers via `opts.headers`, so no client change was
+ * needed. A deployment that moves the facilitator behind a reverse
+ * proxy with its own authentication may find this gate redundant — that
+ * is an operator decision to record, not a reason to leave the direct
+ * socket unauthenticated.
+ *
+ * Enforcement:
+ *   - real mode: a token digest is REQUIRED. An unset token is a
+ *     startup error (fail-closed); there is no unauthenticated real
+ *     facilitator.
+ *   - mock mode: the token is optional. Unset means no bearer gate —
+ *     mock mode is test-only, loopback-only, and cannot sign — but a
+ *     configured token is enforced the same way, so tests can exercise
+ *     the gate.
+ */
+export function buildSettleAuth(config: {
+  mode: 'mock' | 'real';
+  tokenSha256?: string | undefined;
+}, opts: { now?: () => number } = {}): OperatorAuth | null {
+  if (!config.tokenSha256) {
+    if (config.mode === 'real') {
+      throw new Error(
+        'real mode requires FACILITATOR_SETTLE_TOKEN_SHA256 — ' +
+          'POST /settle and POST /verify must not be exposed without a bearer token; ' +
+          'configure the SHA-256 digest of the shared secret (see hashOperatorToken)',
+      );
+    }
+    return null;
+  }
+  return new OperatorAuth({ tokenSha256: config.tokenSha256, expiresAt: null }, opts);
+}

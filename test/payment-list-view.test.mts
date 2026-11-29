@@ -55,6 +55,7 @@ import { readFileSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { eq, ok, notOk } from './helpers.mjs';
+import { vmFunction } from './vm-sandbox.mts';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const html = readFileSync(join(root, 'web', 'prototype-v5-6.html'), 'utf8');
@@ -204,26 +205,26 @@ function extractFunctionSource(name: string): string {
   throw new Error(`unbalanced function ${name}`);
 }
 
-const liveProofProgress = new Function(`return ${extractFunctionSource('liveProofProgress')}`)() as unknown as (p: unknown) => {
+const liveProofProgress = vmFunction(extractFunctionSource('liveProofProgress')) as unknown as (p: unknown) => {
   percent: number | null;
   label: string;
 };
 const escapeHtmlForProbe = (value: unknown): string =>
   String(value ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c] as string);
-const liveRowStateBadge = new Function('escapeHtml', 'liveProofProgress', `return ${extractFunctionSource('liveRowStateBadge')}`)(escapeHtmlForProbe, liveProofProgress) as unknown as (p: unknown) => string;
-const renderLiveProofProgress = new Function('escapeHtml', 'liveProofProgress', `return ${extractFunctionSource('renderLiveProofProgress')}`)(escapeHtmlForProbe, liveProofProgress) as unknown as (p: unknown) => string;
-const formatLiveBlock = new Function('escapeHtml', `return ${extractFunctionSource('formatLiveBlock')}`)(escapeHtmlForProbe) as unknown as (p: unknown) => string;
-const formatLiveAmount = new Function('escapeHtml', `return ${extractFunctionSource('formatLiveAmount')}`)(escapeHtmlForProbe) as unknown as (p: unknown) => string;
-const shortAddr = new Function('escapeHtml', `return ${extractFunctionSource('shortAddr')}`)(escapeHtmlForProbe) as unknown as (addr: unknown) => string;
+const liveRowStateBadge = vmFunction(extractFunctionSource('liveRowStateBadge'), ['escapeHtml', 'liveProofProgress'], [escapeHtmlForProbe, liveProofProgress]) as unknown as (p: unknown) => string;
+const renderLiveProofProgress = vmFunction(extractFunctionSource('renderLiveProofProgress'), ['escapeHtml', 'liveProofProgress'], [escapeHtmlForProbe, liveProofProgress]) as unknown as (p: unknown) => string;
+const formatLiveBlock = vmFunction(extractFunctionSource('formatLiveBlock'), ['escapeHtml'], [escapeHtmlForProbe]) as unknown as (p: unknown) => string;
+const formatLiveAmount = vmFunction(extractFunctionSource('formatLiveAmount'), ['escapeHtml'], [escapeHtmlForProbe]) as unknown as (p: unknown) => string;
+const shortAddr = vmFunction(extractFunctionSource('shortAddr'), ['escapeHtml'], [escapeHtmlForProbe]) as unknown as (addr: unknown) => string;
 const formatMicroCcdProbe = (micro: unknown): string => {
   if (micro === null || micro === undefined || micro === '') return 'not available';
   const n = Number(micro);
   if (!Number.isFinite(n)) return 'not available';
   return (n / 1000000).toFixed(6) + ' CCD';
 };
-const formatLiveFee = new Function('formatMicroCcd', `return ${extractFunctionSource('formatLiveFee')}`)(formatMicroCcdProbe) as unknown as (p: unknown) => string;
-const formatBlockTimeWib = new Function(`return ${extractFunctionSource('formatBlockTimeWib')}`)() as unknown as (iso: string) => string;
-const formatLiveTxTime = new Function('formatBlockTimeWib', `return ${extractFunctionSource('formatLiveTxTime')}`)(formatBlockTimeWib) as unknown as (updatedAt: unknown) => string;
+const formatLiveFee = vmFunction(extractFunctionSource('formatLiveFee'), ['formatMicroCcd'], [formatMicroCcdProbe]) as unknown as (p: unknown) => string;
+const formatBlockTimeWib = vmFunction(extractFunctionSource('formatBlockTimeWib')) as unknown as (iso: string) => string;
+const formatLiveTxTime = vmFunction(extractFunctionSource('formatLiveTxTime'), ['formatBlockTimeWib'], [formatBlockTimeWib]) as unknown as (updatedAt: unknown) => string;
 
 test('09. stored finalized without live evidence never renders 100%', () => {
   notOk(listBody.includes('width:100%'), 'no hardcoded 100% in the live list code');

@@ -28,7 +28,8 @@ import { probeSigningService } from './signingService.js';
 import { createMockSigner, createLedgerSigner, type MockSubmissionBehaviour, type SponsorSigner } from './signer.js';
 import { IpcAuthorizationClient } from './authorization.js';
 import { FacilitatorCore, type CoreOptions } from './core.js';
-import { buildOperatorAuth } from './auth.js';
+import { buildOperatorAuth, buildSettleAuth } from './auth.js';
+import { isLoopbackPeerAddress } from './loopback.js';
 import { ReconciliationService } from './reconcile.js';
 import { getPaymentDetail } from './paymentDetail.js';
 import { FixtureEvidenceVerifier, type EvidenceVerifier } from './evidence.js';
@@ -138,7 +139,9 @@ async function withTimeout<T>(p: Promise<T>, ms: number, label: string): Promise
  * Enforced:
  *   - the path is absolute and traversal-free (already checked by loadConfig)
  *   - the file exists and is a regular file
- *   - the file is not world-readable and not group-writable
+ *   - the file is mode 0600 exactly (owner-only; security hardening,
+ *     d52042c4 — group-readable was previously accepted here, as in the
+ *     sponsor launcher, and is now rejected like the owner-key loader)
  *   - the file is owned by the current process user (or root, in a root-started deploy)
  *
  * Only `stat` is used. Contents are never opened, so nothing here can leak key material.
@@ -159,6 +162,8 @@ export function inspectWalletFile(path: string): WalletFileInspection {
   const modeStr = `0o${mode.toString(8).padStart(3, '0')}`;
   if (mode & 0o004) return { ok: false, reason: 'wallet file is world-readable', mode: modeStr };
   if (mode & 0o020) return { ok: false, reason: 'wallet file is group-writable', mode: modeStr };
+  if (mode & 0o040) return { ok: false, reason: 'wallet file is group-readable — must be 0600', mode: modeStr };
+  if (mode !== 0o600) return { ok: false, reason: `wallet file must be mode 0600 (mode=${modeStr})`, mode: modeStr };
 
   const uid = typeof process.getuid === 'function' ? process.getuid() : null;
   if (uid !== null && st.uid !== uid && st.uid !== 0) {
@@ -480,6 +485,13 @@ export async function startFacilitator(
     },
     opts.now ? { now: opts.now } : {},
   );
+  // Bearer gate for POST /settle and POST /verify (security hardening,
+  // d52042c4; see buildSettleAuth for the design note). Real mode
+  // requires the token; mock mode enforces it only when configured.
+  const settleAuth = buildSettleAuth(
+    { mode: config.mode, tokenSha256: config.settleTokenSha256 ?? undefined },
+    opts.now ? { now: opts.now } : {},
+  );
   const verifier = opts.verifier ?? (await buildVerifier(config));
   const reconciler = new ReconciliationService({ repository: core.store, verifier });
 
@@ -487,6 +499,38 @@ export async function startFacilitator(
     void (async () => {
       const url = req.url ?? '/';
       const method = req.method ?? 'GET';
+
+      // Defence in depth behind the loopback bind (security hardening,
+      // d52042c4): a request that did not arrive on a loopback socket is
+      // refused even if the bind was somehow widened. Applied to every
+      // state-changing or verification route; the read-only metadata
+      // routes (/healthz, /supported, /payments, /payment/:id) stay
+      // unauthenticated by design — they expose no key material, no
+      // signatures, and cannot move settlement state.
+      const requireLoopbackPeer = (): boolean => {
+        if (!isLoopbackPeerAddress(req.socket.remoteAddress)) {
+          json(res, 403, { error: 'forbidden', reason: 'loopback only' });
+          return false;
+        }
+        return true;
+      };
+      // Bearer gate for the settlement surface (see buildSettleAuth).
+      // Missing/malformed → 401, wrong/expired → 403; the credential is
+      // never logged. When no token is configured (mock mode only) the
+      // gate is absent and the loopback checks above are the boundary.
+      const requireSettleAuth = (): boolean => {
+        if (!settleAuth) return true;
+        const auth = settleAuth.check(req.headers['authorization']);
+        if (!auth.ok) {
+          json(res, auth.code === 'missing' || auth.code === 'malformed' ? 401 : 403, {
+            error: 'unauthorized',
+            code: auth.code,
+            reason: `settlement requires a valid facilitator credential (${auth.code})`,
+          });
+          return false;
+        }
+        return true;
+      };
 
       if (method === 'GET' && url === '/healthz') {
         // F6: in real mode, readiness reflects the Authorization Owner live: the
@@ -516,6 +560,8 @@ export async function startFacilitator(
         return;
       }
       if (method === 'POST' && url === '/verify') {
+        if (!requireLoopbackPeer()) return;
+        if (!requireSettleAuth()) return;
         const body = await readBody(req);
         if (!body.ok) {
           json(res, body.status, { isValid: false, invalidReason: 'invalid_request', invalidMessage: body.message });
@@ -525,6 +571,8 @@ export async function startFacilitator(
         return;
       }
       if (method === 'POST' && url === '/settle') {
+        if (!requireLoopbackPeer()) return;
+        if (!requireSettleAuth()) return;
         const body = await readBody(req);
         if (!body.ok) {
           json(res, 400, { success: false, errorReason: 'invalid_request', errorMessage: body.message, transaction: '', network: config.network });
@@ -534,6 +582,7 @@ export async function startFacilitator(
         return;
       }
       if (method === 'POST' && url === '/reconcile') {
+        if (!requireLoopbackPeer()) return;
         // Disabled ⇒ 404, exactly as if the route did not exist.
         if (!operatorAuth) {
           json(res, 404, { ok: false, reason: 'not found' });
