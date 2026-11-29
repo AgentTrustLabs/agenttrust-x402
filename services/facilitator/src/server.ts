@@ -14,7 +14,7 @@
 
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { fileURLToPath } from 'node:url';
-import { appendFileSync, statSync, realpathSync } from 'node:fs';
+import { existsSync, statSync, realpathSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 import type { AccountInfo } from '@concordium/web-sdk';
 import { ConcordiumGRPCNodeClient, credentials } from '@concordium/web-sdk/nodejs';
@@ -29,7 +29,7 @@ import { probeSigningService } from './signingService.js';
 import { createMockSigner, createLedgerSigner, type MockSubmissionBehaviour, type SponsorSigner } from './signer.js';
 import { IpcAuthorizationClient } from './authorization.js';
 import { FacilitatorCore, type CoreOptions } from './core.js';
-import { buildOperatorAuth } from './auth.js';
+import { buildOperatorAuth, OperatorAuth } from './auth.js';
 import { ReconciliationService } from './reconcile.js';
 import { getPaymentDetail } from './paymentDetail.js';
 import { FixtureEvidenceVerifier, type EvidenceVerifier } from './evidence.js';
@@ -47,6 +47,19 @@ import {
   InMemoryVerificationRecordStore,
   JsonFileVerificationRecordStore,
 } from './identity/verificationRecordStore.js';
+import {
+  createEphemeralRecordSigner,
+  createRecordSigner,
+} from './identity/recordSigning.js';
+/**
+ * Hash-chained audit trail, compiled from repo-root `src/audit/trail.ts`
+ * (`npm run build` at the repo root produces `dist/audit/trail.js`). The
+ * facilitator compiles standalone (`rootDir: src`), so it imports the
+ * compiled trail rather than the source — the chain format, canonical form,
+ * and checkpoint shape are the trail's own. Keep the root build current:
+ * a stale `dist/audit/trail.js` would silently pin an old trail.
+ */
+import { AuditTrail } from '../../../dist/audit/trail.js';
 
 const MAX_BODY_BYTES = 256 * 1024;
 
@@ -503,6 +516,15 @@ export async function startFacilitator(
     },
     opts.now ? { now: opts.now } : {},
   );
+  // Identity revocation (R-H03) reuses the same operator credential family,
+  // independently of reconciliation: a configured operator token enables
+  // POST /identity/revoke; without one the route does not exist (404).
+  const identityOperatorAuth = config.operatorTokenSha256
+    ? new OperatorAuth(
+        { tokenSha256: config.operatorTokenSha256, expiresAt: config.operatorTokenExpiresAt },
+        opts.now ? { now: opts.now } : {},
+      )
+    : null;
   const verifier = opts.verifier ?? (await buildVerifier(config));
   const reconciler = new ReconciliationService({ repository: core.store, verifier });
 
@@ -638,7 +660,12 @@ export async function startFacilitator(
       // ── Path S identity verification ───────────────────────────────
       // POST /identity/challenge, POST /identity/verify-signature,
       // GET /identity/status. Testnet only; VERIFIED proves control over
-      // the verified account and grants nothing.
+      // the verified account and grants nothing. Challenge issuance is
+      // unauthenticated by design (R-L05): anyone may request a challenge
+      // for any account/agent/role, rate-limited to 5/min/account in
+      // per-process memory. Issuance proves nothing — only a wallet
+      // signature over the issued challenge verifies — and issuance counts
+      // are not verification counts.
       if (method === 'POST' && url === '/identity/challenge') {
         const body = await readBody(req);
         if (!body.ok) {
@@ -711,6 +738,61 @@ export async function startFacilitator(
         });
         return;
       }
+      // ── Path S identity revocation (R-H03) ─────────────────────────
+      // POST /identity/revoke {account, agentTokenId, role}, operator-only.
+      // Who may revoke: the facilitator operator ONLY, authenticated by
+      // the operator bearer token (SHA-256 in config, same credential
+      // family as `/reconcile`). There is no unauthenticated revoke, no
+      // account-holder self-revoke via this path, and no default token:
+      // without a configured operator token the route does not exist at
+      // all (404, exactly as `/reconcile` behaves when disabled). A
+      // revoked record goes VERIFIED --revoked--> REJECTED through the
+      // state-machine guard and emits a chained `identity.revoked` audit
+      // event; a fresh challenge still re-verifies afterwards.
+      if (method === 'POST' && url === '/identity/revoke') {
+        // Not configured ⇒ 404, exactly as if the route did not exist.
+        if (!identityOperatorAuth) {
+          json(res, 404, { ok: false, reason: 'not found' });
+          return;
+        }
+        const auth = identityOperatorAuth.check(req.headers['authorization']);
+        if (!auth.ok) {
+          // The reason is logged; the credential never is.
+          json(res, auth.code === 'missing' || auth.code === 'malformed' ? 401 : 403, {
+            ok: false,
+            code: auth.code,
+            reason: `identity revocation requires a valid operator credential (${auth.code})`,
+          });
+          return;
+        }
+        const body = await readBody(req);
+        if (!body.ok) {
+          json(res, body.status, { ok: false, error: 'invalid_request', reasonCode: 'invalid_request', message: body.message });
+          return;
+        }
+        const b = body.value as { account?: unknown; agentTokenId?: unknown; role?: unknown };
+        if (typeof b !== 'object' || b === null) {
+          json(res, 400, { ok: false, error: 'invalid_request', reasonCode: 'invalid_request' });
+          return;
+        }
+        const out = identity.revoke(b.account, b.agentTokenId, b.role);
+        if (!out.ok) {
+          json(res, out.reasonCode === 'invalid_request' ? 400 : 404, {
+            ok: false,
+            error: out.reasonCode === 'invalid_request' ? 'invalid_request' : 'not_found',
+            reasonCode: out.reasonCode,
+          });
+          return;
+        }
+        json(res, 200, {
+          ok: true,
+          status: 'REJECTED',
+          account: out.record.account,
+          agentTokenId: out.record.agentTokenId,
+          role: out.record.role,
+        });
+        return;
+      }
       if (method === 'GET' && url.startsWith('/payment/')) {
         // Read-only payment detail: the stored record + a fresh live
         // observation of the recorded transaction hash. No state is
@@ -759,6 +841,24 @@ export async function startFacilitator(
     }
   }
 
+  // R-L03: purge expired challenges on a schedule (60 s) and once at
+  // startup, so expired pending challenges and used-tombstones stop
+  // accumulating in the challenges file. The timer is unref'd — it must
+  // never keep a test process alive — and cleared on close.
+  try {
+    identity.purgeExpiredChallenges();
+  } catch (e) {
+    console.error(`identity challenge purge at startup failed: ${(e as Error)?.message ?? e}`);
+  }
+  const purgeTimer = setInterval(() => {
+    try {
+      identity.purgeExpiredChallenges();
+    } catch (e) {
+      console.error(`identity challenge purge failed: ${(e as Error)?.message ?? e}`);
+    }
+  }, 60_000);
+  purgeTimer.unref();
+
   await new Promise<void>((resolve, reject) => {
     server.once('error', reject);
     server.listen(config.port, config.host, () => resolve());
@@ -770,26 +870,61 @@ export async function startFacilitator(
     url: `http://${config.host === '::1' ? '[::1]' : config.host}:${port}`,
     core,
     identity,
-    close: () => new Promise<void>(resolve => server.close(() => resolve())),
+    close: () =>
+      new Promise<void>((resolve) => {
+        clearInterval(purgeTimer);
+        server.close(() => resolve());
+      }),
   };
 }
 
 // ─── Path S identity service construction ──────────────────────────────
 /**
- * Identity audit sink: one JSON line per identity event, appended to
- * `<dbPath>.identity-audit.jsonl` for a durable facilitator, a no-op for
- * `:memory:` (tests). A write failure must never fail a verification, so
- * it is swallowed. The hash-chained trail in `src/audit/trail.ts` accepts
- * the same event-type strings for gateway-side recording (Phase C).
+ * Identity audit sink (R-M09): identity events go through the hash-chained
+ * audit trail (`src/audit/trail.ts`, SHA-256 chain + checkpoint), not a
+ * plain JSONL append. Each event is chained to the previous line's hash,
+ * so a tampered, deleted, inserted, or reordered line is detected by
+ * `AuditTrail.verify()`.
+ *
+ * The chained trail lives in `<dbPath>.identity-audit-trail.jsonl` with
+ * its checkpoint beside it. The legacy plain file
+ * `<dbPath>.identity-audit.jsonl` is FROZEN — it keeps its pre-Phase-3
+ * lines (62 at baseline) and is no longer appended to, because a chained
+ * trail cannot chain onto lines that carry no hash. Its counts must never
+ * be cited as verification counts: it records issuances (R-M09), most of
+ * them automated probes.
+ *
+ * Challenge issuance is unauthenticated by design (R-L05): anyone may
+ * request a challenge for any account/agent/role; the 5/min/account rate
+ * limit lives in per-process memory (a restart resets it). Issuance proves
+ * nothing — only a wallet signature over the issued challenge verifies —
+ * and issuance counts are not verification counts.
+ *
+ * A trail write failure is logged loudly (never swallowed silently as the
+ * old sink did) but must never fail the verification itself.
  */
 function createIdentityAuditSink(dbPath: string): IdentityAuditSink {
   if (dbPath === ':memory:') return () => {};
-  const file = `${dbPath}.identity-audit.jsonl`;
+  const file = `${dbPath}.identity-audit-trail.jsonl`;
+  // Pre-create mode 0600: the trail is evidence, readable only by the
+  // facilitator UID. (Append preserves an existing file's mode.)
+  try {
+    if (!existsSync(file)) writeFileSync(file, '', { encoding: 'utf8', mode: 0o600 });
+  } catch (e) {
+    console.error(`identity audit trail: cannot create ${file} (${(e as Error)?.message ?? e})`);
+  }
+  const trail = new AuditTrail({ filePath: file });
   return (event) => {
     try {
-      appendFileSync(file, JSON.stringify({ ts: new Date().toISOString(), ...event }) + '\n');
-    } catch {
-      // Audit write failure must not fail the verification itself.
+      trail.record(event.type, {
+        outcome: event.outcome,
+        ...(event.reason !== undefined ? { reason: event.reason } : {}),
+        ...(event.agent !== undefined ? { agent: event.agent } : {}),
+      });
+    } catch (e) {
+      console.error(
+        `identity audit trail write failed (${event.type}): ${(e as Error)?.message ?? e}`,
+      );
     }
   };
 }
@@ -812,19 +947,62 @@ function buildIdentityService(
 ): IdentityService {
   if (opts.identityService) return opts.identityService;
   const durable = config.dbPath !== ':memory:';
+  // Phase 3, D3 — fail-closed startup (policy §6.1): a durable identity
+  // store without an HMAC key refuses to start. Booting without a key
+  // would sign new records with nothing (recreating the R-H02 hole) or
+  // serve stored records as UNVERIFIED while looking "up". `:memory:`
+  // mode (tests, ephemeral runs) generates an ephemeral in-process key
+  // per boot, because records there do not survive restart anyway.
+  const recordSigner = config.identityHmacKeyHex
+    ? createRecordSigner(config.identityHmacKeyHex, config.identityHmacKeyPreviousHex)
+    : durable
+      ? (() => {
+          throw new ConfigurationError(
+            'durable identity store requires FACILITATOR_IDENTITY_HMAC_KEY (or FACILITATOR_IDENTITY_HMAC_KEY_FILE) — refusing to start without a record-signing key',
+          );
+        })()
+      : createEphemeralRecordSigner();
+  if (!config.identityHmacKeyHex) {
+    console.log(
+      'identity records: no HMAC key configured; using an ephemeral in-process key (:memory: store — records do not survive restart)',
+    );
+  }
   const challengeStore = durable
     ? new JsonFileIdentityChallengeStore(`${config.dbPath}.identity-challenges.json`)
     : new InMemoryIdentityChallengeStore();
   const recordStore = durable
-    ? new JsonFileVerificationRecordStore(`${config.dbPath}.identity-records.json`)
-    : new InMemoryVerificationRecordStore();
+    ? new JsonFileVerificationRecordStore(`${config.dbPath}.identity-records.json`, {
+        signer: recordSigner,
+      })
+    : new InMemoryVerificationRecordStore({ signer: recordSigner });
+  // Startup self-check (policy §3.1 step 5): how many stored records
+  // verified under the configured key, and how many were quarantined. If
+  // ALL stored records failed, that is a suspected key mismatch or mass
+  // tamper — said loudly here, investigated by the operator before any
+  // identity status is relied on. Only the key id is logged, never the key.
+  if (durable) {
+    const valid = recordStore.list().length;
+    const quarantined = recordStore.quarantinedRecords.length;
+    console.log(
+      `identity records: ${valid} verified on load, ${quarantined} quarantined (invalid), key id ${recordSigner.keyId}`,
+    );
+    if (valid === 0 && quarantined > 0) {
+      console.error(
+        'identity records: ALL stored records failed verification — suspected key mismatch (wrong HMAC key installed) or mass tamper. Investigate before relying on any identity status.',
+      );
+    }
+  }
 
   let accountInfo: ((account: string) => Promise<AccountInfo | null>) | undefined;
   if (opts.identityAccountInfoProvider) {
     accountInfo = opts.identityAccountInfoProvider;
   } else if (config.nodeHost !== null && config.nodePort !== null) {
     // Repo's existing Testnet node config (grpc.testnet.concordium.com:20000).
-    // The 20000-vs-20001 port tension (audit §5g item 7) is unresolved.
+    // Port 20000 is the proven Testnet gRPC port: a read-only
+    // getAccountInfo probe on 2026-11-29 returned the expected Testnet
+    // genesis with account data, while port 20001 timed out twice (15 s and
+    // 30 s). Do not switch to 20001 without a fresh probe proving it serves
+    // getAccountInfo (R-L07, resolved on that evidence).
     const provider = new GrpcAccountInfoProvider({
       host: config.nodeHost,
       port: config.nodePort,
@@ -901,7 +1079,19 @@ if (invokedDirectly) {
         'real mode: this process holds no private keys and does not contact a node for its own account.',
       );
     } else {
-      console.log('mock mode: it cannot sign and cannot submit. No chain is contacted.');
+      // R-L07: the old line ("No chain is contacted") was wrong whenever a
+      // node is configured — Path S DOES contact the live Testnet node for
+      // fresh account info in mock mode. Settlement is what never touches
+      // the chain here: mock mode cannot sign and cannot submit.
+      const nodeHost = process.env['FACILITATOR_NODE_HOST'];
+      const nodePort = process.env['FACILITATOR_NODE_PORT'];
+      if (nodeHost) {
+        console.log(
+          `mock mode: it cannot sign and cannot submit. Account-info reads go to the live Testnet node at ${nodeHost}:${nodePort ?? '20000'} (TLS) for fresh account data; settlement never touches the chain.`,
+        );
+      } else {
+        console.log('mock mode: it cannot sign and cannot submit. No chain is contacted.');
+      }
     }
   } catch (e) {
     if (e instanceof ConfigurationError) {

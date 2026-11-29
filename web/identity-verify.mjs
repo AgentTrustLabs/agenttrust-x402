@@ -113,7 +113,7 @@ export function explainIdentityFailure(reasonCode) {
 }
 
 export const IDENTITY_LIMITS =
-  'Verification proves control of the account only. It does not grant spending permission, change the operator, authorize transactions, or change the payment recipient. It is not Concordium ID / KYC verification.';
+  'Verification proves control of the account only. It does not grant spending permission, change the operator, authorize transactions, or change the payment recipient. It is not Concordium ID / KYC verification. Challenge issuance is unauthenticated by design: anyone may request a challenge for any account, and requesting one proves nothing.';
 
 /**
  * Minimal fetch helper: POST/GET JSON with a bounded timeout. Throws

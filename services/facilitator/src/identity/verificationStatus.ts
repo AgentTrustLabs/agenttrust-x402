@@ -38,7 +38,9 @@ export type IdentityReasonCode =
   | 'invalid_signature'
   | 'account_not_found'
   | 'account_info_unavailable'
-  | 'rate_limited';
+  | 'rate_limited'
+  | 'revoked'
+  | 'no_verified_record';
 
 export type VerificationEvent =
   | 'challenge_issued'

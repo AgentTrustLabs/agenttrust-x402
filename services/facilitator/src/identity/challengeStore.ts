@@ -188,11 +188,18 @@ export class InMemoryIdentityChallengeStore implements IdentityChallengeStore {
   }
 }
 
-/** Atomic JSON write: temp file in the same directory, then rename. */
+/**
+ * Atomic JSON write: temp file in the same directory, then rename.
+ *
+ * Phase 3, D3 (R-H02): the temp file is created mode 0600, so the
+ * renamed target is readable only by the facilitator UID — identity
+ * record and challenge files must never be world-readable again. The
+ * rename preserves the temp file's mode.
+ */
 export function writeJsonAtomic(path: string, value: unknown): void {
   mkdirSync(dirname(path), { recursive: true });
   const tmp = `${path}.tmp.${process.pid}.${Math.random().toString(36).slice(2, 8)}`;
-  writeFileSync(tmp, JSON.stringify(value) + '\n', { encoding: 'utf8' });
+  writeFileSync(tmp, JSON.stringify(value) + '\n', { encoding: 'utf8', mode: 0o600 });
   renameSync(tmp, path);
 }
 

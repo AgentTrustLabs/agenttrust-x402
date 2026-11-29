@@ -7,6 +7,8 @@
 
 export type FacilitatorMode = 'mock' | 'real';
 
+import { readFileSync, statSync } from 'node:fs';
+
 export interface FacilitatorConfig {
   mode: FacilitatorMode;
   host: string;
@@ -161,6 +163,20 @@ export interface FacilitatorConfig {
   identityChallengeTtlSeconds: number;
   identityVerificationTtlDays: number;
   identityChallengesPerMinute: number;
+  /**
+   * Phase 3, D3 — HMAC key that signs identity verification records
+   * (policy: `audit/trust-consistency/remediation-execution/phase-3/
+   * HMAC-KEY-MANAGEMENT.md`). 256 bits as 64 lowercase hex chars, from
+   * `FACILITATOR_IDENTITY_HMAC_KEY` or a 0600 file named by
+   * `FACILITATOR_IDENTITY_HMAC_KEY_FILE` (exactly one form per deployment).
+   * `identityHmacKeyPreviousHex` is the rotation-grace key
+   * (`FACILITATOR_IDENTITY_HMAC_KEY_PREVIOUS`): sign with the current key
+   * only, verify with both. Null when unconfigured — a durable facilitator
+   * refuses to start without a key (see `server.ts` `buildIdentityService`);
+   * `:memory:` runs generate an ephemeral key instead.
+   */
+  identityHmacKeyHex: string | null;
+  identityHmacKeyPreviousHex: string | null;
 }
 
 export type EvidenceMode = 'none' | 'fixture' | 'grpc';
@@ -532,6 +548,71 @@ export function loadConfig(env: Record<string, string | undefined>): Facilitator
     }
   }
 
+  // ── Path S identity record signing (HMAC-SHA-256, Phase 3 D3) ───────
+  // Env var (primary): FACILITATOR_IDENTITY_HMAC_KEY. Rotation grace:
+  // FACILITATOR_IDENTITY_HMAC_KEY_PREVIOUS. File option:
+  // FACILITATOR_IDENTITY_HMAC_KEY_FILE — exactly one of the key / key-file
+  // forms per deployment. A malformed value is a startup error, never a
+  // silent fallback: a short or non-random key must never be accepted.
+  const hmacKeyRaw = env['FACILITATOR_IDENTITY_HMAC_KEY'];
+  const hmacKeyFileRaw = env['FACILITATOR_IDENTITY_HMAC_KEY_FILE'];
+  if (
+    hmacKeyRaw !== undefined &&
+    hmacKeyRaw !== '' &&
+    hmacKeyFileRaw !== undefined &&
+    hmacKeyFileRaw !== ''
+  ) {
+    throw new ConfigurationError(
+      'set exactly one of FACILITATOR_IDENTITY_HMAC_KEY and FACILITATOR_IDENTITY_HMAC_KEY_FILE',
+    );
+  }
+  let identityHmacKeyHex: string | null = null;
+  if (hmacKeyRaw !== undefined && hmacKeyRaw !== '') {
+    identityHmacKeyHex = hmacKeyRaw;
+  } else if (hmacKeyFileRaw !== undefined && hmacKeyFileRaw !== '') {
+    // Same 0600 standard as the owner-authorization key file: any
+    // group/other permission bit refuses startup. The value is read once
+    // here; the file contents (the key itself) are never logged.
+    let st: ReturnType<typeof statSync>;
+    try {
+      st = statSync(hmacKeyFileRaw);
+    } catch {
+      throw new ConfigurationError(
+        `FACILITATOR_IDENTITY_HMAC_KEY_FILE is not readable: ${hmacKeyFileRaw}`,
+      );
+    }
+    if ((st.mode & 0o077) !== 0) {
+      throw new ConfigurationError(
+        `FACILITATOR_IDENTITY_HMAC_KEY_FILE must be mode 0600 (no group/other access): ${hmacKeyFileRaw}`,
+      );
+    }
+    try {
+      identityHmacKeyHex = readFileSync(hmacKeyFileRaw, 'utf8').trim();
+    } catch {
+      throw new ConfigurationError(
+        `FACILITATOR_IDENTITY_HMAC_KEY_FILE is not readable: ${hmacKeyFileRaw}`,
+      );
+    }
+  }
+  if (identityHmacKeyHex !== null && !/^[0-9a-f]{64}$/.test(identityHmacKeyHex)) {
+    throw new ConfigurationError(
+      'FACILITATOR_IDENTITY_HMAC_KEY must be exactly 64 lowercase hex characters (256 bits, `openssl rand -hex 32`)',
+    );
+  }
+  const hmacPreviousRaw = env['FACILITATOR_IDENTITY_HMAC_KEY_PREVIOUS'];
+  const identityHmacKeyPreviousHex =
+    hmacPreviousRaw === undefined || hmacPreviousRaw === '' ? null : hmacPreviousRaw;
+  if (identityHmacKeyPreviousHex !== null && !/^[0-9a-f]{64}$/.test(identityHmacKeyPreviousHex)) {
+    throw new ConfigurationError(
+      'FACILITATOR_IDENTITY_HMAC_KEY_PREVIOUS must be exactly 64 lowercase hex characters (256 bits)',
+    );
+  }
+  if (identityHmacKeyPreviousHex !== null && identityHmacKeyHex === null) {
+    throw new ConfigurationError(
+      'FACILITATOR_IDENTITY_HMAC_KEY_PREVIOUS is set without FACILITATOR_IDENTITY_HMAC_KEY — a rotation-grace key without a current key is meaningless',
+    );
+  }
+
   return {
     mode,
     host,
@@ -567,5 +648,7 @@ export function loadConfig(env: Record<string, string | undefined>): Facilitator
     identityChallengeTtlSeconds,
     identityVerificationTtlDays,
     identityChallengesPerMinute,
+    identityHmacKeyHex,
+    identityHmacKeyPreviousHex,
   };
 }

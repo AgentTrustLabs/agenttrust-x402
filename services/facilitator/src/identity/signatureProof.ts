@@ -25,10 +25,11 @@
  *
  * Network: Testnet only. The configured network is `TESTNET_CAIP2`
  * (`ccd:4221332d34e1694168c2a0c0b3fd0f27`); any other network — including
- * the mainnet CAIP-2 — is refused. gRPC port tension (20000 vs 20001,
- * audit §5g item 7) is unresolved: the account-info provider uses the
- * repo's existing config (`grpc.testnet.concordium.com:20000`, see
- * `src/core/types.ts`).
+ * the mainnet CAIP-2 — is refused. gRPC port: Testnet `20000`, proven live
+ * 2026-11-29 by a read-only `getAccountInfo` probe (genesis matches,
+ * threshold 1); port `20001` does not answer (15 s and 30 s timeouts on
+ * the same probe) — the 20000-vs-20001 tension (audit §5g item 7) is
+ * resolved to 20000 on that evidence (see `server.ts`).
  */
 
 import { randomBytes } from 'node:crypto';
@@ -54,6 +55,10 @@ import {
   type OwnerVerificationRecord,
   type VerificationRecordStore,
 } from './verificationRecordStore.js';
+import {
+  createEphemeralRecordSigner,
+  type RecordSigner,
+} from './recordSigning.js';
 
 /** Identity audit event types (registered in `src/audit/trail.ts`). */
 export type IdentityAuditEventType =
@@ -72,11 +77,12 @@ export interface IdentityAuditEvent {
 }
 
 /**
- * Audit sink. The facilitator writes these to its identity audit file
- * (see `server.ts`); the hash-chained trail in `src/audit/trail.ts`
- * accepts the same type strings for gateway-side recording (Phase C).
- * `identity.revoked` and `identity.gate.denied` have no Phase B producer:
- * revocation and the owner gate are Phase C scope.
+ * Audit sink. The facilitator writes these to its hash-chained identity
+ * audit trail (see `server.ts`); the hash-chained trail in
+ * `src/audit/trail.ts` accepts the same type strings for gateway-side
+ * recording (Phase C). Phase 3: `identity.revoked` has a producer
+ * (`IdentityService.revoke`, operator-authenticated); `identity.gate.denied`
+ * still has none — the owner gate is Phase C scope.
  */
 export type IdentityAuditSink = (event: IdentityAuditEvent) => void;
 
@@ -103,6 +109,14 @@ export interface IdentityServiceOptions {
   challengeStore?: IdentityChallengeStore;
   recordStore?: VerificationRecordStore;
   audit?: IdentityAuditSink;
+  /**
+   * Record signer for the default in-memory record store. When the caller
+   * supplies its own `recordStore`, that store carries its own signer.
+   * Absent → an ephemeral per-instance signer (records do not survive a
+   * restart and are never cited as evidence). A durable facilitator always
+   * configures a real key — see `server.ts` `buildIdentityService`.
+   */
+  recordSigner?: RecordSigner;
 }
 
 export type IdentityChallengeIssue =
@@ -154,7 +168,11 @@ export class IdentityService {
     this.random = opts.random ?? ((n: number) => Uint8Array.from(randomBytes(n)));
     this.accountInfo = opts.accountInfo;
     this.challenges = opts.challengeStore ?? new InMemoryIdentityChallengeStore();
-    this.records = opts.recordStore ?? new InMemoryVerificationRecordStore();
+    this.records =
+      opts.recordStore ??
+      new InMemoryVerificationRecordStore({
+        signer: opts.recordSigner ?? createEphemeralRecordSigner(),
+      });
     this.audit = opts.audit ?? (() => {});
   }
 
@@ -168,6 +186,23 @@ export class IdentityService {
 
   private iso(ms: number): string {
     return new Date(ms).toISOString();
+  }
+
+  /**
+   * Record id for a new record for this binding: the live record's id when
+   * one exists, else the id of a record quarantined on load (the id is
+   * stable per binding — a re-verification after a tamper quarantine keeps
+   * the binding's id), else a fresh UUID.
+   */
+  private recordIdFor(
+    account: string,
+    agentTokenId: number,
+    role: IdentityRole,
+    existing: OwnerVerificationRecord | undefined,
+  ): string {
+    return (
+      existing?.id ?? this.records.previousIdFor(account, agentTokenId, role) ?? newRecordId()
+    );
   }
 
   // ── challenge ────────────────────────────────────────────────────────
@@ -221,7 +256,7 @@ export class IdentityService {
     if (!existing || !isVerificationLive(existing.status, existing.verificationExpiresAt, nowMs)) {
       const nowIso = this.iso(nowMs);
       const record: OwnerVerificationRecord = {
-        id: existing?.id ?? newRecordId(),
+        id: this.recordIdFor(account, agentTokenId, binding.binding.role, existing),
         account,
         agentTokenId,
         role: binding.binding.role,
@@ -337,28 +372,50 @@ export class IdentityService {
     const verifiedAt = this.iso(nowMs);
     const verificationExpiresAt = this.iso(nowMs + this.verificationTtlDays * 86_400_000);
     const existing = this.records.get(challenge.account, challenge.agentTokenId, challenge.role);
+    // R-M17: the verify path goes through the state-machine guard — a
+    // VERIFIED record is written only from PENDING. The single exception
+    // is a re-verification of a record that is still live VERIFIED (the
+    // issue step deliberately leaves a live VERIFIED record untouched, so
+    // there is no PENDING to transition from): that refreshes the same
+    // VERIFIED status with fresh proof. The machine pins
+    // VERIFIED --verified--> as illegal (test 12d), so the refresh is an
+    // explicit branch, not a silent bypass — every other status goes
+    // through `transitionStatus` and an illegal transition throws
+    // fail-closed instead of writing VERIFIED.
+    const from = existing?.status ?? 'UNVERIFIED';
+    const nextStatus =
+      from === 'VERIFIED' && isVerificationLive(from, existing?.verificationExpiresAt, nowMs)
+        ? 'VERIFIED'
+        : transitionStatus(from, 'verified');
     const record: OwnerVerificationRecord = {
-      id: existing?.id ?? newRecordId(),
+      id: this.recordIdFor(challenge.account, challenge.agentTokenId, challenge.role, existing),
       account: challenge.account,
       agentTokenId: challenge.agentTokenId,
       role: challenge.role,
       method: 'signature-proof',
-      status: 'VERIFIED',
+      status: nextStatus,
       statement: { type: 'account-ownership' },
       challengeHash: challengeHashOf(challenge.message),
       createdAt: existing?.createdAt ?? verifiedAt,
-      expiresAt: existing?.expiresAt ?? this.iso(challenge.expiresAt * 1000),
+      // R-M08: `expiresAt` is refreshed per verification — it is the NEW
+      // challenge's expiry, which is after `verifiedAt` (verification
+      // happens inside the 90 s challenge window). The pre-fix code kept
+      // the first challenge's expiry, so a re-verified record could carry
+      // an `expiresAt` earlier than its own `verifiedAt`.
+      expiresAt: this.iso(challenge.expiresAt * 1000),
       verifiedAt,
       verificationExpiresAt,
       verifier: 'self',
     };
-    this.records.upsert(record);
+    // `upsert` signs the record at write time and returns the stored
+    // (signed) copy; the caller sees exactly what the store holds.
+    const stored = this.records.upsert(record);
     this.audit({
       type: 'identity.verified',
       outcome: 'PASS',
       agent: { token_id: challenge.agentTokenId, owner_account: challenge.account },
     });
-    return { ok: true, status: 'VERIFIED', verifiedAt, verificationExpiresAt, record };
+    return { ok: true, status: 'VERIFIED', verifiedAt, verificationExpiresAt, record: stored };
   }
 
   /**
@@ -382,6 +439,63 @@ export class IdentityService {
     });
   }
 
+  /**
+   * Revoke a VERIFIED record (R-H03). Only the facilitator operator may
+   * call this — the HTTP route requires the operator bearer token (same
+   * credential family as `/reconcile`); there is no unauthenticated revoke
+   * and no account-holder self-revoke via this path. The transition goes
+   * through the state-machine guard (`VERIFIED --revoked--> REJECTED`) and
+   * emits `identity.revoked`; the revoked record is re-signed at write
+   * time by the store. A re-verification with a fresh challenge still
+   * works afterwards (REJECTED --challenge_issued--> PENDING --verified-->
+   * VERIFIED). Revoking anything that is not live VERIFIED is a no-op
+   * reported as `no_verified_record` — it never invents a record.
+   */
+  revoke(
+    account: unknown,
+    agentTokenId: unknown,
+    role: unknown,
+  ):
+    | { ok: true; record: OwnerVerificationRecord }
+    | { ok: false; reasonCode: IdentityReasonCode } {
+    if (
+      typeof account !== 'string' ||
+      typeof agentTokenId !== 'number' ||
+      !Number.isInteger(agentTokenId) ||
+      (role !== 'token-owner' && role !== 'operator')
+    ) {
+      return { ok: false, reasonCode: 'invalid_request' };
+    }
+    const existing = this.records.get(account, agentTokenId, role);
+    if (!existing || existing.status !== 'VERIFIED') {
+      return { ok: false, reasonCode: 'no_verified_record' };
+    }
+    const { challengeId: _dropped, ...rest } = existing;
+    const revoked = this.records.upsert({
+      ...rest,
+      status: transitionStatus(existing.status, 'revoked'),
+      reasonCode: 'revoked',
+    });
+    this.audit({
+      type: 'identity.revoked',
+      outcome: 'INFO',
+      reason: 'revoked',
+      agent: { token_id: agentTokenId, owner_account: account },
+    });
+    return { ok: true, record: revoked };
+  }
+
+  /**
+   * Drop expired pending challenges and expired used-tombstones (R-L03).
+   * Called on a schedule by the facilitator (see `server.ts`); tests call
+   * it directly. This is the first live caller of `purgeExpired` — before
+   * Phase 3 it was dead code and expired challenges accumulated in the
+   * challenges file indefinitely.
+   */
+  purgeExpiredChallenges(): void {
+    this.challenges.purgeExpired(this.nowSec());
+  }
+
   // ── status ───────────────────────────────────────────────────────────
 
   getStatus(
@@ -400,6 +514,9 @@ export class IdentityService {
         agentTokenId: typeof agentTokenId === 'number' ? agentTokenId : 0,
       };
     }
+    // R-L04: a no-role query prefers the live VERIFIED record when several
+    // exist for the account+agent (dual-role bindings, e.g. 3o2g… on 1500);
+    // only when nothing is live does it fall back to newest-by-createdAt.
     let record: OwnerVerificationRecord | undefined;
     if (role === 'token-owner' || role === 'operator') {
       record = this.records.get(account, agentTokenId, role);
