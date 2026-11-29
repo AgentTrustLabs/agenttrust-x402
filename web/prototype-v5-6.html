@@ -4710,6 +4710,22 @@
         <p id="agents-status-line" role="status" aria-live="polite" style="font-size:12.5px;color:var(--text-secondary);margin:0 0 12px;">Loading your agents…</p>
         <div id="agent-role-summary" role="status" aria-live="polite" style="font-size:12.5px;color:var(--text-secondary);margin:0 0 12px;">Role summary: loading provider identity, owner authorization and Agent A wallet state…</div>
 
+        <!-- Wallet-centric discovery: read-only lookup in the official
+             CIS-8004 registry for the connected wallet. Runs automatically
+             on connect — no signature, no pairing, no provider session.
+             Owner, operator and authorization are shown separately. -->
+        <div class="inspector-card" id="agents-discovery-panel" style="margin-bottom:16px;">
+          <div class="card-header">
+            <div class="section-title-group">
+              <span class="card-title">Discovered agents</span>
+            </div>
+            <button type="button" class="btn-sm-ghost" id="agents-discovery-refresh">Refresh discovery</button>
+          </div>
+          <p style="font-size:12.5px;color:var(--text-secondary);">Read-only lookup in the official CIS-8004 registry for the connected wallet — no signature, no pairing needed. Owner, operator and authorization are shown separately.</p>
+          <p id="agents-discovery-status" role="status" aria-live="polite" style="font-size:12.5px;color:var(--text-secondary);margin:0 0 12px;">Discovery has not run yet.</p>
+          <div class="agent-slot-stack" id="agents-discovery-grid"></div>
+        </div>
+
         <div class="agents-orchestration-layout">
           <div class="agent-slot-stack" id="agents-list-grid"></div>
 
@@ -5604,6 +5620,7 @@
     import * as THREE from 'three';
     import { bindWalletUI, headerWalletView, walletSessionNote } from './wallet-connect.mjs';
     import { resolveApiConfig, apiUrlForPath, fetchJsonForPath } from './api-routing.mjs';
+    import { discoverAgents, networkNameForCaip2 } from './discovery.mjs';
     import {
       fetchAgentCard, fetchGatewayCardRaw, sha256HexText, listA2ATasks, getA2ATask,
       sendA2AMessage, getA2ATaskViaRpc, parsePaymentRequiredFromTask, parseReceiptsFromTask,
@@ -8648,6 +8665,123 @@
       if (b) { b.textContent = text; b.className = cls; }
     }
 
+    // Wallet-centric multi-agent discovery (docs/wallet-centric-discovery.md).
+    // Discovery runs for ANY connected wallet: it is NOT gated on a
+    // provider session and NOT gated on provisioning eligibility — that
+    // gate (ownerProvisionEligibility) applies only to the provisioning
+    // ACTION below. Sources: staging /api/discovery first (aggregates
+    // indexer + badge-check + pairing authorization server-side), with a
+    // browser-direct indexer fallback. Read-only: no signature is ever
+    // requested for discovery.
+    let discoveryCache = null; // { at, owner, network, result, via }
+    function discoveryAuthChecker() {
+      return async (account, tokenId) => {
+        const { status, body } = await apiJsonTimeout('/api/owner/authorization?walletAddress=' + encodeURIComponent(account) + '&agentId=' + encodeURIComponent(String(tokenId)), undefined, 10000);
+        if (status !== 200 || !body || body.ok !== true) throw new Error('authorization_unavailable');
+        if (body.authorized === true) return 'authorized';
+        if (body.authorized === 'pending' || body.status === 'pending') return 'pending';
+        if (body.authorized === false) return 'not_authorized';
+        return 'unknown';
+      };
+    }
+    async function runWalletDiscovery(owner, force) {
+      const network = networkNameForCaip2(owner.network);
+      if (!network) return { ok: false, error: 'network_unsupported' };
+      const now = Date.now();
+      if (!force && discoveryCache && now - discoveryCache.at < 30000 && discoveryCache.owner === owner.account && discoveryCache.network === network) {
+        return { ok: true, result: discoveryCache.result, via: discoveryCache.via, cached: true };
+      }
+      try {
+        const { status, body } = await apiJsonTimeout('/api/discovery?owner=' + encodeURIComponent(owner.account) + '&network=' + encodeURIComponent(network), undefined, 15000);
+        if (status === 200 && body && body.ok === true && Array.isArray(body.agents)) {
+          discoveryCache = { at: now, owner: owner.account, network, result: body, via: 'api-discovery' };
+          return { ok: true, result: body, via: 'api-discovery' };
+        }
+      } catch { /* fall through to the browser-direct path below */ }
+      try {
+        const result = await discoverAgents(fetch, {
+          owner: owner.account,
+          network,
+          caip2: owner.network,
+          checkAuthorization: discoveryAuthChecker(),
+        });
+        discoveryCache = { at: now, owner: owner.account, network, result, via: 'browser-direct' };
+        return { ok: true, result, via: 'browser-direct' };
+      } catch {
+        return { ok: false, error: 'discovery_unavailable' };
+      }
+    }
+    function discoveryAuthBadge(authorization) {
+      if (authorization === 'authorized') return ['AUTHORIZED', 'badge-live'];
+      if (authorization === 'pending') return ['PENDING', 'badge-pending'];
+      if (authorization === 'unavailable') return ['UNAVAILABLE', 'badge-failed'];
+      if (authorization === 'unknown') return ['UNKNOWN', 'badge-inconclusive'];
+      return ['NOT AUTHORIZED', 'badge-inconclusive'];
+    }
+    function discoveryVerifyBadge(verification) {
+      if (verification === 'verified') return ['VERIFIED', 'badge-live'];
+      if (verification === 'rejected') return ['REJECTED', 'badge-failed'];
+      return ['UNVERIFIED', 'badge-inconclusive'];
+    }
+    function renderDiscoveryResults(result, via) {
+      const discGrid = document.getElementById('agents-discovery-grid');
+      const discStatusEl = document.getElementById('agents-discovery-status');
+      if (!discGrid) return;
+      const agents = Array.isArray(result.agents) ? result.agents : [];
+      const viaText = via === 'api-discovery' ? 'staging /api/discovery' : 'browser-direct registry lookup';
+      if (discStatusEl) {
+        discStatusEl.textContent = agents.length + ' agent' + (agents.length === 1 ? '' : 's') + ' found in the CIS-8004 registry (' + result.network + ') for ' + result.owner + ' via ' + viaText + '.' +
+          (result.partial ? ' Partial results — ' + (result.unavailable || []).join(', ') + ' unavailable.' : '') +
+          (result.authorizationEnriched ? '' : ' Authorization shown as reported by the discovery source.');
+      }
+      discGrid.innerHTML = agents.map(a => {
+        const rel = a.relationship || {};
+        const [authLabel, authCls] = discoveryAuthBadge(rel.authorization);
+        const [verLabel, verCls] = discoveryVerifyBadge(a.verification);
+        const title = a.name ? escapeHtml(a.name) + ' — Agent #' + escapeHtml(String(a.tokenId)) : 'Agent #' + escapeHtml(String(a.tokenId));
+        return `
+        <div class="agent-runtime-card">
+          <div class="disc-top">
+            <div>
+              <div class="provider-name-line" style="margin-bottom:4px;">
+                <span>${title}</span>
+                <span class="${verCls}">${verLabel}</span>
+              </div>
+              <span class="provider-cat">CIS-8004 token #${escapeHtml(String(a.tokenId))} · Status ${escapeHtml(String(a.status || 'Unknown'))} · Sources: ${escapeHtml((a.sources || []).join(' + '))}</span>
+            </div>
+            <span class="badge-live">DISCOVERED</span>
+          </div>
+          <div class="runtime-pipeline-bar">
+            <div><span style="color:var(--text-muted)">OWNER:</span> <code>${escapeHtml(String(a.ownerAccount || 'unknown'))}</code> ${rel.isOwner ? '<span class="badge-live">YOU</span>' : ''}</div>
+            <div><span style="color:var(--text-muted)">OPERATOR:</span> ${a.operatorKnown ? '<code>' + escapeHtml(String(a.operatorAccount)) + '</code>' + (rel.isOperator ? ' <span class="badge-live">YOU</span>' : '') : 'unknown — not in the verified role table'}</div>
+            <div><span style="color:var(--text-muted)">AUTHORIZATION:</span> <span class="${authCls}">${authLabel}</span>${rel.authorization === 'not_authorized' ? ' — use Authorize owner (separate) below to authorize this agent.' : ''}</div>
+            <div><span style="color:var(--text-muted)">AGENT WALLET:</span> ${a.agentWallet ? '<code>' + escapeHtml(String(a.agentWallet)) + '</code>' : 'not recorded in the registry'}</div>
+            <div><span style="color:var(--text-muted)">AGENT CARD:</span> ${a.agentUri ? '<a href="' + escapeHtml(String(a.agentUri)) + '" target="_blank" rel="noopener">' + escapeHtml(String(a.agentUri)) + '</a>' : 'none'}</div>
+            <div><span style="color:var(--text-muted)">REGISTERED:</span> ${a.registeredAt ? escapeHtml(new Date(a.registeredAt).toLocaleString()) : 'not recorded'} · <span style="color:var(--text-muted)">LAST EVENT BLOCK:</span> ${a.lastEventBlock !== null && a.lastEventBlock !== undefined ? escapeHtml(String(a.lastEventBlock)) : 'not recorded'}</div>
+          </div>
+        </div>
+      `; }).join('');
+    }
+    async function refreshDiscovery(force) {
+      const owner = ownerIdentity();
+      if (!owner) return 0;
+      const discStatusEl = document.getElementById('agents-discovery-status');
+      if (discStatusEl) discStatusEl.textContent = 'Discovering agents for ' + owner.account + '…';
+      const disc = await runWalletDiscovery(owner, force);
+      if (disc.ok) {
+        renderDiscoveryResults(disc.result, disc.via);
+        setAgentsBadge(disc.result.agents.length ? 'LIVE — DISCOVERY' : 'EMPTY — DISCOVERY', disc.result.agents.length ? 'badge-live' : 'badge-inconclusive');
+        return disc.result.agents.length;
+      }
+      const discGrid = document.getElementById('agents-discovery-grid');
+      if (discGrid) discGrid.innerHTML = '';
+      if (discStatusEl) discStatusEl.textContent = disc.error === 'network_unsupported'
+        ? 'Connected network ' + owner.network + ' is not supported for discovery (Testnet/Mainnet only). No agent data shown.'
+        : 'Discovery service unavailable — the agent registry could not be reached. No agent data shown — nothing here is simulated.';
+      setAgentsBadge('UNAVAILABLE — DISCOVERY', 'badge-inconclusive');
+      return 0;
+    }
+
     async function loadAgentsPage(subParam) {
       const grid = document.getElementById('agents-list-grid');
       const emptyEl = document.getElementById('agents-empty-state');
@@ -8657,11 +8791,10 @@
       if (!grid) return;
       const owner = ownerIdentity();
       if (ownerLabel) ownerLabel.textContent = owner ? owner.account + ' (' + owner.network + ')' : 'not connected';
-      const access = await agentPageAccess(owner);
-      // Gate provisioning on the owner state (Sol SS5): the + Create Agent
-      // button and the provisioning panel stay unavailable until the owner
-      // is connected and authorized. The state panel above always says
-      // what is missing.
+      // Provisioning gate: the + Create Agent button and the provisioning
+      // panel are gated on ownerProvisionEligibility for the id in the
+      // form — the ACTION, not the listing. Discovery and the wallet list
+      // below are never gated on this.
       const createBtn = document.getElementById('open-connect-agent-btn');
       const connectPanel = document.getElementById('agent-connect-panel');
       const ownerStatePanel = document.getElementById('agents-owner-state');
@@ -8670,41 +8803,49 @@
         if (connectPanel) connectPanel.hidden = !ok;
         if (ownerStatePanel) ownerStatePanel.hidden = ok;
       };
-      if (!access.ok) {
+      const roleEl = document.getElementById('agent-role-summary');
+      const roleUnavailable = () => { if (roleEl) roleEl.textContent = 'Role summary unavailable. Provider identity, owner authorization and Agent A wallet state are shown separately when the launcher reports them.'; };
+      const detailPanel = document.getElementById('agent-wallet-detail-panel');
+      if (!owner) {
         setOwnerGate(false, 'Connect your owner wallet first');
         grid.innerHTML = '';
+        const discGrid = document.getElementById('agents-discovery-grid');
+        if (discGrid) discGrid.innerHTML = '';
+        const discStatusEl = document.getElementById('agents-discovery-status');
+        if (discStatusEl) discStatusEl.textContent = 'Wallet not connected — connect your Concordium Wallet from the header to discover your agents.';
         if (emptyEl) emptyEl.hidden = true;
         setAgentsBadge('UNAVAILABLE — NO OWNER ACCESS', 'badge-inconclusive');
-        if (statusEl) statusEl.innerHTML = access.reason === 'owner_not_authorized'
-          ? 'Owner authorization for agent #' + escapeHtml(String(access.agentId || '')) + ' is not active on the server — use Authorize owner (separate).'
-          : access.reason === 'owner_account_mismatch'
-            ? 'Connected account/network does not match the configured owner.'
-            : access.reason === 'invalid_agent_id'
-              ? 'Enter a numeric Agent ID (CIS-8004 token ID) in the Create Agent form.'
-              : 'No active owner connection — connect your Concordium Wallet from the header first.';
-        const detailPanel = document.getElementById('agent-wallet-detail-panel');
+        if (statusEl) statusEl.textContent = 'No active owner connection — connect your Concordium Wallet from the header first.';
         if (detailPanel) detailPanel.hidden = true;
-        /* T1.2: the role summary never stays on its "loading..." line when
-           this page cannot load — it ends in the unavailable state. */
-        const roleElNoAccess = document.getElementById('agent-role-summary');
-        if (roleElNoAccess) roleElNoAccess.textContent = 'Role summary unavailable. Provider identity, owner authorization and Agent A wallet state are shown separately when the launcher reports them.';
+        roleUnavailable();
         return;
       }
-      if (access.mode === 'owner-authorized') {
-        setOwnerGate(true, '');
+      // Discovery runs automatically for any connected wallet — no
+      // signature, no provider session, no typed-in agent id.
+      const eligible = await ownerProvisionEligibility(owner, formAgentId());
+      setOwnerGate(eligible.ok, eligible.ok ? '' : eligible.reason === 'owner_not_authorized'
+        ? 'Owner authorization for this Agent ID is not active on the server'
+        : eligible.reason === 'owner_account_mismatch'
+          ? 'Connected account/network does not match the configured owner'
+          : eligible.reason === 'invalid_agent_id'
+            ? 'Enter a numeric Agent ID (CIS-8004 token ID) in the Create Agent form'
+            : eligible.reason === 'authorization_unavailable'
+              ? 'Owner authorization could not be confirmed with the server'
+              : 'Connect your owner wallet first');
+      const discoveredCount = await refreshDiscovery(false);
+      if (emptyEl) emptyEl.hidden = discoveredCount !== 0;
+      // Wallet listing (session-gated, secondary): the provisioned agent
+      // wallets are shown only with an active provider session. The
+      // discovery results above never depend on this.
+      if (owner.state !== 'session-active') {
         grid.innerHTML = '';
-        if (emptyEl) emptyEl.hidden = false;
-        setAgentsBadge('OWNER AUTHORIZED — NO SESSION', 'badge-inconclusive');
-        if (statusEl) statusEl.innerHTML = 'Owner authorization is active on the server. No provider session is opened for the owner; provider pairing stays with 4dWn…. Create/provision below; wallet listing requires a provider session.';
-        const detailPanel = document.getElementById('agent-wallet-detail-panel');
+        if (statusEl) statusEl.textContent = 'Agent wallet listing requires a provider session — connect and pair to list provisioned wallets. Discovery above does not need a session.';
         if (detailPanel) detailPanel.hidden = true;
-        /* T1.2: same as the no-access path — the role summary ends here. */
-        const roleElNoSession = document.getElementById('agent-role-summary');
-        if (roleElNoSession) roleElNoSession.textContent = 'Role summary unavailable. Provider identity, owner authorization and Agent A wallet state are shown separately when the launcher reports them.';
+        roleUnavailable();
         return;
       }
-      setOwnerGate(true, '');
-      if (statusEl) statusEl.textContent = 'Loading your agents…';
+      if (statusEl) statusEl.textContent = 'Loading your agent wallets…';
+
       let wallets;
       try {
         wallets = await fetchOwnerWallets();
@@ -8721,13 +8862,14 @@
       void renderAgentRoleSummary(owner, wallets);
       if (!wallets.length) {
         grid.innerHTML = '';
-        if (emptyEl) emptyEl.hidden = false;
+        if (emptyEl) emptyEl.hidden = discoveredCount !== 0;
         if (statusEl) statusEl.textContent = 'No agent wallets yet — create your first agent below. The wallet is provisioned for the connected owner and its agent ID.';
         const detailPanel = document.getElementById('agent-wallet-detail-panel');
         if (detailPanel) detailPanel.hidden = true;
-        /* T1.1: backend reachable, zero wallets — EMPTY, not the LIVE
-           badge the success path below sets. */
-        setAgentsBadge('EMPTY', 'badge-inconclusive');
+        /* T1.1: backend reachable, zero wallets — EMPTY only when
+           discovery also found nothing; the discovery badge stands
+           when agents were discovered but no wallet is provisioned. */
+        if (discoveredCount === 0) setAgentsBadge('EMPTY', 'badge-inconclusive');
         return;
       }
       if (emptyEl) emptyEl.hidden = true;
@@ -9331,15 +9473,10 @@
       return { ok: true, agentId: targetAgentId };
     }
 
-    // Page-level access: a session is one way in, but a server-confirmed
-    // owner grant without provider re-pairing is the other. The latter is
-    // the normal state after pairOnConnect:false.
-    async function agentPageAccess(owner) {
-      if (owner && owner.state === 'session-active') return { ok: true, mode: 'session' };
-      const eligible = await ownerProvisionEligibility(owner, formAgentId());
-      if (!eligible.ok) return eligible;
-      return { ok: true, mode: 'owner-authorized' };
-    }
+    // NOTE (wallet-centric discovery): agentPageAccess was removed — the
+    // My Agents listing is no longer gated on a session or on provisioning
+    // eligibility. ownerProvisionEligibility still gates only the
+    // provisioning ACTION (createAgentAndProvision).
 
     async function createAgentAndProvision(agentId) {
       const owner = ownerIdentity();
@@ -9476,6 +9613,10 @@
     document.getElementById('create-agent-btn').addEventListener('click', () => {
       createAgentAndProvision(document.getElementById('create-agent-id-input').value.trim());
     });
+    // Discovery refresh: re-runs registry discovery for the connected
+    // wallet (bypasses the 30 s cache). Read-only — no signature.
+    const discoveryRefreshBtn = document.getElementById('agents-discovery-refresh');
+    if (discoveryRefreshBtn) discoveryRefreshBtn.addEventListener('click', () => { void refreshDiscovery(true); });
     // Changing the Agent ID refreshes the owner-authorization status for
     // THAT id (debounced), so the UI never shows one id's authorization
     // for another id.
