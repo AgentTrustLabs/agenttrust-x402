@@ -17,7 +17,7 @@ import { createServer, type Socket } from 'node:net';
 import { chmodSync, mkdtempSync, mkdirSync, rmSync, writeFileSync, statSync, realpathSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { eq, notOk, ok } from './helpers.mjs';
+import { eq, notOk, ok, testIdentityHmacKey } from './helpers.mjs';
 import { ConfigurationError, loadConfig } from '../services/facilitator/src/config.js';
 import { createIpcSponsorSigner } from '../services/facilitator/src/ipcSponsorSigner.js';
 import { IpcAccountSigner, probeSigningService, signingDigestOf } from '../services/facilitator/src/signingService.js';
@@ -50,6 +50,10 @@ const NOW = 1_800_000_000;
 const tests: Array<[string, () => Promise<void> | void]> = [];
 const test = (name: string, fn: () => Promise<void> | void) => tests.push([name, fn]);
 
+// One test-only identity HMAC key for every durable facilitator in this
+// file (Phase 3, D3): the key must be identical across restarts of the same
+// fixed /tmp database path, or stored records would fail verify-on-load.
+const HMAC_KEY = testIdentityHmacKey();
 const realEnv = (over: Record<string, string> = {}) => ({
   FACILITATOR_MODE: 'real',
   FACILITATOR_PORT: '0',
@@ -62,6 +66,7 @@ const realEnv = (over: Record<string, string> = {}) => ({
   // requires TLS, so the fixture must say so or the genesis check cannot connect.
   FACILITATOR_NODE_USE_TLS: '1',
   FACILITATOR_DB_PATH: '/tmp/t46-real.db',
+  FACILITATOR_IDENTITY_HMAC_KEY: HMAC_KEY,
   FACILITATOR_SIGNING_SERVICE_SOCKET: '/tmp/t46-sign.sock',
   FACILITATOR_SIGNING_SERVICE_UID: String(SVC_UID),
   FACILITATOR_AUTHZ_SOCKET: '/tmp/t46-authz.sock',

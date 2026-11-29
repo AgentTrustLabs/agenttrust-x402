@@ -12,6 +12,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, wr
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
+import { testIdentityHmacKey } from './helpers.mjs';
 import { SqliteSettlementRepository } from '../services/facilitator/src/repository.js';
 import { paymentDigest, requirementsKey } from '../services/facilitator/src/store.js';
 import { toSdkV1Transaction, computeTransactionHash } from '../services/facilitator/src/signer.js';
@@ -84,13 +85,18 @@ function readLedger(path: string) {
 }
 const attempts = (path: string) => readLedger(path).filter(e => e.event === 'submit_attempt').length;
 
+const TEST_HMAC_KEY = testIdentityHmacKey();
+
 async function startProc(env: Record<string, string>, asUser?: string) {
   // asUser: run the facilitator as another OS user (W5's recovery process
   // runs as ubuntu so the Owner's SO_PEERCRED gate sees a non-root peer —
   // the Owner refuses uid 0 outright). sudo strips the environment, so the
   // full env is passed explicitly via `env`, the same shape the isolation
   // suite uses for its Owner.
-  const fullEnv = { ...process.env, ...env };
+  // One test-only HMAC key shared by every facilitator this file spawns, so
+  // durable-startup is satisfied and records stay verifiable across processes.
+  // Test-only random bytes; never a wallet key or credential.
+  const fullEnv = { ...process.env, ...(env.FACILITATOR_IDENTITY_HMAC_KEY ? {} : { FACILITATOR_IDENTITY_HMAC_KEY: TEST_HMAC_KEY }), ...env };
   const child = asUser
     ? spawn('sudo', ['-u', asUser, 'env', ...Object.entries(fullEnv).filter(([, v]) => v !== undefined).map(([k, v]) => `${k}=${v as string}`), process.execPath, SERVER], { stdio: ['ignore', 'pipe', 'pipe'], detached: true })
     : spawn(process.execPath, [SERVER], { env: fullEnv, stdio: ['ignore', 'pipe', 'pipe'] });

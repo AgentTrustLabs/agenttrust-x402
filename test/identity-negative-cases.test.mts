@@ -21,7 +21,7 @@
  * account key. HTTP tests run against a real loopback facilitator.
  */
 
-import { eq, ok, notOk, throws } from './helpers.mjs';
+import { eq, ok, notOk, throws, testIdentityHmacKey } from './helpers.mjs';
 import { generateKeyPairSync, sign } from 'node:crypto';
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -194,6 +194,7 @@ test('10d. storage failure (HTTP): unwritable challenge store → 500, status st
     FACILITATOR_MODE: 'mock',
     FACILITATOR_PORT: '0',
     FACILITATOR_DB_PATH: dbPath,
+    FACILITATOR_IDENTITY_HMAC_KEY: testIdentityHmacKey(),
   });
   try {
     const challengeRes = await fetch(`${started.url}/identity/challenge`, {

@@ -7,7 +7,7 @@
  */
 
 import { readFileSync } from 'node:fs';
-import { createHash } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 
 export const ROOT = new URL('..', import.meta.url).pathname;
 export const FIXTURES = `${ROOT}test/fixtures/`;
@@ -17,6 +17,15 @@ export const readJson = p => JSON.parse(readFileSync(p, 'utf8'));
 export const readText = p => readFileSync(p, 'utf8');
 
 export const sha256Hex = buf => createHash('sha256').update(buf).digest('hex');
+
+/**
+ * Random test-only HMAC key for identity record signing (Phase 3, D3).
+ * A durable facilitator refuses to start without `FACILITATOR_IDENTITY_HMAC_KEY`,
+ * so tests that start one pass a fresh key from here. This is NOT a
+ * credential, wallet key, or seed phrase: it is 32 random bytes that exist
+ * only for the lifetime of one test run and sign only test records.
+ */
+export const testIdentityHmacKey = () => randomBytes(32).toString('hex');
 
 /** Known-good values for token 1004, captured live (see docs/testnet-demo.md). */
 export const TOKEN1004 = {

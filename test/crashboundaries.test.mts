@@ -10,6 +10,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawn } from 'node:child_process';
+import { testIdentityHmacKey } from './helpers.mjs';
 import { SqliteSettlementRepository } from '../services/facilitator/src/repository.js';
 import { paymentDigest, requirementsKey } from '../services/facilitator/src/store.js';
 
@@ -53,8 +54,12 @@ function readLedger(path: string) {
 }
 const attempts = (path: string) => readLedger(path).filter(e => e.event === 'submit_attempt').length;
 
+// One test-only HMAC key shared by every facilitator this file spawns, so
+// durable-startup is satisfied and records stay verifiable across processes.
+// Test-only random bytes; never a wallet key or credential.
+const TEST_HMAC_KEY = testIdentityHmacKey();
 async function startProc(env: Record<string, string>) {
-  const child = spawn(process.execPath, [SERVER], { env: { ...process.env, ...env }, stdio: ['ignore', 'pipe', 'pipe'] });
+  const child = spawn(process.execPath, [SERVER], { env: { ...process.env, ...(env.FACILITATOR_IDENTITY_HMAC_KEY ? {} : { FACILITATOR_IDENTITY_HMAC_KEY: TEST_HMAC_KEY }), ...env }, stdio: ['ignore', 'pipe', 'pipe'] });
   let out = '', err = '';
   child.stdout.on('data', d => (out += String(d)));
   child.stderr.on('data', d => (err += String(d)));

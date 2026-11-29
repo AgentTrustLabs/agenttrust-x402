@@ -14,7 +14,7 @@ import { generateKeyPairSync, randomUUID, sign as edSign } from 'node:crypto';
 import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { eq, ok } from './helpers.mjs';
+import { eq, ok, testIdentityHmacKey } from './helpers.mjs';
 import { AccountAddress, Transaction, buildBasicAccountSigner } from '@concordium/web-sdk';
 import { createIpcSponsorSigner } from '../services/facilitator/src/ipcSponsorSigner.js';
 import { IpcAccountSigner, probeSigningService, signingDigestOf } from '../services/facilitator/src/signingService.js';
@@ -392,6 +392,7 @@ test('D03. real-mode startup fails closed when verifyNode() mismatches', async (
       FACILITATOR_NODE_HOST: '127.0.0.1',
       FACILITATOR_NODE_PORT: '1',
       FACILITATOR_DB_PATH: join(dir, 'f.db'),
+      FACILITATOR_IDENTITY_HMAC_KEY: testIdentityHmacKey(),
       FACILITATOR_SIGNING_SERVICE_SOCKET: sock,
       FACILITATOR_SIGNING_SERVICE_UID: String(FACILITATOR_UID),
       FACILITATOR_AUTHZ_SOCKET: join(dir, 'authz.sock'),

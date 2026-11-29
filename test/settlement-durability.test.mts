@@ -13,7 +13,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { eq, ok, notOk } from './helpers.mjs';
+import { eq, ok, notOk, testIdentityHmacKey } from './helpers.mjs';
 import { SqliteSettlementRepository } from '../services/facilitator/src/repository.js';
 import { canTransition, isTerminal, interpretObservation } from '../services/facilitator/src/state.js';
 import { OperatorAuth, buildOperatorAuth, hashOperatorToken } from '../services/facilitator/src/auth.js';
@@ -675,10 +675,12 @@ test('30. expired credentials are refused over HTTP', async () => {
 
 test('31. a durable database path is honoured and survives server restart', async () => {
   const path = tmpDb();
+  const hmacKey = testIdentityHmacKey();
   const f1 = await startFacilitator({
     FACILITATOR_MODE: 'mock',
     FACILITATOR_PORT: '0',
     FACILITATOR_DB_PATH: path,
+    FACILITATOR_IDENTITY_HMAC_KEY: hmacKey,
   });
   // Seed through the service's own repository, using the mock signer path.
   f1.core.store.noteVerified(DIGEST_A, KEY_A);
@@ -690,6 +692,7 @@ test('31. a durable database path is honoured and survives server restart', asyn
     FACILITATOR_MODE: 'mock',
     FACILITATOR_PORT: '0',
     FACILITATOR_DB_PATH: path,
+    FACILITATOR_IDENTITY_HMAC_KEY: hmacKey,
   });
   try {
     const row = f2.core.store.get(DIGEST_A);

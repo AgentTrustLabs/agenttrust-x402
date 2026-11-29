@@ -15,7 +15,7 @@
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { eq, ok, notOk } from './helpers.mjs';
+import { eq, ok, notOk, testIdentityHmacKey } from './helpers.mjs';
 import { SqliteSettlementRepository } from '../services/facilitator/src/repository.js';
 import { requirementsKey } from '../services/facilitator/src/store.js';
 import {
@@ -322,6 +322,7 @@ test('08. HTTP detail: 200 by digest and by tx hash, 404 unknown, 400 malformed'
       FACILITATOR_MODE: 'mock',
       FACILITATOR_PORT: '0',
       FACILITATOR_DB_PATH: t.db,
+      FACILITATOR_IDENTITY_HMAC_KEY: testIdentityHmacKey(),
     },
     { verifier: makeVerifier(new Set([FINAL_TX])) },
   );

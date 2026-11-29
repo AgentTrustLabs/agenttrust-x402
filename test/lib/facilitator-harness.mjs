@@ -10,6 +10,7 @@ import { spawn } from 'node:child_process';
 import { mkdtempSync, readFileSync, existsSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { randomBytes } from 'node:crypto';
 
 const CAIP2 = 'ccd:4221332d34e1694168c2a0c0b3fd0f27';
 const PAY_TO = '4dWn8miA4PB7qE7mQpAPtG71JNWz5BBsNJPuq98znRF5evZg4d';
@@ -84,10 +85,21 @@ export const envelope = (p, r) => ({ x402Version: 2, paymentPayload: p, paymentR
 /**
  * Start one facilitator process on an ephemeral port and wait until it answers /healthz.
  * Returns the URL and a stop() that resolves when the process has actually exited.
+ *
+ * Phase 3, D3: a durable facilitator refuses to start without an identity
+ * HMAC key, so a fresh random test-only key is injected unless the caller
+ * supplied one. The key is test-only (32 random bytes, signs test records
+ * only) and is never a wallet key or credential.
  */
 export async function startProcess(env) {
   const child = spawn(process.execPath, [SERVER_PATH], {
-    env: { ...process.env, ...env },
+    env: {
+      ...process.env,
+      ...env,
+      ...(!env.FACILITATOR_IDENTITY_HMAC_KEY && !env.FACILITATOR_IDENTITY_HMAC_KEY_FILE
+        ? { FACILITATOR_IDENTITY_HMAC_KEY: randomBytes(32).toString('hex') }
+        : {}),
+    },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
   let stdout = '';

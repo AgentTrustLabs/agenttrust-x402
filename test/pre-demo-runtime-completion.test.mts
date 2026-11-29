@@ -14,6 +14,7 @@ import { join } from 'node:path';
 import { createServer } from 'node:net';
 import { spawn } from 'node:child_process';
 import { readFileSync } from 'node:fs';
+import { testIdentityHmacKey } from './helpers.mjs';
 
 import { loadConfig, ConfigurationError } from '../services/facilitator/src/config.js';
 import { startFacilitator, inspectWalletFile } from '../services/facilitator/src/server.js';
@@ -72,6 +73,9 @@ const fakeNode = () => ({
   getBlockItemStatus: async () => ({ status: 'received' }),
 });
 
+// One test-only identity HMAC key for every durable facilitator in this
+// file (Phase 3, D3): identical across restarts of the same fixed /tmp path.
+const HMAC_KEY = testIdentityHmacKey();
 const realEnv = (over: Record<string, string> = {}) => ({
   FACILITATOR_MODE: 'real',
   FACILITATOR_PORT: '0',
@@ -81,6 +85,7 @@ const realEnv = (over: Record<string, string> = {}) => ({
   FACILITATOR_NODE_HOST: '127.0.0.1',
   FACILITATOR_NODE_PORT: '1',
   FACILITATOR_DB_PATH: '/tmp/t64-real.db',
+  FACILITATOR_IDENTITY_HMAC_KEY: HMAC_KEY,
   FACILITATOR_SIGNING_SERVICE_SOCKET: '/tmp/t64-sign.sock',
   FACILITATOR_SIGNING_SERVICE_UID: String(SVC_UID),
   FACILITATOR_AUTHZ_SOCKET: '/tmp/t64-authz.sock',

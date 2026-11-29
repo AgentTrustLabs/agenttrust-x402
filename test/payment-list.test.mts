@@ -17,7 +17,7 @@
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { eq, ok, notOk } from './helpers.mjs';
+import { eq, ok, notOk, testIdentityHmacKey } from './helpers.mjs';
 import { SqliteSettlementRepository } from '../services/facilitator/src/repository.js';
 import { requirementsKey } from '../services/facilitator/src/store.js';
 import { startFacilitator } from '../services/facilitator/src/server.js';
@@ -145,6 +145,7 @@ test('04. HTTP list: 200, newest first, public fields only', async () => {
     FACILITATOR_MODE: 'mock',
     FACILITATOR_PORT: '0',
     FACILITATOR_DB_PATH: t.db,
+    FACILITATOR_IDENTITY_HMAC_KEY: testIdentityHmacKey(),
   });
   try {
     const res = await fetch(`${f.url}/payments`);
@@ -182,6 +183,7 @@ test('05. HTTP list: explicit limit honored, invalid limits are 400', async () =
     FACILITATOR_MODE: 'mock',
     FACILITATOR_PORT: '0',
     FACILITATOR_DB_PATH: t.db,
+    FACILITATOR_IDENTITY_HMAC_KEY: testIdentityHmacKey(),
   });
   try {
     const two = await fetch(`${f.url}/payments?limit=2`);
@@ -207,6 +209,7 @@ test('06. HTTP list: trailing slash and extra segments are 404', async () => {
     FACILITATOR_MODE: 'mock',
     FACILITATOR_PORT: '0',
     FACILITATOR_DB_PATH: t.db,
+    FACILITATOR_IDENTITY_HMAC_KEY: testIdentityHmacKey(),
   });
   try {
     eq((await fetch(`${f.url}/payments/`)).status, 404, 'trailing slash 404');
