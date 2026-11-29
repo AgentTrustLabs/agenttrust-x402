@@ -185,6 +185,15 @@ export function createWalletConnection(opts = {}) {
    * The record itself lives on the facilitator; this is display state.
    */
   let identity = null;
+  /**
+   * Latest GET /api/owner/authorization result for the shown
+   * (account, agent), as reported by the page (see setAuthorizationStatus):
+   * null (server state not confirmed) or
+   * { authorized, role, agentTokenId, authorizedAt }. This is the fourth
+   * status source: the IPC owner-authorization grant, independent of the
+   * wallet connection, the Path S record, and the pairing session.
+   */
+  let authorization = null;
   const listeners = [];
 
   const apiUrl = (path) => (apiBase ? apiBase + path : path);
@@ -198,6 +207,7 @@ export function createWalletConnection(opts = {}) {
       session: session ? { ...session } : null,
       challenge: challenge ? { ...challenge } : null,
       identity: identity ? { ...identity } : null,
+      authorization: authorization ? { ...authorization } : null,
       revocation,
       // The credential is deliberately absent: the UI never sees it.
       hasCredential: credential !== null,
@@ -265,6 +275,37 @@ export function createWalletConnection(opts = {}) {
   /** Record a revocation outcome and re-render the current state. */
   function setRevocation(value) {
     revocation = value;
+    onStateChange(state, context());
+  }
+
+  /**
+   * Record the latest GET /api/owner/authorization result for the shown
+   * (account, agent), as reported by the page — the fourth status source.
+   * Accepts null (server state not confirmed) or
+   * { authorized, role, agentId, authorizedAt }. Re-renders only when the
+   * value actually changed: the page calls this from its own render path,
+   * so an unconditional re-render would loop (report → render → report).
+   */
+  function setAuthorizationStatus(value) {
+    const next =
+      value && typeof value === 'object'
+        ? {
+            authorized: value.authorized ?? null,
+            role: value.role ?? null,
+            agentId: value.agentId ?? null,
+            authorizedAt: value.authorizedAt ?? null,
+          }
+        : null;
+    const same =
+      (authorization === null && next === null) ||
+      (authorization !== null &&
+        next !== null &&
+        authorization.authorized === next.authorized &&
+        authorization.role === next.role &&
+        String(authorization.agentId ?? '') === String(next.agentId ?? '') &&
+        authorization.authorizedAt === next.authorizedAt);
+    if (same) return;
+    authorization = next;
     onStateChange(state, context());
   }
 
@@ -1043,6 +1084,7 @@ export function createWalletConnection(opts = {}) {
     validateSession,
     verifyOwnerIdentity,
     refreshIdentityStatus,
+    setAuthorizationStatus,
     authenticatedJson,
     dispose,
     getState,
@@ -1181,6 +1223,234 @@ export function walletSessionNote(state, ctx) {
   return 'Connect your Concordium Browser Wallet using the Connect Wallet button in the global header above to verify ownership and open an AgentTrust session on Testnet. No balance is shown \u2014 it is not fetched from the chain. Agent payments are signed by each agent\'s own key, never by this wallet.';
 }
 
+/**
+ * Four separate Wallet-page statuses, each from its own source. Pure (no DOM).
+ * This replaces the old single "CONNECTED — UNVERIFIED" badge, which folded
+ * three different facts (extension connected, no Path S record, no pairing
+ * session) into one label:
+ *
+ *   wallet    — the Browser Wallet extension connection ONLY. CONNECTED
+ *               says the extension is connected on Testnet; it says
+ *               nothing about pairing or identity.
+ *   identity  — the Path S record for (account, agent) from the
+ *               facilitator (`/identity/status`). VERIFIED proves control
+ *               of the account only — not KYC, not permission, not
+ *               ownership by itself. REJECTED means the last attempt was
+ *               rejected (still unverified); UNVERIFIED means no verified
+ *               record. The record's role/agent/verifiedAt/expiresAt are
+ *               carried alongside so the page can show them.
+ *   pairing   — the pairing session ONLY (POST /api/challenge →
+ *               /api/verify → /api/pair, validated by GET /api/session).
+ *               ACTIVE / IN PROGRESS / NOT PAIRED / FAILED / EXPIRED /
+ *               REVOKED / NONE. A FAILED attempt carries its real failure
+ *               code and never downgrades the wallet status.
+ *   Authorization is deliberately NOT derived here: it comes from GET
+ *   /api/owner/authorization on the page — see authorizationStatusLabel()
+ *   and setAuthorizationStatus() on the connection, which feeds it into
+ *   the context so the status block and the page agree.
+ */
+export function deriveWalletStatuses(state, ctx = {}) {
+  const walletConnected =
+    state === 'session-active' ||
+    state === 'connected-unverified' ||
+    state === 'verifying' ||
+    state === 'pairing';
+  const wallet =
+    state === 'connecting'
+      ? {
+          value: 'CONNECTING',
+          source: 'Browser Wallet extension connection',
+          detail: 'Detecting the wallet extension…',
+        }
+      : state === 'unavailable'
+        ? {
+            value: 'UNAVAILABLE',
+            source: 'Browser Wallet extension connection',
+            detail: 'No Concordium Wallet extension detected.',
+          }
+        : state === 'error'
+          ? {
+              value: 'ERROR',
+              source: 'Browser Wallet extension connection',
+              detail: ctx.lastError ? `Connection error (${ctx.lastError}).` : 'Connection error.',
+            }
+          : walletConnected
+            ? {
+                value: 'CONNECTED',
+                source: 'Browser Wallet extension connection',
+                detail: 'Extension connected on Testnet. Says nothing about pairing or identity.',
+              }
+            : {
+                value: 'DISCONNECTED',
+                source: 'Browser Wallet extension connection',
+                detail: 'No wallet connected.',
+              };
+
+  const id = ctx.identity ?? null;
+  const identity =
+    id && id.status === 'VERIFIED'
+      ? {
+          value: 'VERIFIED',
+          source: 'Path S identity record (facilitator /identity/status)',
+          role: id.role ?? null,
+          agentTokenId: id.agentTokenId ?? null,
+          verifiedAt: id.verifiedAt ?? null,
+          verificationExpiresAt: id.verificationExpiresAt ?? null,
+          detail: 'Proves control of this account only — not KYC, not permission, not ownership by itself.',
+        }
+      : id && id.status === 'REJECTED'
+        ? {
+            value: 'REJECTED',
+            source: 'Path S identity record (facilitator /identity/status)',
+            role: id.role ?? null,
+            agentTokenId: id.agentTokenId ?? null,
+            verifiedAt: null,
+            verificationExpiresAt: null,
+            detail: `Unverified — the last verification attempt was rejected${id.lastError ? ` (${id.lastError})` : ''}.`,
+          }
+        : {
+            value: 'UNVERIFIED',
+            source: 'Path S identity record (facilitator /identity/status)',
+            role: id?.role ?? null,
+            agentTokenId: id?.agentTokenId ?? null,
+            verifiedAt: null,
+            verificationExpiresAt: null,
+            detail: 'No verified Path S record for this account on this agent.',
+          };
+
+  const pairing =
+    state === 'session-active'
+      ? {
+          value: 'ACTIVE',
+          source: 'Pairing session (GET /api/session)',
+          detail: 'Session validated against the pairing server.',
+        }
+      : state === 'verifying' || state === 'pairing'
+        ? {
+            value: 'IN PROGRESS',
+            source: 'Pairing session (GET /api/session)',
+            detail: 'Pairing attempt in flight.',
+          }
+        : state === 'connected-unverified' && ctx.lastError
+          ? {
+              value: 'FAILED',
+              source: 'Pairing session (POST /api/challenge → /api/verify → /api/pair)',
+              code: ctx.lastError,
+              detail: `Last pairing attempt failed (code: ${ctx.lastError}). The wallet itself is still connected.`,
+            }
+          : state === 'connected-unverified'
+            ? {
+                value: 'NOT PAIRED',
+                source: 'Pairing session (GET /api/session)',
+                detail: 'Wallet connected; no pairing session yet. Pairing is a separate step from connecting.',
+              }
+            : state === 'session-expired'
+              ? {
+                  value: 'EXPIRED',
+                  source: 'Pairing session (GET /api/session)',
+                  detail: 'The pairing session expired — reconnect to pair again.',
+                }
+              : state === 'session-revoked'
+                ? {
+                    value: 'REVOKED',
+                    source: 'Pairing session (GET /api/session)',
+                    detail: 'The pairing session was revoked on the server.',
+                  }
+                : {
+                    value: 'NONE',
+                    source: 'Pairing session (GET /api/session)',
+                    detail: 'No pairing session.',
+                  };
+
+  return { wallet, identity, pairing };
+}
+
+/**
+ * Authorization label for one GET /api/owner/authorization result. Pure.
+ * The result is the server-side IPC owner-authorization grant for
+ * provisioning/permissions — a DIFFERENT system from Path S account-control
+ * verification, and a different fact from the Path S role. The label names
+ * the grant, states the role the account actually holds for the agent, and
+ * never labels an operator as an owner: an operator with an AUTHORIZED
+ * grant is shown as "AUTHORIZED" + "role: operator", never "OWNER".
+ */
+export function authorizationStatusLabel(auth = {}) {
+  const role = auth.role ?? null;
+  const agentId = auth.agentId ?? null;
+  const agentText = agentId !== null && agentId !== undefined && agentId !== '' ? `agent #${agentId}` : 'this agent';
+  const roleText =
+    role === 'operator'
+      ? `Recorded Path S role for this account on ${agentText}: operator (operator, not owner).`
+      : role === 'token-owner'
+        ? `Recorded Path S role for this account on ${agentText}: token-owner.`
+        : role
+          ? `Recorded Path S role for this account on ${agentText}: ${role}.`
+          : `No Path S role recorded for this account on ${agentText}.`;
+  if (auth.authorized === true) {
+    return {
+      value: 'AUTHORIZED',
+      role,
+      agentId,
+      detail:
+        `Server-side IPC owner-authorization grant for ${agentText} provisioning/permissions ` +
+        `(GET /api/owner/authorization). This is NOT identity verification and does NOT prove account control. ${roleText}`,
+    };
+  }
+  if (auth.authorized === false) {
+    return {
+      value: 'NOT AUTHORIZED',
+      role,
+      agentId,
+      detail:
+        `Server state: this account holds no IPC owner-authorization grant for ${agentText}. ` +
+        `This says nothing about identity verification. ${roleText}`,
+    };
+  }
+  return {
+    value: 'UNKNOWN',
+    role,
+    agentId,
+    detail:
+      `Server authorization state not confirmed for this (account, agent) — the server did not answer ` +
+      `GET /api/owner/authorization. ${roleText}`,
+  };
+}
+
+/**
+ * Verify-button view for a state + context. Pure (no DOM): bindWalletUI
+ * applies the returned { disabled, text, title } to the button.
+ * The label names the actual action — account-control verification — and
+ * the role the account holds for the agent. It never says "owner identity"
+ * for an operator: the operator's button reads "Verify account control —
+ * operator (agent 1004)".
+ */
+export function verifyButtonView(state, ctx, identityVerifying = false) {
+  const connected = state === 'connected-unverified' || state === 'session-active';
+  const role = connected && ctx.wallet ? identityRoleForAccount(Number(ctx.wallet.agentId), ctx.wallet.account) : null;
+  if (identityVerifying) {
+    return {
+      disabled: true,
+      text: 'Verifying account control…',
+      title: 'Verification in progress — the wallet will ask you to sign a challenge.',
+    };
+  }
+  if (!connected) {
+    return { disabled: true, text: 'Verify account control', title: 'Connect the wallet first.' };
+  }
+  if (!role) {
+    return {
+      disabled: true,
+      text: 'Verify account control',
+      title: `This account has no verifiable role for agent ${ctx.wallet.agentId}.`,
+    };
+  }
+  return {
+    disabled: false,
+    text: `Verify account control — ${role} (agent ${ctx.wallet.agentId})`,
+    title: 'Sign a backend-issued challenge with the connected wallet to prove control of this account. Proves account control only; grants no permission.',
+  };
+}
+
 export function bindWalletUI(els, opts = {}) {
   const { connectButton, disconnectButton, statusEl, verifyButton } = els;
 
@@ -1210,9 +1480,9 @@ export function bindWalletUI(els, opts = {}) {
     // The `hidden` attribute only works because the page CSS has a
     // `[hidden] { display: none !important; }` rule — the button classes
     // set `display: inline-flex`, which otherwise overrides it.
-    // The Verify owner identity button is always visible in the wallet
-    // card; only its enabled state and label change:
-    //   not connected           disabled, "Connect the owner wallet first."
+    // The Verify account control button is always visible in the wallet
+    // card; only its enabled state and label change (see verifyButtonView):
+    //   not connected           disabled, "Connect the wallet first."
     //   connected, known role   enabled, label names the role + agent
     //   connected, no role      disabled, account has no role for agent 1004
     //   verification in flight  disabled, label "Verifying…"
@@ -1232,60 +1502,56 @@ export function bindWalletUI(els, opts = {}) {
       disconnectButton.disabled = unconfirmedRevocation;
     }
     if (verifyButton) {
-      const connected = state === 'connected-unverified' || state === 'session-active';
-      const role = connected && ctx.wallet
-        ? identityRoleForAccount(Number(ctx.wallet.agentId), ctx.wallet.account)
-        : null;
-      if (identityVerifying) {
-        verifyButton.disabled = true;
-        verifyButton.textContent = 'Verifying owner identity…';
-        verifyButton.title = 'Verification in progress — the wallet will ask you to sign a challenge.';
-      } else if (!connected) {
-        verifyButton.disabled = true;
-        verifyButton.textContent = 'Verify owner identity';
-        verifyButton.title = 'Connect the owner wallet first.';
-      } else if (!role) {
-        verifyButton.disabled = true;
-        verifyButton.textContent = 'Verify owner identity';
-        verifyButton.title = `This account has no verifiable role for agent ${ctx.wallet.agentId}.`;
-      } else {
-        verifyButton.disabled = false;
-        verifyButton.textContent = `Verify owner identity — ${role} (agent ${ctx.wallet.agentId})`;
-        verifyButton.title = 'Sign a backend-issued challenge with the connected wallet to prove control of this account. Proves account control only; grants no permission.';
-      }
+      const view = verifyButtonView(state, ctx, identityVerifying);
+      verifyButton.disabled = view.disabled;
+      verifyButton.textContent = view.text;
+      verifyButton.title = view.title;
     }
     if (statusEl) {
+      // Four separate statuses, each from its own source (see
+      // deriveWalletStatuses / authorizationStatusLabel). The old single
+      // `Wallet: connected-unverified` line is gone: a failed pairing
+      // attempt no longer reads as a wallet problem, and a verified
+      // identity no longer reads as an authorization.
+      const statuses = deriveWalletStatuses(state, ctx);
+      const auth = authorizationStatusLabel(ctx.authorization ?? {});
       const lines = [];
-      lines.push(`Wallet: ${state}`);
+      lines.push(`Wallet: ${statuses.wallet.value} — ${statuses.wallet.source}`);
+      lines.push(`Identity: ${statuses.identity.value} — ${statuses.identity.source}`);
+      if (statuses.identity.role) {
+        lines.push(
+          `Identity role: ${statuses.identity.role} (agent #${statuses.identity.agentTokenId}) — account control only, not KYC, not permission.`,
+        );
+      }
+      if (statuses.identity.verifiedAt) lines.push(`Identity verified: ${statuses.identity.verifiedAt}`);
+      if (statuses.identity.verificationExpiresAt) {
+        lines.push(`Identity expires: ${statuses.identity.verificationExpiresAt}`);
+      }
+      if (ctx.identity?.lastError) lines.push(`Identity error: ${ctx.identity.lastError}`);
+      if (ctx.identity?.explanation) lines.push(ctx.identity.explanation);
+      lines.push(
+        `Pairing: ${statuses.pairing.value}${statuses.pairing.code ? ` (${statuses.pairing.code})` : ''} — ${statuses.pairing.source}`,
+      );
+      lines.push(`Authorization: ${auth.value} — IPC owner-authorization grant (GET /api/owner/authorization)`);
       if (ctx.lastError) lines.push(`Error: ${ctx.lastError}`);
       if (ctx.notice) lines.push(`Notice: ${ctx.notice}`);
       if (ctx.wallet) {
         lines.push(`Account: ${ctx.wallet.account}`);
         lines.push(`Network: ${ctx.wallet.network}`);
-        lines.push(`Agent: ${ctx.wallet.agentId}`);
+        lines.push(`Agent: ${ctx.wallet.agentId} (page context: defaultAgentId from /api/config — not a discovery result)`);
       }
       if (ctx.challenge) {
         lines.push(`Challenge: ${ctx.challenge.message}`);
         lines.push(`Challenge expires: ${new Date(ctx.challenge.expiresAt * 1000).toISOString()}`);
       }
       if (ctx.session) {
-        lines.push(`Pairing: ${ctx.session.pairingId}`);
+        lines.push(`Pairing id: ${ctx.session.pairingId}`);
         lines.push(`Session: ${ctx.session.status}`);
         lines.push(`Session expires: ${new Date(ctx.session.expiresAt * 1000).toISOString()}`);
         lines.push(`Remaining: ${ctx.session.remainingSeconds}s`);
       }
       if (ctx.revocation) {
         lines.push(`Server revocation: ${ctx.revocation}`);
-      }
-      if (ctx.identity) {
-        lines.push(`Identity: ${ctx.identity.status}`);
-        if (ctx.identity.role) lines.push(`Identity role: ${ctx.identity.role}`);
-        if (ctx.identity.verifiedAt) lines.push(`Identity verified: ${ctx.identity.verifiedAt}`);
-        if (ctx.identity.verificationExpiresAt) {
-          lines.push(`Identity expires: ${ctx.identity.verificationExpiresAt}`);
-        }
-        if (ctx.identity.lastError) lines.push(`Identity error: ${ctx.identity.lastError}`);
-        if (ctx.identity.explanation) lines.push(ctx.identity.explanation);
       }
       if (state === 'session-active') {
         lines.push('The wallet extension stays connected; only this site\u2019s session is revoked on Disconnect.');

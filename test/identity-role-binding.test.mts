@@ -142,8 +142,8 @@ const VERIFIED_BODY = {
 test('05. verify button: disabled before connect, enabled with role after connect, click runs challenge → sign → verify → VERIFIED', async () => {
   const w = setupWorld(OWNER_1004, VERIFIED_BODY);
   eq(w.verifyButton.disabled, true, 'disabled before connect');
-  eq(w.verifyButton.textContent, 'Verify owner identity', 'label before connect');
-  eq(w.verifyButton.title, 'Connect the owner wallet first.', 'title before connect');
+  eq(w.verifyButton.textContent, 'Verify account control', 'label before connect');
+  eq(w.verifyButton.title, 'Connect the wallet first.', 'title before connect');
   await w.connectButton.click();
   eq(w.connection.getState(), 'connected-unverified', 'connected after connect');
   eq(w.verifyButton.disabled, false, 'enabled after connect');

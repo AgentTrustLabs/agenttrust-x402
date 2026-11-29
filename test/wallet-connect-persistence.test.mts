@@ -487,7 +487,7 @@ test('19. UI never shows a connected state before the handshake succeeds', async
       onStateChange: (s: string) => seen.push(s),
     },
   );
-  eq(statusEl.textContent.includes('Wallet: disconnected'), true, 'initial status is disconnected');
+  eq(statusEl.textContent.includes('Wallet: DISCONNECTED — Browser Wallet extension connection'), true, 'initial status is disconnected');
   notOk(statusEl.textContent.includes('session-active'), 'no session-active before handshake');
   notOk(/PASS/.test(statusEl.textContent), 'no PASS before handshake');
   await connectButton.click();
