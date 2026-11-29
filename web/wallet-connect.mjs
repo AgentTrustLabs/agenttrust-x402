@@ -48,6 +48,7 @@
 import {
   verifyOwnerIdentity as runIdentityVerification,
   fetchIdentityStatus,
+  identityRoleForAccount,
 } from './identity-verify.mjs';
 
 // ── States ──────────────────────────────────────────────────────────────────
@@ -717,8 +718,12 @@ export function createWalletConnection(opts = {}) {
       onStateChange(state, context());
       return false;
     }
+    // NOTE: the identity client names this parameter `fetchImpl`, not
+    // `fetchFn` — passing the wrong name silently falls back to the global
+    // fetch (same-origin in a browser, a throw in tests). Caught by the
+    // identity-role-binding wiring test, 2026-11-29.
     const out = await runIdentityVerification({
-      fetchFn,
+      fetchImpl: fetchFn,
       base: identityApiBase,
       provider,
       account: wallet.account,
@@ -890,7 +895,12 @@ export function headerWalletView(state, ctx) {
 }
 
 export function bindWalletUI(els, opts = {}) {
-  const { connectButton, disconnectButton, statusEl } = els;
+  const { connectButton, disconnectButton, statusEl, verifyButton } = els;
+
+  // True while a Path S verification run is in flight (challenge → sign →
+  // verify). render() owns the verify button's disabled state; the click
+  // handler only flips this flag and re-renders.
+  let identityVerifying = false;
 
   function render(state, ctx) {
     // Button visibility is driven by the state machine alone (one source
@@ -908,6 +918,12 @@ export function bindWalletUI(els, opts = {}) {
     // The `hidden` attribute only works because the page CSS has a
     // `[hidden] { display: none !important; }` rule — the button classes
     // set `display: inline-flex`, which otherwise overrides it.
+    // The Verify owner identity button is always visible in the wallet
+    // card; only its enabled state and label change:
+    //   not connected           disabled, "Connect the owner wallet first."
+    //   connected, known role   enabled, label names the role + agent
+    //   connected, no role      disabled, account has no role for agent 1004
+    //   verification in flight  disabled, label "Verifying…"
     const busy = state === 'connecting' || state === 'verifying' || state === 'pairing';
     const pendingRevocation = ctx.revocation === 'pending';
     const unconfirmedRevocation = state === 'disconnected' && ctx.revocation === 'unconfirmed';
@@ -918,6 +934,29 @@ export function bindWalletUI(els, opts = {}) {
     if (disconnectButton) {
       disconnectButton.hidden = !((state === 'session-active' && !pendingRevocation) || unconfirmedRevocation);
       disconnectButton.disabled = unconfirmedRevocation;
+    }
+    if (verifyButton) {
+      const connected = state === 'connected-unverified' || state === 'session-active';
+      const role = connected && ctx.wallet
+        ? identityRoleForAccount(Number(ctx.wallet.agentId), ctx.wallet.account)
+        : null;
+      if (identityVerifying) {
+        verifyButton.disabled = true;
+        verifyButton.textContent = 'Verifying owner identity…';
+        verifyButton.title = 'Verification in progress — the wallet will ask you to sign a challenge.';
+      } else if (!connected) {
+        verifyButton.disabled = true;
+        verifyButton.textContent = 'Verify owner identity';
+        verifyButton.title = 'Connect the owner wallet first.';
+      } else if (!role) {
+        verifyButton.disabled = true;
+        verifyButton.textContent = 'Verify owner identity';
+        verifyButton.title = 'This account has no verifiable role for agent 1004.';
+      } else {
+        verifyButton.disabled = false;
+        verifyButton.textContent = `Verify owner identity — ${role} (agent ${ctx.wallet.agentId})`;
+        verifyButton.title = 'Sign a backend-issued challenge with the connected wallet to prove control of this account. Proves account control only; grants no permission.';
+      }
     }
     if (statusEl) {
       const lines = [];
@@ -989,6 +1028,23 @@ export function bindWalletUI(els, opts = {}) {
   if (disconnectButton) {
     disconnectButton.addEventListener('click', async () => {
       await connection.disconnect();
+    });
+  }
+  if (verifyButton) {
+    verifyButton.addEventListener('click', async () => {
+      if (identityVerifying) return;
+      const walletNow = connection.getContext().wallet;
+      if (!walletNow) return;
+      const role = identityRoleForAccount(Number(walletNow.agentId), walletNow.account);
+      if (!role) return;
+      identityVerifying = true;
+      render(connection.getState(), connection.getContext());
+      try {
+        await connection.verifyOwnerIdentity({ agentTokenId: Number(walletNow.agentId), role });
+      } finally {
+        identityVerifying = false;
+        render(connection.getState(), connection.getContext());
+      }
     });
   }
   render(connection.getState(), connection.getContext());

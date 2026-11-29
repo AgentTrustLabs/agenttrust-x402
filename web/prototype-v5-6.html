@@ -4941,6 +4941,14 @@
                  data: account, network, agent, pairing, session status/expiry.
                  No balances, no transaction history, no demo content. -->
             <pre id="wallet-status" data-wallet-state="disconnected" style="white-space:pre-wrap;margin:12px 0 0;font-size:12px;line-height:1.6;color:var(--text-secondary);">Wallet: disconnected</pre>
+            <!-- Path S owner-identity verification. The button is wired by
+                 bindWalletUI (verifyButton): enabled only while a wallet is
+                 connected and the account holds a role for agent 1004; the
+                 status block above renders ctx.identity on every state
+                 change. The pairing flow is untouched. -->
+            <div style="margin-top:12px;">
+              <button type="button" class="btn-sm-ghost" id="verify-identity-btn" disabled title="Connect the owner wallet first.">Verify owner identity</button>
+            </div>
           </div>
 
           <!-- Right: Network Environment Separation -->
@@ -10275,6 +10283,7 @@
       connectButton: document.getElementById('header-connect-btn'),
       disconnectButton: document.getElementById('header-disconnect-btn'),
       statusEl: document.getElementById('wallet-status'),
+      verifyButton: document.getElementById('verify-identity-btn'),
     }, {
       // Connecting the owner wallet verifies ownership and opens a session
       // by reusing the existing provider pairing for agent 1004 (bound to

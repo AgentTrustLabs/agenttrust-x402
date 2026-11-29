@@ -34,6 +34,32 @@ export const IDENTITY_STATUSES = Object.freeze([
 ]);
 
 /**
+ * Proven owner-role table for the wallet page (agent 1004 only).
+ * Source of truth: COMPATIBILITY-AUDIT.md §2, verified against the live
+ * Agent Registry badge-check; mirrored in the facilitator's
+ * services/facilitator/src/identity/roleBinding.ts. The old x402 payment
+ * recipient (3dX7…) and the sponsor (3whd…) are NEVER bindable — the
+ * backend rejects them with `unbindable_account`, and this helper returns
+ * null for them too, so the UI never offers them as a role.
+ */
+export const IDENTITY_ROLE_TABLE_1004 = Object.freeze({
+  '4dWn8miA4PB7qE7mQpAPtG71JNWz5BBsNJPuq98znRF5evZg4d': 'token-owner',
+  '3o2gp4jwrDA7ctB2pwp4dqXVuxqboEYVPAuyn2RnQUuVi9y2Zf': 'operator',
+});
+
+/**
+ * Role the connected account holds for an agent, or null when the account
+ * holds no verifiable role for that agent. Only agent 1004 has a proven
+ * binding on this page. Returns null (never throws) for unknown agents,
+ * unknown accounts, and unbindable accounts (payTo, sponsor).
+ */
+export function identityRoleForAccount(agentTokenId, account) {
+  if (Number(agentTokenId) !== 1004) return null;
+  if (typeof account !== 'string') return null;
+  return IDENTITY_ROLE_TABLE_1004[account] ?? null;
+}
+
+/**
  * User-facing explanation for an identity failure reason code, plus the
  * standing limit of what a signature proof is. Never includes a secret,
  * a signature, or personal data.
