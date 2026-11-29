@@ -193,13 +193,14 @@ test('08. rejected signature renders the failure explanation + reasonCode in the
 });
 
 // ── runner ───────────────────────────────────────────────────────────────────
-test('09. agent 1500: button offers token-owner, click runs challenge → sign → verify → VERIFIED', async () => {
+test('09. agent 1500: button offers token-owner + operator (dual role), click runs challenge → sign → verify → VERIFIED', async () => {
   const w = setupWorld(OWNER_1500, VERIFIED_BODY, 1500);
   eq(w.verifyButton.disabled, true, 'disabled before connect');
   await w.connectButton.click();
   eq(w.connection.getState(), 'connected-unverified', 'connected after connect');
   eq(w.verifyButton.disabled, false, 'enabled after connect');
-  ok(w.verifyButton.textContent.includes('token-owner (agent 1500)'), 'label names role + agent 1500');
+  // R-M06: 3o2g… holds BOTH roles for 1500, so the button names both.
+  ok(w.verifyButton.textContent.includes('token-owner + operator (agent 1500)'), 'label names both roles + agent 1500');
   await w.verifyButton.click();
   const challengeCall = w.seen.find((c) => c.path === '/identity/challenge');
   ok(challengeCall, 'challenge requested');

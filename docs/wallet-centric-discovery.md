@@ -99,12 +99,37 @@ via agent-supplied registry data.
       "authorization": "authorized"
     }
   }],
+  "badgeOnly": [],
   "partial": false,
   "unavailable": [],
   "authorizationEnriched": true,
   "discoveredAt": "2026-11-29T…Z"
 }
 ```
+
+Phase 5 (2026-11-29) contract changes:
+
+- `agents` is the OWNER-INDEXED list only: a row is included only when the
+  indexer listed it for the queried owner. `badgeOnly` carries badge-check
+  rows for tokens the indexer never listed for this owner (R-L06) — shown
+  separately in the UI, never silently dropped, never presented as
+  owner-indexed.
+- `hasBadgeExtension` per agent (R-M02): `true` when the agent's own card
+  carries a badge extension with a token address, `false` when the card was
+  fetched and has none (verification is then structurally impossible for
+  that agent — the UI says so in one line), `null` when the card could not
+  be read. The card chip is neutral `ENUMERATED`, never badge-live
+  `DISCOVERED`.
+- `authorizationEnriched` (R-M03) is true only when at least one per-agent
+  authorization check actually resolved (`authorized`/`not_authorized`).
+  A supplied-but-failing checker, or no checker at all, yields `false`.
+- Per-token work (card fetches, badge-checks, authorization checks) runs
+  with bounded parallelism (10 in flight, R-M01) instead of sequentially.
+  The pairing-server route and the staging aggregator bound a run at 13 s
+  overall (the browser allows 15 s for `/api/discovery`): past the bound
+  no new per-token work starts and the run returns the partial results
+  gathered so far with `overall-timeout` in `unavailable`, instead of
+  failing the whole run.
 
 Per-agent classification — separate fields, never conflated:
 
@@ -116,6 +141,8 @@ Per-agent classification — separate fields, never conflated:
 | `relationship.isOperator` | boolean | `operatorKnown && operatorAccount === connected account`. |
 | `relationship.authorization` | `authorized` \| `not_authorized` \| `pending` \| `unknown` \| `unavailable` | From S3. `pending` only if the server reports it (`authorized: "pending"` / `status: "pending"`); the live pairing server reports only true/false today, so `pending` is a reserved, classifier-tested value, not a live state. `unknown` = no authorization source was consulted. `unavailable` = the authorization call failed. |
 | `verification` / `badgeValid` | `verified` \| `rejected` \| `unverified` | From S2: `badge_valid` true + `hash_matches_on_chain` → `verified`; `badge_valid` false → `rejected`; fetch fail / non-200 → `unverified` (that token only, page stays partial). |
+| `hasBadgeExtension` | `true` \| `false` \| `null` | From the agent's own card (R-M02): `true` = badge extension present, `false` = card fetched and has none (verification structurally impossible), `null` = card unread. |
+| `badgeOnly` | array of agent records | Badge-only rows (R-L06): verified by badge, never listed by the indexer for this owner. Same record shape as `agents`; excluded from the owner-indexed list. |
 
 A discovered agent with no ownership/authorization relationship is still
 shown, with its honest status. Discovery never grants authorization, never
@@ -137,7 +164,12 @@ is still NOT TESTED — no mainnet wallet is in scope.
 
 Bounds: indexer `limit=500` with offset pagination; badge-check is capped at
 20 tokens per discovery run (rest stay `unverified`, page flagged partial
-with `truncated: true`); per-call timeout 10 s (badge-check 8 s).
+with `truncated: true`); per-call timeout 10 s (badge-check 8 s). Per-token
+phases run with bounded parallelism (10 in flight); the server route and
+the staging aggregator apply a 13 s overall bound (see above). On account
+change the page clears discovery results on every route (grid, status,
+failure panel, cache) and re-runs only on `#/agents` (R-M04); a failed run
+renders the failure state, never the empty state (R-M10).
 
 ## 6. Before / after architecture
 
@@ -171,10 +203,11 @@ My Agents: wallet connect ──► discovery runs automatically ──► every
   Pairing/wallet listing stays a separate, session-gated section below.
   ownerProvisionEligibility still gates only the provisioning ACTION.
 Repo (worktree pairing server): GET /api/discovery implemented with the same
-  contract, registry+verification only (authorizationEnriched:false — the
-  worktree server has no authorization store). NOT live: the deployed pairing
-  server runs a different tree; the repo route needs reconciliation before
-  production. See §8.
+  contract, with authorization enrichment sourced in-process from its own
+  owner-authorization store (Phase 4 G1) — `authorizationEnriched` is true
+  only when at least one per-agent check resolved. NOT live: the deployed
+  pairing server runs a different tree; the repo route needs reconciliation
+  before production. See §8.
 ```
 
 ## 7. Files

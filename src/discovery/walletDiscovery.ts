@@ -43,6 +43,36 @@ export const DEFAULT_BADGE_CHECK_TIMEOUT_MS = 8_000;
 export const DEFAULT_CARD_TIMEOUT_MS = 5_000;
 export const DEFAULT_BADGE_CHECK_LIMIT = 20;
 export const INDEXER_PAGE_LIMIT = 500;
+/** Max concurrent per-token fetches in one discovery run (R-M01). */
+export const DEFAULT_DISCOVERY_CONCURRENCY = 10;
+
+/**
+ * Run `fn` over `items` with at most `limit` in flight; results keep input
+ * order. A rejection from one item is captured as `{ ok: false, error }`,
+ * so one slow or failing token never aborts the run.
+ */
+export async function mapWithConcurrency<T, R>(
+  items: readonly T[],
+  limit: number,
+  fn: (item: T, index: number) => Promise<R>,
+): Promise<Array<{ ok: true; value: R } | { ok: false; error: unknown }>> {
+  const results: Array<{ ok: true; value: R } | { ok: false; error: unknown }> = new Array(items.length);
+  let next = 0;
+  const workerCount = Math.max(1, Math.min(limit, items.length));
+  const workers = new Array(workerCount).fill(null).map(async () => {
+    for (;;) {
+      const i = next++;
+      if (i >= items.length) return;
+      try {
+        results[i] = { ok: true, value: await fn(items[i]!, i) };
+      } catch (err) {
+        results[i] = { ok: false, error: err };
+      }
+    }
+  });
+  await Promise.all(workers);
+  return results;
+}
 
 /** Verified operator bindings (S4). ONLY 1004/1500 are known. */
 export const OPERATOR_BY_TOKEN_ID: Record<number, string> = {
@@ -90,6 +120,11 @@ export interface DiscoveredAgent {
   verification: VerificationVerdict;
   badgeValid: boolean | null;
   name: string | null;
+  /** R-M02: true when the agent's own card carries a badge extension with
+   * a token address, false when the card was fetched and has none
+   * (verification is then structurally impossible), null when the card
+   * could not be read. */
+  hasBadgeExtension: boolean | null;
   network: string;
   relationship: { isOwner: boolean; isOperator: boolean; authorization: AuthorizationVerdict };
 }
@@ -100,6 +135,10 @@ export interface DiscoveryResult {
   caip2: string | null;
   owner: string;
   agents: DiscoveredAgent[];
+  /** R-L06: badge-only rows (a badge-check for a token the indexer never
+   * listed for this owner) — NOT part of the owner-indexed `agents` list,
+   * returned separately so nothing is silently dropped. */
+  badgeOnly: DiscoveredAgent[];
   partial: boolean;
   truncated: boolean;
   unavailable: string[];
@@ -117,6 +156,14 @@ export interface WalletDiscoveryOptions {
   badgeCheckTimeoutMs?: number;
   cardTimeoutMs?: number;
   fetchCardNames?: boolean;
+  /** Max concurrent per-token fetches (R-M01). Default 10. */
+  concurrency?: number;
+  /**
+   * Overall bound in ms (R-M01): once the deadline passes no new per-token
+   * work starts and the run returns the partial results gathered so far
+   * with 'overall-timeout' in `unavailable`. Undefined = no overall bound.
+   */
+  overallTimeoutMs?: number;
   /**
    * Per-agent authorization check, supplied by the caller (the pairing
    * server binds it to its owner-authorization store). Must return
@@ -307,6 +354,7 @@ export function mergeDiscoveryRecords(args: {
       verification: 'unverified',
       badgeValid: null,
       name: null,
+      hasBadgeExtension: null,
       network,
     });
   }
@@ -330,6 +378,7 @@ export function mergeDiscoveryRecords(args: {
         registeredAt: null,
         lastEventBlock: null,
         name: null,
+        hasBadgeExtension: null,
         network,
       }),
       tokenAddress,
@@ -367,6 +416,9 @@ export function mergeDiscoveryRecords(args: {
     if (typeof info.name === 'string' && info.name.length > 0) byId.get(tokenId)!.name = info.name;
     if (typeof info.tokenAddress === 'string' && info.tokenAddress.length > 0) {
       byId.get(tokenId)!.tokenAddress = info.tokenAddress;
+      byId.get(tokenId)!.hasBadgeExtension = true;
+    } else {
+      byId.get(tokenId)!.hasBadgeExtension = false;
     }
   }
   return [...byId.values()].sort((a, b) => a.tokenId - b.tokenId);
@@ -394,6 +446,22 @@ export function classifyAgent(
 }
 
 /**
+ * Split classified agents into the owner-indexed list and the badge-only
+ * list (R-L06). A row is owner-indexed only when the indexer listed it for
+ * this owner (`sources` includes 'registry-indexer'); a badge-only row goes
+ * to `badgeOnly` — shown separately, never silently dropped.
+ */
+export function splitDiscoveryLists(allAgents: DiscoveredAgent[]): {
+  agents: DiscoveredAgent[];
+  badgeOnly: DiscoveredAgent[];
+} {
+  return {
+    agents: allAgents.filter((a) => a.sources.includes('registry-indexer')),
+    badgeOnly: allAgents.filter((a) => !a.sources.includes('registry-indexer')),
+  };
+}
+
+/**
  * Full discovery run for one wallet. Throws Error('invalid_owner_account')
  * / Error('invalid_network') on bad input and Error('discovery_unavailable')
  * when enumeration itself fails. Per-token failures never throw.
@@ -412,6 +480,8 @@ export async function discoverAgentsForOwner(
     cardTimeoutMs = DEFAULT_CARD_TIMEOUT_MS,
     fetchCardNames = true,
     checkAuthorization,
+    concurrency = DEFAULT_DISCOVERY_CONCURRENCY,
+    overallTimeoutMs,
   } = opts;
   if (!isValidAccountAddress(owner)) throw new Error('invalid_owner_account');
   if (!(DISCOVERY_NETWORKS as readonly string[]).includes(network)) throw new Error('invalid_network');
@@ -422,37 +492,52 @@ export async function discoverAgentsForOwner(
   const cardInfoByToken: Record<number, { name: string | null; tokenAddress: string | null } | null> = {};
   let badgeUnavailable = false;
   let cardUnavailable = false;
-  if (fetchCardNames) {
-    for (const r of records) {
-      const info = await fetchCardInfo(fetchImpl, r.agent_uri, cardTimeoutMs);
-      if (info) cardInfoByToken[r.token_id] = info;
-      else cardUnavailable = true;
+  let overallTimedOut = false;
+  const deadline =
+    typeof overallTimeoutMs === 'number' && overallTimeoutMs > 0 ? Date.now() + overallTimeoutMs : null;
+  const pastDeadline = (): boolean => {
+    if (deadline !== null && Date.now() >= deadline) {
+      overallTimedOut = true;
+      return true;
     }
+    return false;
+  };
+  // R-M01: cards are fetched in parallel (bounded concurrency), not one
+  // after another — the 237-agent owner was sequential before this.
+  if (fetchCardNames) {
+    const cardResults = await mapWithConcurrency(records, concurrency, async (r) => {
+      if (pastDeadline()) return null;
+      return fetchCardInfo(fetchImpl, r.agent_uri, cardTimeoutMs);
+    });
+    cardResults.forEach(({ ok, value }, i) => {
+      if (ok && value) cardInfoByToken[records[i]!.token_id] = value;
+      else cardUnavailable = true;
+    });
   }
   const checkable = records.slice(0, badgeCheckLimit);
   const badgeTruncated = records.length > badgeCheckLimit;
-  for (const r of checkable) {
+  const badgeResults = await mapWithConcurrency(checkable, concurrency, async (r) => {
+    if (pastDeadline()) return null;
     const tokenAddress = cardInfoByToken[r.token_id]?.tokenAddress ?? r.token_address ?? null;
-    if (typeof tokenAddress !== 'string' || tokenAddress.length === 0) {
-      badgeUnavailable = true;
-      continue;
-    }
-    const badge = await fetchBadgeCheck(fetchImpl, tokenAddress, badgeCheckTimeoutMs);
-    if (badge) badgeByToken[r.token_id] = badge;
+    if (typeof tokenAddress !== 'string' || tokenAddress.length === 0) return null;
+    return fetchBadgeCheck(fetchImpl, tokenAddress, badgeCheckTimeoutMs);
+  });
+  badgeResults.forEach(({ ok, value }, i) => {
+    if (ok && value) badgeByToken[checkable[i]!.token_id] = value;
     else badgeUnavailable = true;
-  }
+  });
   if (badgeUnavailable) unavailable.push('badge-check');
   if (cardUnavailable) unavailable.push('card');
   if (badgeTruncated) unavailable.push('badge-check-limit');
+  if (overallTimedOut) unavailable.push('overall-timeout');
 
   const merged = mergeDiscoveryRecords({ network, records, badgeByToken, cardInfoByToken });
   // Authorization enrichment (G1): only when the caller supplied a checker.
   // A resolved verdict (authorized / not_authorized) counts toward the
   // enriched flag; 'unknown' / 'unavailable' do not. A throwing checker
-  // fails that agent only, never the run.
+  // fails that agent only, never the run. R-M01: checks run in parallel.
   let authorizationEnriched = false;
-  const agents: DiscoveredAgent[] = [];
-  for (const agent of merged) {
+  const classifiedResults = await mapWithConcurrency(merged, concurrency, async (agent) => {
     let authorization: AuthorizationVerdict = 'unknown';
     if (checkAuthorization) {
       try {
@@ -464,8 +549,10 @@ export async function discoverAgentsForOwner(
         authorizationEnriched = true;
       }
     }
-    agents.push(classifyAgent(agent, owner, authorization));
-  }
+    return classifyAgent(agent, owner, authorization);
+  });
+  const allAgents = classifiedResults.filter((r) => r.ok).map((r) => (r as { ok: true; value: DiscoveredAgent }).value);
+  const { agents, badgeOnly } = splitDiscoveryLists(allAgents);
   const partial = unavailable.length > 0 || truncated || badgeTruncated;
   return {
     ok: true,
@@ -473,6 +560,7 @@ export async function discoverAgentsForOwner(
     caip2,
     owner,
     agents,
+    badgeOnly,
     partial,
     truncated: truncated || badgeTruncated,
     unavailable,

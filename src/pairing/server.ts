@@ -337,6 +337,11 @@ function createApiHandler(deps: PairingServerDeps) {
             owner,
             network,
             caip2: config.network,
+            // R-M01: the browser allows 15 s for /api/discovery. Bound the
+            // run at 13 s so a large owner gets partial results (with
+            // 'overall-timeout' in `unavailable`) instead of a client-side
+            // timeout that discards the whole run.
+            overallTimeoutMs: 13_000,
             checkAuthorization: ownerAuthorizations
               ? async (walletAddress: string, tokenId: number) => {
                   try {
@@ -944,14 +949,24 @@ function createApiHandler(deps: PairingServerDeps) {
       if (!validAddress(walletAddress) || typeof agentId !== 'string' || agentId.length === 0) {
         json(res, 400, { ok: false, error: 'invalid walletAddress or agentId' }); return;
       }
+      // D4: a grant is authorized only while active AND unexpired.
+      // getActive() already returns null for an expired grant; the expired
+      // grant is still reported (with its original authorizedAt and its
+      // computed expiry) so the UI can say "expired on …" instead of
+      // "never authorized". Expiry is computed, never written back here.
       const record = store.getActive(walletAddress, agentId, config.network);
+      const lapsed = record === null ? store.getExpired(walletAddress, agentId, config.network) : null;
+      const shown = record ?? lapsed;
       json(res, 200, {
         ok: true,
         authorized: record !== null,
+        ...(lapsed !== null ? { expired: true } : {}),
         walletAddress,
         agentId,
         network: config.network,
-        ...(record !== null ? { authorizedAt: record.authorizedAt } : {}),
+        ...(shown !== null
+          ? { authorizedAt: shown.authorizedAt, expiresAt: shown.expiresAt, scope: shown.scope }
+          : {}),
       });
       return;
     }

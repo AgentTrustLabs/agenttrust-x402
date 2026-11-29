@@ -538,7 +538,9 @@ test('26. verify button is not hardcoded to agent 1004: 1500 token-owner labels 
     }),
   );
   eq(v.disabled, false, 'enabled for 1500 token-owner');
-  eq(v.text, 'Verify account control — token-owner (agent 1500)', '1500 token-owner label');
+  // R-M06: 3o2g holds BOTH roles for agent 1500 (token-owner + operator), so the button
+  // names both; the challenge still requests the single primary role (token-owner).
+  eq(v.text, 'Verify account control — token-owner + operator (agent 1500)', '1500 dual-role label');
 });
 
 test('27. mobile overflow fix is shipped in the page CSS', () => {

@@ -4759,9 +4759,9 @@
         <div class="at-page-header">
           <div>
             <span class="eyebrow-label">04 // EXTERNAL AGENT RUNTIMES</span>
-            <h1 class="at-page-h1">My Agents <span class="badge-inconclusive" id="agents-live-badge">LOADING</span></h1>
+            <h1 class="at-page-h1">My Agents — owned by this wallet <span class="badge-inconclusive" id="agents-live-badge">LOADING</span></h1>
             <p style="font-size:13.5px;color:var(--text-secondary);margin-top:4px;">
-              Connect your owner wallet to view and manage your agents. Each agent has its own dedicated Concordium Testnet wallet, provisioned from your owner identity wallet. On desktop Chrome, use the Concordium Browser Wallet extension.
+              Connect your owner wallet to view and manage your agents. Each agent has its own dedicated Concordium Testnet wallet, provisioned from your owner identity wallet. On desktop Chrome, use the Concordium Browser Wallet extension. Discovery is owner-indexed: it lists agents owned by the connected wallet. An operator who does not own an agent will not find it here.
             </p>
           </div>
           <button type="button" class="btn-accent" id="open-connect-agent-btn" disabled title="Connect your owner wallet first">+ Create Agent</button>
@@ -4777,11 +4777,15 @@
           <div class="at-empty-left">
             <div>
               <div style="font-weight:700;font-size:14px;color:var(--text-primary);">No agents yet — create your first agent below.</div>
-              <div style="font-size:12px;color:var(--text-secondary);">Creating an agent pairs its CIS-8004 identity with your wallet and provisions its dedicated Testnet wallet.</div>
+              <div style="font-size:12px;color:var(--text-secondary);">Creating an agent pairs its CIS-8004 identity with your wallet and provisions its dedicated Testnet wallet. Discovery is owner-indexed: this empty state means the connected wallet owns no agents in the registry — an operator who does not own an agent sees the same empty state.</div>
             </div>
           </div>
         </div>
         <p id="agents-status-line" role="status" aria-live="polite" style="font-size:12.5px;color:var(--text-secondary);margin:0 0 12px;">Loading your agents…</p>
+        <div class="at-state-panel" id="agents-discovery-failure" role="alert" hidden>
+          <div class="at-state-title">Discovery failed — no agent data shown.</div>
+          <div class="at-state-body">The agent registry could not be reached, so this page shows no agents. This does not mean the wallet owns nothing — try Refresh discovery below.</div>
+        </div>
         <div id="agent-role-summary" role="status" aria-live="polite" style="font-size:12.5px;color:var(--text-secondary);margin:0 0 12px;">Role summary: loading provider identity, owner authorization and Agent A wallet state…</div>
 
         <!-- Wallet-centric discovery: read-only lookup in the official
@@ -4798,6 +4802,7 @@
           <p style="font-size:12.5px;color:var(--text-secondary);">Read-only lookup in the official CIS-8004 registry for the connected wallet — no signature, no pairing needed. Owner, operator and authorization are shown separately.</p>
           <p id="agents-discovery-status" role="status" aria-live="polite" style="font-size:12.5px;color:var(--text-secondary);margin:0 0 12px;">Discovery has not run yet.</p>
           <div class="agent-slot-stack" id="agents-discovery-grid"></div>
+          <p id="agents-badgeonly-note" role="status" aria-live="polite" style="font-size:12.5px;color:var(--text-secondary);margin:8px 0 0;" hidden></p>
         </div>
 
         <div class="agents-orchestration-layout">
@@ -5164,12 +5169,12 @@
               </div>
               <div class="form-field">
                 <label for="perm-tx-limit">Maximum per payment (µCCD)</label>
-                <input id="perm-tx-limit" class="form-input" type="number" min="1" max="100000000" value="5" />
-                <div style="font-size:11.5px;color:var(--text-secondary);margin-top:4px;">Empty = no per-transaction ceiling.</div>
+                <input id="perm-tx-limit" class="form-input" type="number" min="1" max="100000000" value="1" />
+                <div style="font-size:11.5px;color:var(--text-secondary);margin-top:4px;">Defaults match the documented bounded policy: 1 µCCD per transaction, 10 per day, 100 per period (7 days). Empty = no per-transaction ceiling.</div>
               </div>
               <div class="form-field">
                 <label for="perm-daily-limit">Maximum over 24 hours (µCCD)</label>
-                <input id="perm-daily-limit" class="form-input" type="number" min="1" max="100000000" value="50" />
+                <input id="perm-daily-limit" class="form-input" type="number" min="1" max="100000000" value="10" />
                 <div style="font-size:11.5px;color:var(--text-secondary);margin-top:4px;">Empty = no daily quota.</div>
               </div>
               <div class="form-field" style="grid-column: 1 / -1;">
@@ -5192,12 +5197,12 @@
                 <div class="form-grid" style="margin-top:12px;">
                   <div class="form-field">
                     <label for="perm-period-limit">Period Quota Cap (µCCD)</label>
-                    <input id="perm-period-limit" class="form-input" type="number" min="1" max="100000000" value="" placeholder="No period cap" />
+                    <input id="perm-period-limit" class="form-input" type="number" min="1" max="100000000" value="100" placeholder="No period cap" />
                     <div style="font-size:11.5px;color:var(--text-secondary);margin-top:4px;">Only used together with a period length below.</div>
                   </div>
                   <div class="form-field">
                     <label for="perm-period-seconds">Period Length (seconds)</label>
-                    <input id="perm-period-seconds" class="form-input" type="number" min="60" max="31622400" value="" placeholder="e.g. 604800 (7 days)" />
+                    <input id="perm-period-seconds" class="form-input" type="number" min="60" max="31622400" value="604800" placeholder="e.g. 604800 (7 days)" />
                     <div style="font-size:11.5px;color:var(--text-secondary);margin-top:4px;">Required when a period cap is set (60 – 31,622,400).</div>
                   </div>
                 </div>
@@ -5209,6 +5214,7 @@
               </div>
             </div>
 
+            <p style="font-size:12px;color:var(--text-secondary);margin:0 0 10px;">Revoke disables the policy immediately and invalidates outstanding approvals; it cannot be undone or resumed — only a new policy granted with a fresh owner signature can restore it. Save replaces the existing policy for the selected agent (limits, allowlist and mode), keeps the spending already counted, and requires a new owner signature.</p>
             <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:12px;padding-top:10px;border-top:1px solid var(--border-hairline);">
               <span id="permissions-status-msg" style="font-size:12px;color:var(--text-secondary)">Loading permission…</span>
               <span style="font-size:12px;color:var(--text-secondary)">Saving requires owner authorization. It does not make a payment or create an on-chain permission.</span>
@@ -5717,7 +5723,7 @@
   <script type="module">
     import * as THREE from 'three';
     import { bindWalletUI, headerWalletView, deriveWalletStatuses, authorizationStatusLabel, shortAccountAddress, networkDisplayName, authorizationShortLabel, walletAgentContextText } from './wallet-connect.mjs';
-    import { identityRoleForAccount } from './identity-verify.mjs';
+    import { identityRoleForAccount, identityRolesForAccount } from './identity-verify.mjs';
     import { resolveApiConfig, apiUrlForPath, fetchJsonForPath } from './api-routing.mjs';
     import { discoverAgents, networkNameForCaip2 } from './discovery.mjs';
     import {
@@ -6137,8 +6143,12 @@
         walletConnection.setAuthorizationStatus({
           authorized,
           role,
+          roles: identityRolesForAccount(Number(targetAgentId), ctx.wallet.account),
           agentId: targetAgentId,
           authorizedAt: authRes.body.authorizedAt ?? null,
+          expiresAt: authRes.body.expiresAt ?? null,
+          scope: authRes.body.scope ?? null,
+          expired: authRes.body.expired === true,
         });
       }
       const isOwner = ctx.wallet.account === String(cfg.ownerPrimaryAccount ?? '')
@@ -8793,10 +8803,20 @@
         const provider = String(cfgRes.body.providerAccount ?? 'not configured');
         const primary = String(cfgRes.body.ownerPrimaryAccount ?? owner.account);
         const authorized = authRes.body.authorized === true;
+        // D4: surface the grant's explicit scope and 90-day expiry wherever
+        // the grant state is shown, so AUTHORIZED is never bare.
+        const grantScope = typeof authRes.body.scope === 'string' ? authRes.body.scope : null;
+        const grantExpiresAt = typeof authRes.body.expiresAt === 'number' ? authRes.body.expiresAt : null;
+        const grantExpiryText = grantExpiresAt !== null
+          ? ' Scope: ' + escapeHtml(grantScope || 'provisioning + permissions') + '. Expires ' + escapeHtml(new Date(grantExpiresAt * 1000).toISOString()) + '.'
+          : '';
+        const grantExpiredText = !authorized && authRes.body.expired === true && grantExpiresAt !== null
+          ? ' Grant expired ' + escapeHtml(new Date(grantExpiresAt * 1000).toISOString()) + '.'
+          : '';
         const agentA = Array.isArray(wallets) ? wallets.find(w => String(w.agentId) === '1004' && String(w.ownerWalletAddress || w.owner) === owner.account) : undefined;
         el.innerHTML =
           'Provider identity (CIS-8004 #1004): <code>' + escapeHtml(provider) + '</code> — identity/payment recipient, not the owner. ' +
-          'Owner authorization (agent #' + escapeHtml(targetAgentId) + '): <span class="' + (authorized ? 'badge-live' : 'badge-inconclusive') + '">' + (authorized ? 'AUTHORIZED' : 'NOT AUTHORIZED') + '</span> <code>' + escapeHtml(primary) + '</code>. ' +
+          'Owner authorization (agent #' + escapeHtml(targetAgentId) + '): <span class="' + (authorized ? 'badge-live' : 'badge-inconclusive') + '">' + (authorized ? 'AUTHORIZED' : 'NOT AUTHORIZED') + '</span> <code>' + escapeHtml(primary) + '</code>.' + (authorized ? grantExpiryText : grantExpiredText) + ' ' +
           'Agent A wallet: ' + (agentA ? '<code>' + escapeHtml(String(agentA.walletId)) + '</code> (dedicated account)' : 'not provisioned') + '.';
       } catch {
         el.textContent = 'Role summary unavailable. Provider identity, owner authorization and Agent A wallet state are shown separately when the launcher reports them.';
@@ -8817,6 +8837,25 @@
     // browser-direct indexer fallback. Read-only: no signature is ever
     // requested for discovery.
     let discoveryCache = null; // { at, owner, network, result, via }
+    // R-M04: discovery results belong to ONE wallet. On account change (or
+    // disconnect) they are cleared on EVERY route — grid, status line,
+    // failure panel, badge-only note and cache — so no other wallet's
+    // agents ever stay on screen. #/agents re-runs discovery for the new
+    // account via loadAgentsPage(); other routes simply show nothing until
+    // visited. Called from onStateChange below.
+    let lastDiscoveryOwnerAccount = null;
+    function clearDiscoveryResults() {
+      discoveryCache = null;
+      lastDiscoveryOwnerAccount = null;
+      const discGrid = document.getElementById('agents-discovery-grid');
+      if (discGrid) discGrid.innerHTML = '';
+      const discStatusEl = document.getElementById('agents-discovery-status');
+      if (discStatusEl) discStatusEl.textContent = 'Discovery has not run yet.';
+      const failureEl = document.getElementById('agents-discovery-failure');
+      if (failureEl) failureEl.hidden = true;
+      const badgeOnlyEl = document.getElementById('agents-badgeonly-note');
+      if (badgeOnlyEl) badgeOnlyEl.hidden = true;
+    }
     function discoveryAuthChecker() {
       return async (account, tokenId) => {
         const { status, body } = await apiJsonTimeout('/api/owner/authorization?walletAddress=' + encodeURIComponent(account) + '&agentId=' + encodeURIComponent(String(tokenId)), undefined, 10000);
@@ -8883,6 +8922,13 @@
         const [authLabel, authCls] = discoveryAuthBadge(rel.authorization);
         const [verLabel, verCls] = discoveryVerifyBadge(a.verification);
         const title = a.name ? escapeHtml(a.name) + ' — Agent #' + escapeHtml(String(a.tokenId)) : 'Agent #' + escapeHtml(String(a.tokenId));
+        // R-M02: the chip names ENUMERATION, not verification — a neutral
+        // chip, never badge-live next to UNVERIFIED. When the agent's own
+        // card carries no badge extension, verification is structurally
+        // impossible for that agent; say so in one line.
+        const noBadgeReason = a.verification === 'unverified' && a.hasBadgeExtension === false
+          ? '<div><span style="color:var(--text-muted)">VERIFICATION:</span> unavailable — no badge extension on the agent card, so no token address or badge-check can ever be derived for it.</div>'
+          : '';
         return `
         <div class="agent-runtime-card">
           <div class="disc-top">
@@ -8893,7 +8939,7 @@
               </div>
               <span class="provider-cat">CIS-8004 token #${escapeHtml(String(a.tokenId))} · Status ${escapeHtml(String(a.status || 'Unknown'))} · Sources: ${escapeHtml((a.sources || []).join(' + '))}</span>
             </div>
-            <span class="badge-live">DISCOVERED</span>
+            <span class="badge-inconclusive">ENUMERATED</span>
           </div>
           <div class="runtime-pipeline-bar">
             <div><span style="color:var(--text-muted)">OWNER:</span> <code>${escapeHtml(String(a.ownerAccount || 'unknown'))}</code> ${rel.isOwner ? '<span class="badge-live">YOU</span>' : ''}</div>
@@ -8902,28 +8948,50 @@
             <div><span style="color:var(--text-muted)">AGENT WALLET:</span> ${a.agentWallet ? '<code>' + escapeHtml(String(a.agentWallet)) + '</code>' : 'not recorded in the registry'}</div>
             <div><span style="color:var(--text-muted)">AGENT CARD:</span> ${a.agentUri ? '<a href="' + escapeHtml(String(a.agentUri)) + '" target="_blank" rel="noopener">' + escapeHtml(String(a.agentUri)) + '</a>' : 'none'}</div>
             <div><span style="color:var(--text-muted)">REGISTERED:</span> ${a.registeredAt ? escapeHtml(new Date(a.registeredAt).toLocaleString()) : 'not recorded'} · <span style="color:var(--text-muted)">LAST EVENT BLOCK:</span> ${a.lastEventBlock !== null && a.lastEventBlock !== undefined ? escapeHtml(String(a.lastEventBlock)) : 'not recorded'}</div>
+            ${noBadgeReason}
           </div>
         </div>
       `; }).join('');
+      // R-L06: badge-only rows (verified by badge, never listed by the
+      // indexer for this owner) are NOT part of the owner-indexed list
+      // above. They are shown separately here, never silently dropped.
+      const badgeOnly = Array.isArray(result.badgeOnly) ? result.badgeOnly : [];
+      const badgeOnlyEl = document.getElementById('agents-badgeonly-note');
+      if (badgeOnlyEl) {
+        badgeOnlyEl.hidden = badgeOnly.length === 0;
+        if (badgeOnly.length) {
+          badgeOnlyEl.textContent = badgeOnly.length + ' more agent' + (badgeOnly.length === 1 ? '' : 's') + ' verified by badge only (' + badgeOnly.map(b => '#' + b.tokenId).join(', ') + ') — not listed by the indexer for this owner, so they are not part of the owner-indexed list above.';
+        }
+      }
     }
+    // R-M10: returns { ok, count, error } — a failed run returns ok:false,
+    // never a bare 0, so callers can never mistake failure for "no agents".
     async function refreshDiscovery(force) {
       const owner = ownerIdentity();
-      if (!owner) return 0;
+      if (!owner) return { ok: false, count: 0, error: 'no_owner' };
       const discStatusEl = document.getElementById('agents-discovery-status');
-      if (discStatusEl) discStatusEl.textContent = 'Discovering agents for ' + owner.account + '…';
+      const failureEl = document.getElementById('agents-discovery-failure');
+      if (failureEl) failureEl.hidden = true;
+      // R-M01: progress text while the run is in flight; partial results
+      // (with their own "Partial results" line) render when the registry
+      // answers instead of failing the whole run.
+      if (discStatusEl) discStatusEl.textContent = 'Discovering agents for ' + owner.account + '… Large owners can take a few seconds; partial results are shown when the registry answers.';
       const disc = await runWalletDiscovery(owner, force);
       if (disc.ok) {
         renderDiscoveryResults(disc.result, disc.via);
         setAgentsBadge(disc.result.agents.length ? 'LIVE — DISCOVERY' : 'EMPTY — DISCOVERY', disc.result.agents.length ? 'badge-live' : 'badge-inconclusive');
-        return disc.result.agents.length;
+        return { ok: true, count: disc.result.agents.length, error: null };
       }
       const discGrid = document.getElementById('agents-discovery-grid');
       if (discGrid) discGrid.innerHTML = '';
+      const badgeOnlyEl = document.getElementById('agents-badgeonly-note');
+      if (badgeOnlyEl) badgeOnlyEl.hidden = true;
       if (discStatusEl) discStatusEl.textContent = disc.error === 'network_unsupported'
         ? 'Connected network ' + owner.network + ' is not supported for discovery (Testnet/Mainnet only). No agent data shown.'
         : 'Discovery service unavailable — the agent registry could not be reached. No agent data shown — nothing here is simulated.';
+      if (failureEl) failureEl.hidden = false;
       setAgentsBadge('UNAVAILABLE — DISCOVERY', 'badge-inconclusive');
-      return 0;
+      return { ok: false, count: 0, error: disc.error };
     }
 
     async function loadAgentsPage(subParam) {
@@ -8970,14 +9038,18 @@
       setOwnerGate(eligible.ok, eligible.ok ? '' : eligible.reason === 'owner_not_authorized'
         ? 'Owner authorization for this Agent ID is not active on the server'
         : eligible.reason === 'owner_account_mismatch'
-          ? 'Connected account/network does not match the configured owner'
+          ? 'Only the configured primary owner account can provision — the on-chain token-owner cannot provision. Connected account/network does not match the configured owner'
           : eligible.reason === 'invalid_agent_id'
             ? 'Enter a numeric Agent ID (CIS-8004 token ID) in the Create Agent form'
             : eligible.reason === 'authorization_unavailable'
               ? 'Owner authorization could not be confirmed with the server'
               : 'Connect your owner wallet first');
-      const discoveredCount = await refreshDiscovery(false);
-      if (emptyEl) emptyEl.hidden = discoveredCount !== 0;
+      const discovery = await refreshDiscovery(false);
+      const discoveredCount = discovery.ok ? discovery.count : 0;
+      // R-M10: on discovery failure the empty state stays hidden — the
+      // failure panel (shown by refreshDiscovery) is the state, never
+      // "No agents yet".
+      if (emptyEl) emptyEl.hidden = !discovery.ok || discoveredCount !== 0;
       // Wallet listing (session-gated, secondary): the provisioned agent
       // wallets are shown only with an active provider session. The
       // discovery results above never depend on this.
@@ -9006,14 +9078,15 @@
       void renderAgentRoleSummary(owner, wallets);
       if (!wallets.length) {
         grid.innerHTML = '';
-        if (emptyEl) emptyEl.hidden = discoveredCount !== 0;
+        if (emptyEl) emptyEl.hidden = !discovery.ok || discoveredCount !== 0;
         if (statusEl) statusEl.textContent = 'No agent wallets yet — create your first agent below. The wallet is provisioned for the connected owner and its agent ID.';
         const detailPanel = document.getElementById('agent-wallet-detail-panel');
         if (detailPanel) detailPanel.hidden = true;
         /* T1.1: backend reachable, zero wallets — EMPTY only when
            discovery also found nothing; the discovery badge stands
-           when agents were discovered but no wallet is provisioned. */
-        if (discoveredCount === 0) setAgentsBadge('EMPTY', 'badge-inconclusive');
+           when agents were discovered but no wallet is provisioned.
+           A failed discovery never renders EMPTY (R-M10). */
+        if (discovery.ok && discoveredCount === 0) setAgentsBadge('EMPTY', 'badge-inconclusive');
         return;
       }
       if (emptyEl) emptyEl.hidden = true;
@@ -9593,6 +9666,14 @@
     // Owner authorization is independent from provider pairing and from the
     // launcher's wallet session. Once the server confirms the owner grant,
     // the connected owner may provision without re-pairing agent 1004.
+    // R-M11: the provisioning gate is the CONFIGURED PRIMARY OWNER
+    // account (the operator account), NOT the on-chain token-owner: 4dWn…
+    // (token-owner of 1004) can never provision, only 3o2g… can. The gate
+    // accepts session-active OR connected-unverified while the Agent
+    // Wallets list needs session-active — deliberately different:
+    // provisioning is a signed action (each step carries its own owner
+    // signature), while the wallet list is a server read behind the
+    // pairing bearer.
     async function ownerProvisionEligibility(owner, agentId) {
       if (!owner || !owner.account || (owner.state !== 'session-active' && owner.state !== 'connected-unverified')) {
         return { ok: false, reason: 'no_active_owner_session' };
@@ -9645,7 +9726,7 @@
       const eligible = await ownerProvisionEligibility(owner, agentId);
       if (!eligible.ok) {
         if (eligible.reason === 'owner_not_authorized') say('Owner authorization for agent #' + escapeHtml(String(agentId)) + ' is not active on the server — use Authorize owner (separate) to authorize agent #' + escapeHtml(String(agentId)) + ' first.');
-        else if (eligible.reason === 'owner_account_mismatch') say('Connected account/network does not match the configured owner.');
+        else if (eligible.reason === 'owner_account_mismatch') say('Only the configured primary owner account can provision — the on-chain token-owner cannot provision. Connected account/network does not match the configured owner.');
         else if (eligible.reason === 'authorization_unavailable') say('Could not confirm owner authorization with the server — nothing changed.');
         else if (eligible.reason === 'invalid_agent_id') say('Agent ID must be a numeric CIS-8004 token ID (e.g. 1004).');
         else say('No active owner connection — connect your Concordium Wallet from the header first.');
@@ -10065,13 +10146,15 @@
          no rows — not bare headers). The CTA focuses the Spending Policy
          form, which sits above the ledger table. */
       const permEmptyRow = '<tr><td colspan="6" style="font-size:12.5px;color:var(--text-secondary);">No policies yet — grant your first permission using the form above. <button type="button" class="btn-sm-ghost perm-empty-cta" style="margin-left:8px;">Grant your first permission →</button></td></tr>';
+      // R-M16: the no-session state is UNKNOWN, never an empty set.
+      const permUnknownRow = '<tr><td colspan="6" style="font-size:12.5px;color:var(--text-secondary);">Unknown — connect first. No policy data was loaded because there is no active owner session.</td></tr>';
       const approvalsMount = document.getElementById('pending-approvals-mount');
       const owner = ownerIdentity();
       if (badge) { badge.className = 'badge-inconclusive'; badge.textContent = 'LOADING'; }
       if (!owner || owner.state !== 'session-active') {
         if (badge) { badge.className = 'badge-inconclusive'; badge.textContent = 'NO ACTIVE OWNER SESSION'; }
         if (statusEl) statusEl.textContent = 'No active owner session — connect your Concordium Wallet from the header to view and set spending policy.';
-        if (tableBody) tableBody.innerHTML = permEmptyRow;
+        if (tableBody) tableBody.innerHTML = permUnknownRow;
         if (approvalsMount) approvalsMount.innerHTML = '';
         setPermBadgesUnavailable();
         const agentSel = document.getElementById('perm-agent-select');
@@ -10171,10 +10254,12 @@
             </tr>`;
         }
       } else {
-        setVal('perm-tx-limit', '');
-        setVal('perm-daily-limit', '');
-        setVal('perm-period-limit', '');
-        setVal('perm-period-seconds', '');
+        // R-M15: a fresh grant starts from the documented bounded policy
+        // (1/10/100 per 7-day period), not from blank (unlimited) fields.
+        setVal('perm-tx-limit', '1');
+        setVal('perm-daily-limit', '10');
+        setVal('perm-period-limit', '100');
+        setVal('perm-period-seconds', '604800');
         const modeEl = document.getElementById('perm-approval-mode');
         if (modeEl) {
           modeEl.value = 'bounded_auto';
@@ -10610,6 +10695,14 @@
       onStateChange: (state, ctx) => {
         latestWalletState = state;
         latestWalletCtx = ctx;
+        // R-M04: the account changed (or disconnected) — clear discovery
+        // results on EVERY route before any route refresh runs, so stale
+        // agents from the previous wallet never stay on screen.
+        const currentAccount = ctx && ctx.wallet ? ctx.wallet.account : null;
+        if (currentAccount !== lastDiscoveryOwnerAccount) {
+          clearDiscoveryResults();
+          lastDiscoveryOwnerAccount = currentAccount;
+        }
         updateWalletMainUI(state, ctx);
         updateWalletHeaderUI(state, ctx);
         // The control-plane pages read ownerIdentity(); refresh the one
@@ -10983,6 +11076,13 @@
       if (baseRoute === 'providers') {
         loadLiveRegistry();
         renderProviders('');
+      }
+      if (baseRoute === 'dashboard' || baseRoute === 'analytics') {
+        // Claim #46: stats + chart reload on navigation, so a wallet switch
+        // or a new settlement is reflected without a full page reload.
+        // (Transactions already refreshes on navigation below.)
+        loadRealStats();
+        renderAnalyticsChart('7D');
       }
       if (baseRoute === 'transactions') {
         if (initialRouteChangePending) {

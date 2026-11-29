@@ -58,6 +58,7 @@ import {
   verifyOwnerIdentity as runIdentityVerification,
   fetchIdentityStatus,
   identityRoleForAccount,
+  identityRolesForAccount,
 } from './identity-verify.mjs';
 
 // ── States ──────────────────────────────────────────────────────────────────
@@ -282,9 +283,10 @@ export function createWalletConnection(opts = {}) {
    * Record the latest GET /api/owner/authorization result for the shown
    * (account, agent), as reported by the page — the fourth status source.
    * Accepts null (server state not confirmed) or
-   * { authorized, role, agentId, authorizedAt }. Re-renders only when the
-   * value actually changed: the page calls this from its own render path,
-   * so an unconditional re-render would loop (report → render → report).
+   * { authorized, role, roles, agentId, authorizedAt, expiresAt, scope,
+   * expired }. Re-renders only when the value actually changed: the page
+   * calls this from its own render path, so an unconditional re-render
+   * would loop (report → render → report).
    */
   function setAuthorizationStatus(value) {
     const next =
@@ -292,8 +294,12 @@ export function createWalletConnection(opts = {}) {
         ? {
             authorized: value.authorized ?? null,
             role: value.role ?? null,
+            roles: Array.isArray(value.roles) ? [...value.roles] : null,
             agentId: value.agentId ?? null,
             authorizedAt: value.authorizedAt ?? null,
+            expiresAt: value.expiresAt ?? null,
+            scope: value.scope ?? null,
+            expired: value.expired ?? false,
           }
         : null;
     const same =
@@ -302,8 +308,12 @@ export function createWalletConnection(opts = {}) {
         next !== null &&
         authorization.authorized === next.authorized &&
         authorization.role === next.role &&
+        JSON.stringify(authorization.roles ?? null) === JSON.stringify(next.roles ?? null) &&
         String(authorization.agentId ?? '') === String(next.agentId ?? '') &&
-        authorization.authorizedAt === next.authorizedAt);
+        authorization.authorizedAt === next.authorizedAt &&
+        authorization.expiresAt === next.expiresAt &&
+        authorization.scope === next.scope &&
+        authorization.expired === next.expired);
     if (same) return;
     authorization = next;
     onStateChange(state, context());
@@ -1390,30 +1400,57 @@ export function deriveWalletStatuses(state, ctx = {}) {
  */
 export function authorizationStatusLabel(auth = {}) {
   const role = auth.role ?? null;
+  // R-M06: an account can hold both roles (3o2g… is token-owner AND
+  // operator for 1500). When the caller passes `roles`, list all of them;
+  // otherwise fall back to the single `role`.
+  const roles = Array.isArray(auth.roles) && auth.roles.length ? auth.roles : role ? [role] : [];
   const agentId = auth.agentId ?? null;
   const agentText = agentId !== null && agentId !== undefined && agentId !== '' ? `agent #${agentId}` : 'this agent';
   const roleText =
-    role === 'operator'
-      ? `role from the verified role table (1004/1500 only) for this account on ${agentText}: operator (operator, not owner).`
-      : role === 'token-owner'
-        ? `role from the verified role table (1004/1500 only) for this account on ${agentText}: token-owner.`
-        : role
-          ? `role from the verified role table (1004/1500 only) for this account on ${agentText}: ${role}.`
-          : `No role in the verified role table (1004/1500 only) for this account on ${agentText}.`;
+    roles.length > 1
+      ? `roles from the verified role table (1004/1500 only) for this account on ${agentText}: ${roles.join(' + ')} (this account holds both roles).`
+      : roles[0] === 'operator'
+        ? `role from the verified role table (1004/1500 only) for this account on ${agentText}: operator (operator, not owner).`
+        : roles[0] === 'token-owner'
+          ? `role from the verified role table (1004/1500 only) for this account on ${agentText}: token-owner.`
+          : roles[0]
+            ? `role from the verified role table (1004/1500 only) for this account on ${agentText}: ${roles[0]}.`
+            : `No role in the verified role table (1004/1500 only) for this account on ${agentText}.`;
+  // D4: the grant carries an explicit scope and a 90-day expiry. Both are
+  // shown whenever the server reported them, so AUTHORIZED is never shown
+  // without its scope and its end date.
+  const scopeText = typeof auth.scope === 'string' && auth.scope.length > 0 ? ` Scope: ${auth.scope}.` : '';
+  const expiryText =
+    typeof auth.expiresAt === 'number'
+      ? ` Expires ${new Date(auth.expiresAt * 1000).toISOString()} (90 days from authorization).`
+      : '';
   if (auth.authorized === true) {
     return {
       value: 'AUTHORIZED',
       role,
+      roles,
       agentId,
       detail:
         `Server-side IPC owner-authorization grant for ${agentText} provisioning/permissions ` +
-        `(GET /api/owner/authorization). This is NOT identity verification and does NOT prove account control. ${roleText}`,
+        `(GET /api/owner/authorization). This is NOT identity verification and does NOT prove account control.${scopeText}${expiryText} ${roleText}`,
     };
   }
   if (auth.authorized === false) {
+    if (auth.expired === true) {
+      return {
+        value: 'NOT AUTHORIZED',
+        role,
+        roles,
+        agentId,
+        detail:
+          `Server state: the IPC owner-authorization grant for ${agentText} expired` +
+          `${typeof auth.expiresAt === 'number' ? ` on ${new Date(auth.expiresAt * 1000).toISOString()}` : ''} — it no longer authorizes provisioning or permissions. Re-authorize with a fresh owner signature to renew it (new 90-day grant).${scopeText} ${roleText}`,
+      };
+    }
     return {
       value: 'NOT AUTHORIZED',
       role,
+      roles,
       agentId,
       detail:
         `Server state: this account holds no IPC owner-authorization grant for ${agentText}. ` +
@@ -1509,6 +1546,9 @@ export function walletAgentContextText(identity = null, agentId = null) {
 export function verifyButtonView(state, ctx, identityVerifying = false) {
   const connected = state === 'connected-unverified' || state === 'session-active';
   const role = connected && ctx.wallet ? identityRoleForAccount(Number(ctx.wallet.agentId), ctx.wallet.account) : null;
+  // R-M06: show both roles where the account holds both (3o2g… on 1500).
+  const roles = connected && ctx.wallet ? identityRolesForAccount(Number(ctx.wallet.agentId), ctx.wallet.account) : [];
+  const roleLabel = roles.length > 1 ? roles.join(' + ') : role;
   if (identityVerifying) {
     return {
       disabled: true,
@@ -1528,7 +1568,7 @@ export function verifyButtonView(state, ctx, identityVerifying = false) {
   }
   return {
     disabled: false,
-    text: `Verify account control — ${role} (agent ${ctx.wallet.agentId})`,
+    text: `Verify account control — ${roleLabel} (agent ${ctx.wallet.agentId})`,
     title: 'Sign a backend-issued challenge with the connected wallet to prove control of this account. Proves account control only; grants no permission.',
   };
 }

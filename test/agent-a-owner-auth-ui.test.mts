@@ -13,7 +13,7 @@ import { readFileSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { eq, ok, notOk } from './helpers.mjs';
-import { identityRoleForAccount } from '../web/identity-verify.mjs';
+import { identityRoleForAccount, identityRolesForAccount } from '../web/identity-verify.mjs';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const html = readFileSync(join(root, 'web', 'prototype-v5-6.html'), 'utf8');
@@ -52,8 +52,8 @@ function loadFormAgentId(doc: any) {
 
 function extractRender(): (document: any, api: any, walletConnection?: any) => Promise<void> {
   const src = extractFunctionSource('renderWalletOwnerAuthorization');
-  const factory = new Function('document', 'apiJsonTimeout', 'formAgentId', 'identityRoleForAccount', 'walletConnection', `return (${src});`) as any;
-  return (document: any, api: any, walletConnection?: any) => factory(document, api, loadFormAgentId(document), identityRoleForAccount, walletConnection ?? null);
+  const factory = new Function('document', 'apiJsonTimeout', 'formAgentId', 'identityRoleForAccount', 'identityRolesForAccount', 'walletConnection', `return (${src});`) as any;
+  return (document: any, api: any, walletConnection?: any) => factory(document, api, loadFormAgentId(document), identityRoleForAccount, identityRolesForAccount, walletConnection ?? null);
 }
 
 type ApiCall = { path: string; body?: any };
@@ -82,13 +82,13 @@ test('25b. renderWalletOwnerAuthorization shows server-confirmed state for the o
   const src = extractFunctionSource('renderWalletOwnerAuthorization');
   const authStatuses: any[] = [];
   const walletConnection = { setAuthorizationStatus: (s: any) => { authStatuses.push(s); } };
-  const fn = new Function('document', 'apiJsonTimeout', 'formAgentId', 'identityRoleForAccount', 'walletConnection', `return (${src});`) as any;
+  const fn = new Function('document', 'apiJsonTimeout', 'formAgentId', 'identityRoleForAccount', 'identityRolesForAccount', 'walletConnection', `return (${src});`) as any;
   const { els, doc } = renderDoc('1004');
   const { api, calls } = makeApi(
     { ok: true, network: CAIP2, defaultAgentId: '1004', ownerPrimaryAccount: OWNER, providerAccount: PROVIDER },
     { ok: true, authorized: false },
   );
-  await fn(doc, api, loadFormAgentId(doc), identityRoleForAccount, walletConnection)('connected-unverified', { wallet: { account: OWNER, network: CAIP2, agentId: '1004' } });
+  await fn(doc, api, loadFormAgentId(doc), identityRoleForAccount, identityRolesForAccount, walletConnection)('connected-unverified', { wallet: { account: OWNER, network: CAIP2, agentId: '1004' } });
   eq(els['wallet-owner-authorization'].hidden, false, 'owner panel visible');
   ok(els['wallet-owner-auth-summary'].textContent.includes('agent #1004'), 'summary names the target agent');
   // The server-confirmed state is delivered to the wallet state machine,
@@ -97,6 +97,7 @@ test('25b. renderWalletOwnerAuthorization shows server-confirmed state for the o
   eq(authStatuses[0].authorized, false, 'server says not authorized');
   eq(authStatuses[0].agentId, '1004', 'status names the target agent');
   eq(authStatuses[0].role, identityRoleForAccount(1004, OWNER), 'status carries the identity role');
+  eq(JSON.stringify(authStatuses[0].roles), JSON.stringify(identityRolesForAccount(1004, OWNER)), 'status carries all roles the account holds');
   ok(calls.some((c) => c.path.startsWith('/api/owner/authorization')), 'authorization read from server');
 });
 
@@ -104,13 +105,13 @@ test('25c. wallet owner control hides for a non-owner wallet and never claims au
   const src = extractFunctionSource('renderWalletOwnerAuthorization');
   const authStatuses: any[] = [];
   const walletConnection = { setAuthorizationStatus: (s: any) => { authStatuses.push(s); } };
-  const fn = new Function('document', 'apiJsonTimeout', 'formAgentId', 'identityRoleForAccount', 'walletConnection', `return (${src});`) as any;
+  const fn = new Function('document', 'apiJsonTimeout', 'formAgentId', 'identityRoleForAccount', 'identityRolesForAccount', 'walletConnection', `return (${src});`) as any;
   const { els, doc } = renderDoc('1004');
   const { api } = makeApi(
     { ok: true, network: CAIP2, defaultAgentId: '1004', ownerPrimaryAccount: OWNER, providerAccount: PROVIDER },
     { ok: true, authorized: true },
   );
-  await fn(doc, api, loadFormAgentId(doc), identityRoleForAccount, walletConnection)('connected-unverified', { wallet: { account: PROVIDER, network: CAIP2, agentId: '1004' } });
+  await fn(doc, api, loadFormAgentId(doc), identityRoleForAccount, identityRolesForAccount, walletConnection)('connected-unverified', { wallet: { account: PROVIDER, network: CAIP2, agentId: '1004' } });
   eq(els['wallet-owner-authorization'].hidden, true, 'provider wallet never gets owner control');
 });
 
@@ -118,13 +119,13 @@ test('25d. authorized=true comes only from the server response', async () => {
   const src = extractFunctionSource('renderWalletOwnerAuthorization');
   const authStatuses: any[] = [];
   const walletConnection = { setAuthorizationStatus: (s: any) => { authStatuses.push(s); } };
-  const fn = new Function('document', 'apiJsonTimeout', 'formAgentId', 'identityRoleForAccount', 'walletConnection', `return (${src});`) as any;
+  const fn = new Function('document', 'apiJsonTimeout', 'formAgentId', 'identityRoleForAccount', 'identityRolesForAccount', 'walletConnection', `return (${src});`) as any;
   const { els, doc } = renderDoc('1004');
   const { api } = makeApi(
     { ok: true, network: CAIP2, defaultAgentId: '1004', ownerPrimaryAccount: OWNER, providerAccount: PROVIDER },
     { ok: true, authorized: true },
   );
-  await fn(doc, api, loadFormAgentId(doc), identityRoleForAccount, walletConnection)('connected-unverified', { wallet: { account: OWNER, network: CAIP2, agentId: '1004' } });
+  await fn(doc, api, loadFormAgentId(doc), identityRoleForAccount, identityRolesForAccount, walletConnection)('connected-unverified', { wallet: { account: OWNER, network: CAIP2, agentId: '1004' } });
   eq(authStatuses.length, 1, 'one authorization status delivered');
   eq(authStatuses[0].authorized, true, 'server-confirmed authorized shown');
   eq(authStatuses[0].role, identityRoleForAccount(1004, OWNER), 'status carries the identity role');
@@ -137,14 +138,14 @@ test('25e. renderWalletOwnerAuthorization reads authorization for the form id 10
   const src = extractFunctionSource('renderWalletOwnerAuthorization');
   const authStatuses: any[] = [];
   const walletConnection = { setAuthorizationStatus: (s: any) => { authStatuses.push(s); } };
-  const fn = new Function('document', 'apiJsonTimeout', 'formAgentId', 'identityRoleForAccount', 'walletConnection', `return (${src});`) as any;
+  const fn = new Function('document', 'apiJsonTimeout', 'formAgentId', 'identityRoleForAccount', 'identityRolesForAccount', 'walletConnection', `return (${src});`) as any;
   const { els, doc } = renderDoc('1005');
   const { api, calls } = makeApi(
     { ok: true, network: CAIP2, defaultAgentId: '1004', ownerPrimaryAccount: OWNER, providerAccount: PROVIDER },
     { ok: true, authorized: false },
   );
   // Session is agent 1004; the form says 1005. The lookup must target 1005.
-  await fn(doc, api, loadFormAgentId(doc), identityRoleForAccount, walletConnection)('connected-unverified', { wallet: { account: OWNER, network: CAIP2, agentId: '1004' } });
+  await fn(doc, api, loadFormAgentId(doc), identityRoleForAccount, identityRolesForAccount, walletConnection)('connected-unverified', { wallet: { account: OWNER, network: CAIP2, agentId: '1004' } });
   eq(calls.length, 2, 'config + one authorization read');
   const authCall = calls.find((c) => c.path.startsWith('/api/owner/authorization'));
   ok(authCall, 'authorization read made');

@@ -37,13 +37,13 @@ export const IDENTITY_STATUSES = Object.freeze([
  * Proven owner-role tables for the wallet page (agents 1004 and 1500).
  * Source of truth: COMPATIBILITY-AUDIT.md §2, verified against the live
  * Agent Registry badge-check; mirrored in the facilitator's
- * services/facilitator/src/identity/roleBinding.ts. Agent 1500's
- * token-owner and operator are the SAME account (3o2g…); the wallet page
- * offers the token-owner role for 1500 (the primary binding). The old
- * x402 payment recipient (3dX7…) and the sponsor (3whd…) are NEVER
- * bindable — the backend rejects them with `unbindable_account`, and
- * this helper returns null for them too, so the UI never offers them
- * as a role.
+ * services/facilitator/src/identity/roleBinding.ts. R-M06: this mirror now
+ * agrees with the backend table — agent 1500's token-owner AND operator
+ * are the SAME account (3o2g…), so both roles are listed for it and
+ * `identityRolesForAccount` returns both. The old x402 payment recipient
+ * (3dX7…) and the sponsor (3whd…) are NEVER bindable — the backend
+ * rejects them with `unbindable_account`, and this helper returns null
+ * for them too, so the UI never offers them as a role.
  */
 export const IDENTITY_ROLE_TABLE_1004 = Object.freeze({
   '4dWn8miA4PB7qE7mQpAPtG71JNWz5BBsNJPuq98znRF5evZg4d': 'token-owner',
@@ -51,24 +51,60 @@ export const IDENTITY_ROLE_TABLE_1004 = Object.freeze({
 });
 
 export const IDENTITY_ROLE_TABLE_1500 = Object.freeze({
+  // R-M06: 3o2g… holds BOTH roles for 1500 (same account is token-owner
+  // and operator). A single account→role map cannot hold both, so the
+  // table keeps the primary binding here and `identityRolesForAccount`
+  // below lists both.
   '3o2gp4jwrDA7ctB2pwp4dqXVuxqboEYVPAuyn2RnQUuVi9y2Zf': 'token-owner',
 });
 
+/** Accounts holding both roles for one agent (R-M06). Kept as data, not
+ * inferred: the backend role table binds 3o2g… to token-owner AND
+ * operator for agent 1500, and to operator only for agent 1004. */
+export const IDENTITY_DUAL_ROLES = Object.freeze({
+  1500: Object.freeze({
+    '3o2gp4jwrDA7ctB2pwp4dqXVuxqboEYVPAuyn2RnQUuVi9y2Zf': Object.freeze(['token-owner', 'operator']),
+  }),
+});
+
 /**
- * Role the connected account holds for an agent, or null when the account
- * holds no verifiable role for that agent. Deterministic rule: token-owner
- * when the account is the token-owner for that agent, else operator when
- * it is the operator. Agent 1500's token-owner and operator are the same
- * account, so it maps to token-owner. Returns null (never throws) for
+ * Every role the connected account holds for an agent, or [] when it holds
+ * none. R-M06: an account can hold BOTH roles — 3o2g… is token-owner AND
+ * operator for agent 1500 — so callers that offer or display roles must
+ * use this, not the single-role helper. Returns [] (never throws) for
  * unknown agents, unknown accounts, and unbindable accounts (payTo,
- * sponsor).
+ * sponsor). Order is deterministic: token-owner first.
+ */
+export function identityRolesForAccount(agentTokenId, account) {
+  const agent = Number(agentTokenId);
+  if (typeof account !== 'string') return [];
+  const dual = agent === 1500 ? IDENTITY_DUAL_ROLES[1500]?.[account] : undefined;
+  if (dual) return [...dual];
+  if (agent === 1004) {
+    const role = IDENTITY_ROLE_TABLE_1004[account] ?? null;
+    return role ? [role] : [];
+  }
+  if (agent === 1500) {
+    const role = IDENTITY_ROLE_TABLE_1500[account] ?? null;
+    return role ? [role] : [];
+  }
+  return [];
+}
+
+/**
+ * Primary role the connected account holds for an agent, or null when the
+ * account holds no verifiable role for that agent. Deterministic rule:
+ * token-owner when the account is the token-owner for that agent, else
+ * operator when it is the operator. Agent 1500's token-owner and operator
+ * are the same account, so it maps to token-owner. Prefer
+ * `identityRolesForAccount` when the UI offers or displays roles — this
+ * helper exists for call sites that need exactly one role (e.g. the
+ * single-role challenge request). Returns null (never throws) for unknown
+ * agents, unknown accounts, and unbindable accounts (payTo, sponsor).
  */
 export function identityRoleForAccount(agentTokenId, account) {
-  const agent = Number(agentTokenId);
-  if (typeof account !== 'string') return null;
-  if (agent === 1004) return IDENTITY_ROLE_TABLE_1004[account] ?? null;
-  if (agent === 1500) return IDENTITY_ROLE_TABLE_1500[account] ?? null;
-  return null;
+  const roles = identityRolesForAccount(agentTokenId, account);
+  return roles.length ? roles[0] : null;
 }
 
 /**
