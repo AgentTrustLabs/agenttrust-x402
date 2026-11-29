@@ -920,7 +920,7 @@ test('26. the real launcher serves the session API', async () => {
       AGENTTRUST_X402_ALLOW_MOCK: '1',
       AGENTTRUST_FACILITATOR_URL: `http://127.0.0.1:${deadFacilitatorPort}`,
       AGENTTRUST_OWNER_PRIMARY_ACCOUNT: '3o2gp4jwrDA7ctB2pwp4dqXVuxqboEYVPAuyn2RnQUuVi9y2Zf',
-      AGENTTRUST_SIGNING_SECRET: LAUNCHER_TEST_SECRET,
+      AGENT_SIGNING_SECRET: LAUNCHER_TEST_SECRET,
     };
     const child: ChildProcess = spawn(process.execPath, ['node_modules/tsx/dist/cli.mjs', 'scripts/pairing-server.mts'], {
       cwd: REPO_ROOT,

@@ -541,7 +541,10 @@ test('18. page sends the session with wallet reads and renders a reconnect state
   ok(html.includes('function fetchAgentWallet(walletId)'), 'detail fetch keeps its name');
   ok(html.includes('Your owner session expired or was revoked — reconnect your Concordium Wallet'), '401 renders a reconnect state');
   ok(html.includes("if (m === 'session_unavailable')"), 'session_unavailable has a plain-language message');
-  ok(html.includes('No active owner session — connect your Concordium Wallet from the header to see your agent wallets.'), 'disconnected state unchanged');
+  // Sol S6 redesign: loadAgentWallets() now renders four-status copy;
+  // the no-wallet disconnected state reads as below (the deployed
+  // single line '... to see your agent wallets.' no longer exists).
+  ok(html.includes('No wallet connected — connect your Concordium Wallet from the header first.'), 'disconnected state unchanged');
 });
 
 // ═══ runner ═════════════════════════════════════════════════════════════
