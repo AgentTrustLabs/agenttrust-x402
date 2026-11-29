@@ -467,6 +467,7 @@ test('21. pairing server: staging + 8788 passes the config check (fails later at
   const { child, stdout, stderr } = spawnScript(PAIRING_SCRIPT, [], launcherEnv({
     AGENTTRUST_ENV: 'staging',
     AGENTTRUST_FACILITATOR_URL: 'http://127.0.0.1:8788',
+    AGENTTRUST_SIGNING_ALLOWED_UID: '0',
     AGENTTRUST_STATE_DB: join(dir, 'state.db'),
     AGENTTRUST_WALLET_DB: join(dir, 'wallets.db'),
     AGENTTRUST_PAIRING_PORT: String(port),

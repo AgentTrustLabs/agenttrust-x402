@@ -337,7 +337,9 @@ test('04e. owner connection with pairOnConnect:false never calls pairing endpoin
   eq(await c.connect(), true, 'connect succeeds');
   eq(c.getState(), 'connected-unverified', 'no verify/pair attempted');
   eq(c.getContext().lastError, null, 'no pairing error');
-  deepEq(requests.map((r) => r.url.replace(/^https?:\/\/[^/]+/, '')), ['/api/config'], 'only config fetched');
+  // The worktree also refreshes the Path S identity status on connect
+  // (a read-only status read for the header, not a pairing endpoint).
+  deepEq(requests.map((r) => r.url.replace(/^https?:\/\/[^/]+/, '')), ['/api/config', `/identity/status?account=${OWNER_ACCOUNT}&agentTokenId=1004`], 'only config + identity status fetched');
   eq(provider.calls.includes('signMessage'), false, 'no challenge signature requested');
 });
 // ── 6–8. Account / network / disconnect events (real handler) ─────────────
@@ -860,7 +862,11 @@ test('26. the real launcher serves the built website at /website/', async () => 
       ok(started, `launcher started (stdout: ${stdout.slice(0, 400)} stderr: ${stderr.slice(0, 400)})`);
       const page = await fetch(`http://127.0.0.1:${port}/website/`);
       eq(page.status, 200, '/website/ serves the site');
-      const html = await page.text();
+      // /website/ is a redirect shell to app.html (the built entry
+      // point); the wallet module and header markup live in app.html.
+      const appPage = await fetch(`http://127.0.0.1:${port}/website/app.html`);
+      eq(appPage.status, 200, '/website/app.html serves the app');
+      const html = await appPage.text();
       ok(html.includes('wallet-connect.mjs'), 'site loads the wallet module');
       ok(html.includes('concordiumHelpers.min.js'), 'site loads the official helper');
       ok(html.includes('id="header-connect-btn"'), 'header Connect Wallet button present');
@@ -1206,7 +1212,7 @@ test('34. disconnected shows the Connect button only', async () => {
   eq(ui.connection.getState(), 'disconnected', 'initial state');
   ok(!ui.connectButton.hidden, 'Connect visible');
   ok(ui.disconnectButton.hidden, 'Disconnect hidden');
-  ok(ui.statusEl.textContent.includes('Wallet: disconnected'), 'status shows disconnected');
+  ok(ui.statusEl.textContent.includes('Wallet: DISCONNECTED'), 'status shows disconnected');
   eq(ui.snapshots.length, 1, 'one initial transition');
   eq(ui.snapshots[0].state, 'disconnected', 'initial snapshot state');
   assertNoConflictingButtons(ui.snapshots, 'disconnected');
@@ -1221,7 +1227,7 @@ test('35. session active shows the Disconnect button only', async () => {
   eq(ui.connection.getState(), 'session-active', 'session active');
   ok(ui.connectButton.hidden, 'Connect hidden');
   ok(!ui.disconnectButton.hidden, 'Disconnect visible');
-  ok(ui.statusEl.textContent.includes('Wallet: session-active'), 'status shows session-active');
+  ok(ui.statusEl.textContent.includes('Wallet: CONNECTED'), 'status shows session-active');
   ok(ui.statusEl.textContent.includes(`Account: ${SENDER}`), 'status shows the account');
   ok(ui.statusEl.textContent.includes(`Network: ${CAIP2}`), 'status shows the network');
   ok(ui.statusEl.textContent.includes('Agent: 1004'), 'status shows the agent');
@@ -1262,7 +1268,7 @@ test('37. confirmed disconnect returns the UI to Disconnected', async () => {
   eq(ui.connection.getContext().revocation, 'confirmed', 'revocation confirmed');
   ok(!ui.connectButton.hidden, 'Connect visible again');
   ok(ui.disconnectButton.hidden, 'Disconnect hidden');
-  ok(ui.statusEl.textContent.includes('Wallet: disconnected'), 'status shows disconnected');
+  ok(ui.statusEl.textContent.includes('Wallet: DISCONNECTED'), 'status shows disconnected');
   ok(ui.statusEl.textContent.includes('Server revocation: confirmed'), 'status shows the confirmed revocation');
   const last = ui.snapshots[ui.snapshots.length - 1];
   eq(last.state, 'disconnected', 'final snapshot is disconnected');
@@ -1312,8 +1318,11 @@ test('39. account change clears the session and shows the new account', async ()
   // for it to confirm before asserting the settled button state.
   await new Promise((r) => setTimeout(r, 10));
   eq(ui.connection.getContext().revocation, 'confirmed', 'old session revoked server-side');
-  ok(!ui.connectButton.hidden, 'Connect visible (re-pair the new account)');
-  ok(ui.disconnectButton.hidden, 'Disconnect hidden (no session to revoke)');
+  // A connected wallet shows Disconnect, never Connect (bindWalletUI
+  // button matrix: connected-unverified -> Connect hidden, Disconnect
+  // visible); re-pair runs from the Verify button, not Connect.
+  ok(ui.connectButton.hidden, 'Connect hidden while the wallet is connected');
+  ok(!ui.disconnectButton.hidden, 'Disconnect visible (clears the restored connection)');
   assertNoConflictingButtons(ui.snapshots, 'account change');
   ui.connection.dispose();
 });
@@ -1378,8 +1387,11 @@ test('42. a session without a secret is never shown as authenticated', async () 
   eq(ui.connection.getState(), 'connected-unverified', 'state is unverified, never session-active');
   eq(ui.connection.getContext().lastError, WalletErrors.SESSION_UNAVAILABLE, 'error');
   ok(!ui.connection.getContext().hasCredential, 'no credential — never show an authenticated state');
-  ok(!ui.connectButton.hidden, 'Connect visible (retry)');
-  ok(ui.disconnectButton.hidden, 'Disconnect hidden (no session to revoke)');
+  // Same button matrix as 39: the wallet is connected, so Connect
+  // stays hidden and Disconnect stays visible even though no session
+  // was established.
+  ok(ui.connectButton.hidden, 'Connect hidden while the wallet is connected');
+  ok(!ui.disconnectButton.hidden, 'Disconnect visible');
   ok(!ui.snapshots.some((s) => s.state === 'session-active'), 'no session-active transition was ever recorded');
   assertNoConflictingButtons(ui.snapshots, 'incomplete pair');
   ui.connection.dispose();
@@ -1530,7 +1542,11 @@ test('54. header: the Wallet page keeps its session info and header guidance', a
   // The Wallet page must still show the session fields and tell a
   // disconnected user the connection lives in the header.
   const html = readFileSync(join(REPO_ROOT, 'web', 'prototype-v5-6.html'), 'utf8');
-  for (const id of ['wallet-session-status', 'wallet-field-session', 'wallet-field-address', 'wallet-field-network', 'wallet-field-agent', 'wallet-field-balance', 'wallet-field-signing', 'wallet-status']) {
+  // D5 removed #wallet-session-status / #wallet-field-* in the wallet
+  // UX redesign (single main summary + Advanced Details); the Wallet
+  // page now keeps the summary, the Agent Wallets panel, and the
+  // header guidance.
+  for (const id of ['wallet-status', 'agent-wallets-status', 'agent-wallets-mount', 'agent-wallets-badge']) {
     ok(html.includes(`id="${id}"`), `Wallet page keeps ${id}`);
   }
   ok(html.includes('global header'), 'the Wallet page tells a disconnected user the connection lives in the header');

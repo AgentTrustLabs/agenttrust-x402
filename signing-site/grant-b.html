@@ -1,0 +1,76 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Grant Bounded-Auto Permission — AgentTrust x402</title>
+<script src="./concordiumHelpers.min.js"></script>
+<style>
+  body { font-family: system-ui, sans-serif; max-width: 560px; margin: 40px auto; padding: 0 16px; line-height: 1.5; }
+  button { font-size: 16px; padding: 12px 20px; background: #e8590c; color: #fff; border: 0; border-radius: 8px; cursor: pointer; }
+  button:disabled { opacity: .5; cursor: default; }
+  pre { background: #f1f3f5; padding: 12px; border-radius: 8px; overflow-x: auto; font-size: 13px; white-space: pre-wrap; word-break: break-word; }
+  .ok { color: #2b8a3e; } .err { color: #c92a2a; }
+</style>
+</head>
+<body>
+<h1>Grant Bounded-Auto Permission</h1>
+<p>Owner <code>3o2…</code> · Agent <code>1500</code> · Testnet · Recipient hanya <code>4dWn…</code> · 1 / 10 / 100-per-7d µCCD · Expiry 24 jam.</p>
+<button id="grantBtn">Sign &amp; Grant</button>
+<p id="status">Klik tombol di atas, lalu approve signature di Browser Wallet.</p>
+<pre id="out"></pre>
+<script>
+const OWNER = '3o2gp4jwrDA7ctB2pwp4dqXVuxqboEYVPAuyn2RnQUuVi9y2Zf';
+const AGENT_ID = '1500';
+const RECIPIENT = '4dWn8miA4PB7qE7mQpAPtG71JNWz5BBsNJPuq98znRF5evZg4d';
+const statusEl = document.getElementById('status');
+const outEl = document.getElementById('out');
+const btn = document.getElementById('grantBtn');
+function say(msg, cls) { statusEl.textContent = msg; statusEl.className = cls || ''; }
+function show(obj) { outEl.textContent = typeof obj === 'string' ? obj : JSON.stringify(obj, null, 2); }
+async function apiJson(path, body) {
+  const res = await fetch(path, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+  const data = await res.json().catch(() => ({}));
+  return { status: res.status, body: data };
+}
+btn.addEventListener('click', async () => {
+  btn.disabled = true;
+  try {
+    say('Mendeteksi Browser Wallet…');
+    const helpers = window.concordiumHelpers;
+    if (!helpers || typeof helpers.detectConcordiumProvider !== 'function') throw new Error('Wallet helper tidak ditemukan. Pastikan halaman ini dibuka di browser dengan extension Concordium Wallet.');
+    const provider = await helpers.detectConcordiumProvider(5000);
+    const accounts = await provider.requestAccounts();
+    const account = accounts && accounts[0];
+    if (!account) throw new Error('Tidak ada akun wallet yang terhubung.');
+    if (account.toLowerCase() !== OWNER.toLowerCase()) throw new Error('Akun wallet yang terhubung bukan owner 3o2…. Akun: ' + account);
+    say('Meminta challenge grant…');
+    const ch = await apiJson('/api/permission/challenge', { walletAddress: account, agentId: AGENT_ID });
+    if (ch.status !== 200 || !ch.body || !ch.body.ok) throw new Error('Challenge gagal: ' + (ch.body && ch.body.error ? ch.body.error : 'HTTP ' + ch.status));
+    say('Silakan sign pesan challenge di Browser Wallet…');
+    const signature = await provider.signMessage(account, ch.body.message);
+    say('Mengirim grant…');
+    const expiresAt = Math.floor(Date.now() / 1000) + 86400;
+    const grant = await apiJson('/api/permission/grant', {
+      walletAddress: account,
+      agentId: AGENT_ID,
+      challengeId: ch.body.challengeId,
+      signature,
+      limits: { perTxMicroCcd: '1', dailyMicroCcd: '10', periodMicroCcd: '100', periodSeconds: 604800 },
+      recipientAllowlist: [RECIPIENT],
+      policy: 'bounded_auto',
+      expiresAt,
+    });
+    show(grant.body);
+    if (grant.status !== 200 || !grant.body || !grant.body.ok) throw new Error('Grant gagal: ' + (grant.body && grant.body.error ? grant.body.error : 'HTTP ' + grant.status));
+    say('BERHASIL — permission bounded-auto aktif.', 'ok');
+  } catch (err) {
+    say('GAGAL: ' + err.message, 'err');
+    show(String((err && err.stack) || err));
+  } finally {
+    btn.disabled = false;
+  }
+});
+</script>
+</body>
+</html>

@@ -314,7 +314,11 @@ test('13. apiUrlFor fails closed on an unconfigured service, unknown service, ba
   const cfg = resolveApiConfig({ pairing: '', resource: '', a2a: '', legacy: API_BASE_UNSET });
   throws(() => apiUrlFor(cfg, 'resource', '/api/payments'), 'service_not_configured:resource', 'resource not configured');
   throws(() => apiUrlFor(cfg, 'a2a', '/a2a/agents/1004/jsonrpc'), 'service_not_configured:a2a', 'a2a not configured');
-  throws(() => apiUrlFor(cfg, 'facilitator', '/healthz'), 'unknown_service:facilitator', 'unknown service');
+  throws(() => apiUrlFor(cfg, 'payments', '/healthz'), 'unknown_service:payments', 'unknown service');
+  // The worktree adds a fourth service, facilitator (Path S identity
+  // verification), which defaults to same origin — it is a known
+  // service, so it resolves instead of throwing.
+  eq(apiUrlFor(cfg, 'facilitator', '/healthz'), '/healthz', 'facilitator known, same-origin by default');
   throws(() => apiUrlFor(cfg, 'pairing', 'api/config'), 'invalid_api_path', 'path without leading slash');
 });
 

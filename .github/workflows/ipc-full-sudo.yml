@@ -1,0 +1,212 @@
+# IPC full-sudo verification — AgentTrust x402
+#
+# Purpose: run the seven IPC suites that CANNOT execute in the sandbox
+# container, plus the full regression suite, on a machine with full sudo.
+#
+# Why this workflow exists: the sandbox container sets NoNewPrivs: 1
+# (/proc/self/status). The runner can `sudo -u ubuntu`, but once a test
+# runs as ubuntu it cannot `sudo` back to root or to authowner to start
+# the Owner/signer processes — every one of the seven suites then fails
+# with owner_unavailable / connect ENOENT. That is an environment limit,
+# not an implementation bug, and it cannot be worked around from inside
+# the container. GitHub-hosted runners have no such flag, so the suites
+# execute there exactly as designed.
+#
+# The seven suites (all run exactly as test/run.mjs invokes them):
+#   ipc-context, ipc-recovery, response-loss
+#       → sudo -u ubuntu (facilitator identity; requireFacilitatorProcess)
+#   owner-storage-isolation
+#       → sudo (root; gates on TEST_UID === 0, needs authowner/ubuntu/
+#         authsigner + sudo to all three)
+#   ipc-protocol, prebroadcast, transaction-crash
+#       → invoking user (no RUN_AS entry); they sudo internally to
+#         authowner (Owner spawn), ubuntu (client) and root (chown/chgrp)
+#
+# What the suites need (all of it set up in "Set up test users"):
+#   - OS users ubuntu, authowner, authsigner, authzintruder (names are
+#     load-bearing; UIDs are resolved at runtime by test/os-identity.mts
+#     and TEST_FACILITATOR_UID, because uid 1001 belongs to `runner` on
+#     GitHub-hosted runners — the requested UIDs below are attempted
+#     when free and fall back to a free UID otherwise)
+#   - group authclients (ubuntu, authowner, authsigner, authzintruder
+#     members; the Owner socket lives in a group-gated directory)
+#   - passwordless sudo for ubuntu (the suites sudo back to root for
+#     chown and to authowner for the Owner spawn; the runner's own sudo
+#     does not transfer to the ubuntu child)
+#   - node/npx under /usr/local/bin (sudo's secure_path does not include
+#     the setup-node tool cache, and the suites spawn `npx tsx` internally)
+#   - world-readable checkout (the test users resolve tsx from
+#     ./node_modules/.bin)
+#
+# Build order: the facilitator is built FIRST — test/prebroadcast.test.mts
+# spawns services/facilitator/dist/server.js directly, and the full suite
+# (crashboundaries, postsubmit-crash) needs it too. The root build (tsc)
+# provides dist/mcp/server.js, which test/run.mjs requires in preflight.
+# `npm ci` triggers the repo postinstall (npm run build:peercred), which
+# compiles scripts/authz-peercred — the native SO_PEERCRED helper the IPC
+# suites exec. That is the repo's own sanctioned CI flow (see
+# .github/workflows/ci.yml); the "never run npm" rule applies to the
+# sandbox only.
+#
+# No secrets, no wallets, no signing, no settlement, no broadcast, no
+# Testnet access. All IPC is over Unix sockets in temp dirs; the only
+# network use is npm registry access during install. A skipped suite
+# exits 3 and fails the run — a green run that never executed the IPC
+# suites is a false green, by design of test/run.mjs.
+
+name: IPC full-sudo
+
+on:
+  workflow_dispatch:
+  pull_request:
+    branches:
+      - main
+    paths:
+      - 'test/ipc-*.test.mts'
+      - 'test/owner-storage-isolation.test.mts'
+      - 'test/prebroadcast.test.mts'
+      - 'test/response-loss.test.mts'
+      - 'test/transaction-crash.test.mts'
+      - 'test/os-identity.mts'
+      - 'test/run.mjs'
+      - 'test/lib/facilitator-harness.mjs'
+      - 'scripts/authz-peercred*'
+      - 'scripts/build-peercred.sh'
+      - 'services/facilitator/**'
+      - 'src/pairing/agentSigningService.ts'
+      - '.github/workflows/ipc-full-sudo.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  ipc-full-sudo:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+
+      # Mirror the "Set up test users" step of .github/workflows/ci.yml.
+      # Desired layout (the sandbox where the suites were developed):
+      #   ubuntu 1000, authowner 1001, authsigner 1002,
+      #   authzintruder 1003, authclients gid 1001.
+      # A requested UID/GID that is already taken falls back to a free
+      # one; the suites resolve identities at runtime, so the exact
+      # numbers do not matter — names, group membership and sudo do.
+      - name: Set up test users (IPC suites)
+        run: |
+          set -euo pipefail
+          mkuser() { # mkuser <name> <want_uid>
+            local name="$1" want="$2"
+            if id -u "$name" >/dev/null 2>&1; then return 0; fi
+            if ! getent passwd "$want" >/dev/null 2>&1; then
+              sudo useradd -m -s /usr/sbin/nologin -u "$want" "$name"
+            else
+              sudo useradd -m -s /usr/sbin/nologin "$name"
+            fi
+          }
+          if ! getent group authclients >/dev/null 2>&1; then
+            if ! getent group 1001 >/dev/null 2>&1; then
+              sudo groupadd -g 1001 authclients
+            else
+              sudo groupadd authclients
+            fi
+          fi
+          mkuser ubuntu 1000
+          mkuser authowner 1001
+          mkuser authsigner 1002
+          mkuser authzintruder 1003
+          sudo usermod -aG authclients ubuntu
+          sudo usermod -aG authclients authzintruder
+          sudo usermod -aG authclients authsigner
+          sudo usermod -aG authclients authowner
+          # The IPC suites run as ubuntu and must sudo back to root
+          # (directory chown) and to authowner (Owner spawn). The
+          # runner's own sudo does not transfer: a sudoers entry for
+          # ubuntu is what makes those suites executable at all.
+          # Test-only users on an ephemeral runner; never production data.
+          echo 'ubuntu ALL=(ALL) NOPASSWD: ALL' | sudo tee /etc/sudoers.d/ubuntu-test >/dev/null
+          sudo chmod 440 /etc/sudoers.d/ubuntu-test
+          sudo visudo -cf /etc/sudoers.d/ubuntu-test
+          # sudo's secure_path does not include the setup-node tool
+          # cache, and the suites spawn `npx tsx` internally.
+          sudo ln -sf "$(command -v node)" /usr/local/bin/node
+          sudo ln -sf "$(command -v npx)" /usr/local/bin/npx
+          # The test users must be able to read the checkout.
+          sudo chmod -R a+rX "$GITHUB_WORKSPACE"
+          d="$GITHUB_WORKSPACE"
+          while [ "$d" != "$HOME" ] && [ "$d" != "/" ]; do
+            sudo chmod a+rx "$d"
+            d="$(dirname "$d")"
+          done
+          sudo chmod a+rx "$HOME"
+          echo "TEST_FACILITATOR_UID=$(id -u ubuntu)" >> "$GITHUB_ENV"
+          echo "TEST_AUTHCLIENTS_GID=$(getent group authclients | cut -d: -f3)" >> "$GITHUB_ENV"
+          id ubuntu; id authowner; id authzintruder; id authsigner; getent group authclients
+
+      - name: Install dependencies
+        run: npm ci
+
+      # Facilitator FIRST: prebroadcast spawns
+      # services/facilitator/dist/server.js directly.
+      - name: Build (facilitator)
+        run: npm --prefix services/facilitator run build
+
+      # Root build provides dist/mcp/server.js, required by the
+      # test/run.mjs preflight check.
+      - name: Build (root)
+        run: npm run build
+
+      # The seven suites, one by one, exactly as test/run.mjs invokes
+      # them (RUN_AS map), but via the tsx CLI directly. Each suite's
+      # full output goes to its own log file; any failure fails the step.
+      - name: Run the 7 IPC suites individually
+        run: |
+          set -euo pipefail
+          mkdir -p logs
+          NODE_BIN="$(command -v node)"
+          fail=0
+          run_suite() { # run_suite <file> [prefix...]
+            local file="$1"; shift
+            local log="logs/${file%.test.mts}.log"
+            echo "▶ $file"
+            if "$@" "$NODE_BIN" node_modules/tsx/dist/cli.mjs "test/$file" >"$log" 2>&1; then
+              echo "  PASS $file"
+            else
+              echo "  FAIL $file (see $log)"
+              fail=1
+            fi
+          }
+          # RUN_AS: sudo -u ubuntu (facilitator identity).
+          run_suite ipc-context.test.mts sudo -u ubuntu
+          run_suite ipc-recovery.test.mts sudo -u ubuntu
+          run_suite response-loss.test.mts sudo -u ubuntu
+          # RUN_AS: sudo (root) — gates on TEST_UID === 0.
+          run_suite owner-storage-isolation.test.mts sudo
+          # No RUN_AS entry: invoking user; they sudo internally to
+          # authowner (Owner spawn), ubuntu (client) and root (chown).
+          run_suite ipc-protocol.test.mts
+          run_suite prebroadcast.test.mts
+          run_suite transaction-crash.test.mts
+          exit "$fail"
+
+      # The repo's own runner. Exit 1 if any suite fails OR skips.
+      - name: Run full suite
+        run: |
+          set -euo pipefail
+          mkdir -p logs
+          node test/run.mjs 2>&1 | tee logs/full-suite.log
+
+      - name: Upload suite logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ipc-full-sudo-logs
+          path: logs/
+          retention-days: 30

@@ -1,0 +1,205 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>AgentTrust — Sign CIS-8004 Registration (Agent B)</title>
+<style>
+  :root { color-scheme: dark; }
+  body { margin:0; font:15px/1.55 ui-sans-serif,system-ui,-apple-system,Segoe UI,Roboto,sans-serif;
+         background:#0a0b0d; color:#e6e8eb; }
+  .wrap { max-width:780px; margin:0 auto; padding:40px 20px 80px; }
+  h1 { font-size:20px; margin:0 0 4px; letter-spacing:-.01em; }
+  .sub { color:#8b929c; font-size:13px; margin-bottom:28px; }
+  .card { background:#12141a; border:1px solid #1e2229; border-radius:10px; padding:18px; margin-bottom:14px; }
+  .row { display:flex; justify-content:space-between; gap:14px; padding:7px 0; border-bottom:1px dashed #1e2229; font-size:13px; }
+  .row:last-child { border-bottom:0; }
+  .k { color:#8b929c; flex:0 0 auto; }
+  .v { font-family:ui-monospace,SFMono-Regular,Menlo,monospace; font-size:12px; text-align:right;
+       word-break:break-all; color:#cfd4dc; }
+  button { font:inherit; font-weight:600; border:0; border-radius:8px; padding:12px 20px; cursor:pointer;
+           background:#3b82f6; color:#fff; }
+  button:disabled { background:#2a2f38; color:#6b7280; cursor:not-allowed; }
+  .ok { background:#0f2417; border-color:#1d4a2e; color:#7ee2a8; }
+  .err { background:#2a1416; border-color:#54232a; color:#ff9aa8; }
+  .mono { font-family:ui-monospace,Menlo,monospace; font-size:12px; word-break:break-all; }
+  #log { white-space:pre-wrap; font-family:ui-monospace,Menlo,monospace; font-size:12px; color:#8b929c; }
+  .bar { height:3px; background:#1e2229; border-radius:2px; overflow:hidden; margin-top:10px; }
+  .bar > i { display:block; height:100%; width:0; background:#3b82f6; transition:width .4s; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>CIS-8004 agent registration — Agent B Token 1500 — setAgentURI Re-pin</h1>
+  <div class="sub">Concordium Testnet · contract 12802.0 · entrypoint <code>CIS-8004.register</code></div>
+
+  <div class="card">
+    <div class="row"><span class="k">Owner (sender)</span><span class="v" id="v-owner">—</span></div>
+    <div class="row"><span class="k">Contract</span><span class="v">12802.0</span></div>
+    <div class="row"><span class="k">Amount</span><span class="v">0 CCD</span></div>
+    <div class="row"><span class="k">Max energy</span><span class="v" id="v-energy">—</span></div>
+    <div class="row"><span class="k">Agent Card SHA-256</span><span class="v" id="v-hash">—</span></div>
+    <div class="row"><span class="k">Agent URI</span><span class="v" id="v-uri">—</span></div>
+    <div class="row"><span class="k">Parameter bytes</span><span class="v" id="v-param">—</span></div>
+  </div>
+
+  <div class="card">
+    <div class="row"><span class="k">Wallet detected</span><span class="v" id="v-wallet">checking…</span></div>
+    <div class="row"><span class="k">Connected account</span><span class="v" id="v-acct">—</span></div>
+  </div>
+
+  <button id="btn-connect" disabled>1 · Connect wallet</button>
+  <button id="btn-sign" disabled>2 · Sign &amp; submit (setAgentURI)</button>
+  <button id="btn-retry" style="display:none">Retry detect wallet</button>
+
+  <div class="bar"><i id="bar"></i></div>
+  <div class="card" id="out" style="margin-top:14px; display:none;"><div id="log"></div></div>
+
+  <div class="sub" style="margin-top:22px">
+    The transaction is assembled by the AgentTrust CLI from the registry MCP payload. Your key never leaves
+    the wallet extension; this page only receives the resulting transaction hash.
+  </div>
+</div>
+
+<script type="module">
+const $ = id => document.getElementById(id);
+const log = m => { $('out').style.display='block'; $('log').textContent += m + '\n'; };
+const setBar = p => { $('bar').style.width = p + '%'; };
+
+const EXPECTED_OWNER = '3o2gp4jwrDA7ctB2pwp4dqXVuxqboEYVPAuyn2RnQUuVi9y2Zf';
+
+let manifest;
+try {
+  manifest = await (await fetch('./repin-b.json')).json();
+} catch (e) {
+  log('failed to load registration.json: ' + e.message);
+}
+
+if (manifest) {
+  $('v-owner').textContent  = manifest.owner;
+  $('v-energy').textContent = manifest.suggestedEnergy;
+  $('v-hash').textContent   = manifest.cardSha256;
+  $('v-uri').textContent    = manifest.agentUri;
+  $('v-param').textContent  = manifest.parameterHex.slice(0, 72) + '… (' + manifest.parameterHex.length/2 + ' bytes)';
+}
+
+let wallet = null;
+function detectWallet() {
+  const w = window.concordium;
+  if (w && typeof w.connect === 'function') {
+    wallet = w;
+    $('v-wallet').textContent = 'detected';
+    $('btn-connect').disabled = false;
+    $('btn-retry').style.display = 'none';
+    return true;
+  }
+  return false;
+}
+// The extension injects window.concordium asynchronously; a single check at
+// load time races it. Poll for up to 15s, then offer a manual retry.
+if (!detectWallet()) {
+  $('v-wallet').textContent = 'waiting for extension…';
+  const t0 = Date.now();
+  const iv = setInterval(() => {
+    if (detectWallet() || Date.now() - t0 > 15000) {
+      clearInterval(iv);
+      if (!wallet) {
+        $('v-wallet').textContent = 'not found';
+        $('btn-retry').style.display = '';
+        log('Concordium Wallet for Web not detected on this origin.');
+        log('Open this page in desktop Chrome with the Concordium Wallet extension installed and enabled.');
+        log('The extension does not run inside a phone browser — use desktop Chrome.');
+      }
+    }
+  }, 500);
+}
+
+$('btn-retry').onclick = () => {
+  $('btn-retry').style.display = 'none';
+  $('log').textContent = '';
+  $('v-wallet').textContent = 'waiting for extension…';
+  if (!detectWallet()) {
+    $('v-wallet').textContent = 'not found';
+    $('btn-retry').style.display = '';
+    log('Still not detected. Make sure the Concordium Wallet extension is installed, enabled, and allowed on this site, then press Retry again.');
+  }
+};
+
+$('btn-connect').onclick = async () => {
+  try {
+    $('btn-connect').disabled = true;
+    const account = await wallet.requestAccounts
+      ? (await wallet.requestAccounts())[0]
+      : await wallet.connect();
+    $('v-acct').textContent = account;
+    setBar(33);
+    if (account !== EXPECTED_OWNER) {
+      log('WARNING: connected account ' + account + ' != expected owner ' + EXPECTED_OWNER);
+    }
+    $('btn-sign').disabled = false;
+  } catch (e) {
+    log('connect failed: ' + (e?.message ?? e));
+    $('btn-connect').disabled = false;
+  }
+};
+
+$('btn-sign').onclick = async () => {
+  const account = $('v-acct').textContent;
+  // Reset log so a retry is unambiguous
+  $('log').textContent = '';
+  try {
+    $('btn-sign').disabled = true;
+    log('[1] building payload');
+    log('    owner      : ' + account);
+    log('    contract   : ' + manifest.contract.index + '.' + manifest.contract.subindex);
+    log('    receive    : ' + manifest.receiveName);
+    log('    energy     : ' + manifest.suggestedEnergy);
+    log('    param bytes: ' + manifest.parameterHex.length / 2);
+    log('    schema     : module (' + manifest.moduleSchemaBase64.length + ' b64 chars)');
+
+    const payload = {
+      amount: { microCcdAmount: 0n },
+      address: { index: BigInt(manifest.contract.index), subindex: BigInt(manifest.contract.subindex) },
+      receiveName: { value: manifest.receiveName },
+      maxContractExecutionEnergy: { value: BigInt(manifest.suggestedEnergy) },
+    };
+    const schema = { type: 'module', value: manifest.moduleSchemaBase64 };
+
+    log('[2] calling wallet.sendTransaction — watch for the wallet popup');
+    setBar(50);
+
+    const txHash = await Promise.race([
+      wallet.sendTransaction(account, 2, payload, manifest.parameterJson, schema),
+      new Promise((_, rej) =>
+        setTimeout(() => rej(new Error(
+          'TIMEOUT 90s. The wallet popup is probably blocked — click the Concordium extension icon ' +
+          'in the toolbar and approve the pending request there.'
+        )), 90_000),
+      ),
+    ]);
+
+    setBar(100);
+    log('[3] submitted: ' + txHash);
+    $('out').className = 'card ok';
+    try {
+      await fetch('./tx', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ txHash, owner: account }),
+      });
+      log('[4] hash reported to the agent');
+    } catch (e) {
+      log('[4] hash report failed: ' + e.message);
+    }
+    log('Waiting for finalization…');
+  } catch (e) {
+    log('[!] ' + (e?.name ?? 'Error') + ': ' + (e?.message ?? String(e)));
+    if (e?.stack) log(String(e.stack).split('\n').slice(0, 4).join('\n'));
+    $('out').className = 'card err';
+    setBar(0);
+    $('btn-sign').disabled = false;
+  }
+};
+</script>
+</body>
+</html>

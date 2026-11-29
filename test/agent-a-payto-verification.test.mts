@@ -235,7 +235,7 @@ test('A04. KNOWN_AGENT_B_PAYTO is 4EfgogKPX…', () => {
 
 test('A05. A2A server payTo comes from the provider wallet record', () => {
   const src = readSrc('scripts/a2a-server.mts');
-  ok(src.includes('const payTo = providerWallet?.accountAddress ?? null;'), 'payTo from wallet record');
+  ok(src.includes('let payTo = providerWallet?.accountAddress ?? null;'), 'payTo from wallet record');
   ok(src.includes('paid skills DISABLED'), 'no account → paid skills disabled');
 });
 
