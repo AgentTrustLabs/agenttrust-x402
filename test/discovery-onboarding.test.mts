@@ -50,7 +50,7 @@ const CARD = () => readBytes('agent-card.raw.json');
 const CAIP2 = DISCOVERY_NETWORK;
 const SENDER = '4dWn8miA4PB7qE7mQpAPtG71JNWz5BBsNJPuq98znRF5evZg4d';
 const SPONSOR = '3xRV448QMiTDyeAdiS9FfzZLWFUnKqTJZ2bx2aNd44zksrSxUK';
-const RECIPIENT = '3dX7PEbUkmarXKhPo6HwRK6YWZtmAgJdDRt5UELd7k63AsUwUB';
+const RECIPIENT = '4MyVHYbRkAU6fqQsoSDzni6mrVz1KEvhDJoMVmDmrCgPBD8b7S';
 const CARD_URI = 'https://api.sabokun.my.id/agenttrust/.well-known/agent-card.json';
 
 /** The live `agent_of` record for token 1004 (public on-chain data). */

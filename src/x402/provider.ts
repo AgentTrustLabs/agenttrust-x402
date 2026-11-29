@@ -30,7 +30,19 @@ export interface ChainVerifier {
 
 export interface ProviderFacilitatorPort {
   verify(payload: unknown, requirements: PaymentRequirements): Promise<{ isValid?: boolean; invalidReason?: string }>;
-  settle(payload: unknown, requirements: PaymentRequirements): Promise<{
+  /**
+   * Settle a verified payment. `opts.attribution` is caller-asserted agent
+   * attribution (which agent / wallet submitted the payment); the
+   * facilitator records it at settle time, first-writer-wins. Absent means
+   * "no attribution" — the payment is still settled, only unattributed.
+   * Same shape as `ConsumerFacilitator.settle`, kept inline so this port
+   * stays self-contained.
+   */
+  settle(
+    payload: unknown,
+    requirements: PaymentRequirements,
+    opts?: { attribution?: { agentId?: string; walletId?: string } },
+  ): Promise<{
     success?: boolean;
     transaction?: string;
     network?: string;
@@ -188,6 +200,22 @@ export function createX402Provider(
       return { status: 400, body: { error: 'invalid requestId' }, reason: 'malformed' };
     }
 
+    // Agent attribution (optional, caller-asserted): top-level `agentId` /
+    // `walletId` on the X-PAYMENT envelope, threaded to the facilitator's
+    // settle request. Same rule as the facilitator's `isAttributionField`
+    // (non-empty, at most 128 chars, no control chars); present-but-
+    // malformed attribution refuses the payment, never silently dropped.
+    const attribution: { agentId?: string; walletId?: string } = {};
+    for (const key of ['agentId', 'walletId'] as const) {
+      const v = payload[key];
+      if (v === undefined) continue;
+      if (typeof v !== 'string' || v.length < 1 || v.length > 128 || /[ -]/.test(v)) {
+        return { status: 400, body: { error: 'invalid_request', reason: `${key} must be a non-empty string of at most 128 characters without control characters` }, reason: 'malformed' };
+      }
+      attribution[key] = v;
+    }
+    const hasAttribution = Object.keys(attribution).length > 0;
+
     // 4. facilitator verify
     let verify: { isValid?: boolean; invalidReason?: string };
     try {
@@ -202,7 +230,9 @@ export function createX402Provider(
     // 5. facilitator settle (never retried)
     let settle: { success?: boolean; transaction?: string; errorReason?: string; errorMessage?: string };
     try {
-      settle = await deps.facilitator.settle(payload, requirements);
+      settle = hasAttribution
+        ? await deps.facilitator.settle(payload, requirements, { attribution })
+        : await deps.facilitator.settle(payload, requirements);
     } catch {
       return { status: 503, body: { error: 'payment settlement unavailable' }, reason: 'verification_unavailable' };
     }

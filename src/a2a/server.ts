@@ -1,0 +1,1210 @@
+/**
+ * AgentTrust A2A server (v1.0, JSON-RPC 2.0 binding, no SDK).
+ *
+ * Serves one provider agent at a per-agent base path
+ * (`/a2a/agents/<agentId>`):
+ *   GET  {base}/.well-known/agent-card.json   — the A2A AgentCard
+ *   POST {base}/jsonrpc                      — JSON-RPC 2.0 (SendMessage,
+ *     SendStreamingMessage, GetTask, ListTasks, CancelTask, SubscribeToTask)
+ *   GET  /api/a2a/tasks                      — durable task records (AgentTrust read API)
+ *   GET  /api/a2a/tasks/:id                  — one task record + payment evidence + events
+ *
+ * The CIS-8004 card (`GET /.well-known/agent-card.json`, served by the x402
+ * resource server) is untouched — this server never mounts the root
+ * well-known path.
+ *
+ * Skill selection (AgentTrust convention, documented — the A2A protocol
+ * leaves skill selection to the agent): the client names the skill in
+ * `message.metadata['agenttrust.skillId']` (default `echo`); the input is
+ * the message's text parts. The caller asserts its identity in
+ * `message.metadata['agenttrust.callerAgentId']` /
+ * `['agenttrust.callerWalletId']` — caller-asserted, recorded as such, and
+ * cross-checked against the facilitator's settlement attribution at
+ * payment verification time.
+ *
+ * Paid skills (a2a-x402 v0.2 standalone flow, adapted to A2A v1.0 shapes):
+ * the server answers with TASK_STATE_INPUT_REQUIRED + payment-required
+ * metadata; the client pays through the AgentTrust payment path and
+ * resubmits the signed payload; the server verifies (preflight → facilitator
+ * verify → facilitator settle, idempotent) and then INDEPENDENTLY verifies
+ * the exact transaction on Concordium Testnet through the injected
+ * ChainVerifier (finalized status, sender, recipient, amount, network,
+ * sponsor) — only then is the payment recorded as settled and the skill
+ * executed. A payment that is not verified and settled is never presented
+ * as a success. A settle call that THROWS (ambiguous — the facilitator may
+ * have settled after the client stopped waiting) leaves the task
+ * INPUT_REQUIRED so the client can resubmit the same payload; a settle
+ * FAILURE RESPONSE (definitively refused) fails the task. The same
+ * INPUT_REQUIRED outcome applies when the chain evidence is missing,
+ * unavailable, or not yet finalized (outcome unknown); when the chain
+ * evidence EXISTS but disagrees with the demanded payment, the task FAILS
+ * and both the facilitator's claim and the chain's evidence are preserved
+ * for reconciliation by digest. Nothing is ever resubmitted automatically.
+ *
+ * Push notifications are NOT supported (capabilities.pushNotifications:
+ * false) — the push-config methods return -32003. The extended card is NOT
+ * supported — GetExtendedAgentCard returns -32004. SubscribeToTask sends
+ * the current task as a single SSE event and closes (no live push bus);
+ * clients poll GetTask for updates.
+ *
+ * No signing happens in this process: the server never holds a private key.
+ * It verifies settlements through the facilitator AND independently against
+ * Concordium Testnet through the injected ChainVerifier — the facilitator's
+ * word alone never releases a paid skill.
+ */
+
+import { createHash, randomUUID } from 'node:crypto';
+import type { IncomingMessage, ServerResponse } from 'node:http';
+import type { PaymentPayload, PaymentRequirements } from '@x402/core/types';
+import { buildPaymentRequirements, preflightPaymentPayload, type ConsumerFacilitator } from '../payments/x402.js';
+import type { ChainTransferSummary, ChainVerifier } from '../x402/provider.js';
+import { a2aPaymentDigest, senderOfEnvelope } from './payment.js';
+import type { A2ATaskStore } from './taskStore.js';
+import type { A2APaymentStatus } from './taskStore.js';
+import { getA2ASkill, isPaidSkill } from './skills.js';
+import {
+  buildPaymentRequiredMetadata,
+  buildReceiptsMetadata,
+  parsePaymentRejected,
+  parsePaymentSubmitted,
+  type X402PaymentReceipt,
+} from './x402Extension.js';
+import {
+  A2A_CALLER_AGENT_ID_KEY,
+  A2A_CALLER_WALLET_ID_KEY,
+  A2A_ERRORS,
+  A2A_SKILL_ID_KEY,
+  a2aTimestamp,
+  isTerminalTaskState,
+  type A2AMessage,
+  type AgentCard,
+  type Artifact,
+  type JsonRpcErrorObject,
+  type JsonRpcRequest,
+  type JsonRpcResponse,
+  type ListTasksResult,
+  type Part,
+  type SendMessageParams,
+  type StreamEvent,
+  type Task,
+  type TaskState,
+} from './types.js';
+
+export interface A2AServerOptions {
+  /** Provider agent id, e.g. "1004". */
+  agentId: string;
+  /** The v1.0 AgentCard this server publishes. */
+  agentCard: AgentCard;
+  /** Per-agent base path, e.g. "/a2a/agents/1004". */
+  basePath: string;
+  taskStore: A2ATaskStore;
+  /** Facilitator client used to verify + (idempotently) settle payments. */
+  facilitator: ConsumerFacilitator;
+  /** On-chain account receiving paid-skill payments. Null = paid skills disabled. */
+  payTo: string | null;
+  /** Facilitator sponsor address (extra.feePayer). Null = paid skills disabled. */
+  feePayer: string | null;
+  /** CAIP-2 network for the payment requirements (Testnet). */
+  network: string;
+  /**
+   * Independent on-chain verifier for paid settlements. OPTIONAL at
+   * construction (the server can start and serve free skills + offer
+   * payment-required without it), but MANDATORY at paid-execution time:
+   * when it is absent, a settled payment is treated as outcome-unknown
+   * and the paid skill never executes (fail closed — the task stays
+   * INPUT_REQUIRED so the client can resubmit after the server is
+   * configured). Production wiring (scripts/a2a-server.mts) always
+   * passes the real ConcordiumChainVerifier (Testnet). Tests inject a
+   * fixture implementing the same ChainVerifier interface; they never
+   * touch a node.
+   */
+  chainVerifier?: ChainVerifier;
+  /** Milliseconds clock. Defaults to Date.now. */
+  now?: () => number;
+  /** Seconds clock. Defaults to Math.floor(Date.now()/1000). */
+  nowSeconds?: () => number;
+}
+
+const MAX_JSON_BODY_BYTES = 1024 * 1024;
+const DEFAULT_MAX_TIMEOUT_SECONDS = 300;
+
+function isRecord(v: unknown): v is Record<string, unknown> {
+  return !!v && typeof v === 'object' && !Array.isArray(v);
+}
+
+function partText(parts: Part[]): string {
+  return parts
+    .filter((p) => typeof p.text === 'string')
+    .map((p) => p.text as string)
+    .join('');
+}
+
+function validatePart(part: unknown): string | null {
+  if (!isRecord(part)) return 'part is not an object';
+  const content = ['text', 'raw', 'url', 'data'].filter((k) => part[k] !== undefined);
+  if (content.length !== 1) return `part must have exactly one content member (text|raw|url|data), got ${content.length}`;
+  if (part['text'] !== undefined && typeof part['text'] !== 'string') return 'part.text must be a string';
+  if (part['raw'] !== undefined && typeof part['raw'] !== 'string') return 'part.raw must be a base64 string';
+  if (part['url'] !== undefined && typeof part['url'] !== 'string') return 'part.url must be a string';
+  return null;
+}
+
+function validateMessage(message: unknown): string | null {
+  if (!isRecord(message)) return 'message is not an object';
+  if (typeof message['messageId'] !== 'string' || message['messageId'].length === 0) return 'message.messageId is missing or empty';
+  if (message['role'] !== 'ROLE_USER' && message['role'] !== 'ROLE_AGENT') return 'message.role must be ROLE_USER or ROLE_AGENT';
+  const parts = message['parts'];
+  if (!Array.isArray(parts) || parts.length === 0) return 'message.parts is missing or empty';
+  for (let i = 0; i < parts.length; i++) {
+    const problem = validatePart(parts[i]);
+    if (problem) return `message.parts[${i}]: ${problem}`;
+  }
+  return null;
+}
+
+function rpcError(id: string | number | null, code: number, message: string, data?: unknown): JsonRpcResponse {
+  const error: JsonRpcErrorObject = { code, message };
+  if (data !== undefined) error.data = data;
+  return { jsonrpc: '2.0', id, error };
+}
+
+function rpcResult(id: string | number | null, result: unknown): JsonRpcResponse {
+  return { jsonrpc: '2.0', id, result };
+}
+
+function errorInfo(reason: string): { reason: string; domain: string } {
+  return { reason, domain: 'a2a-protocol.org' };
+}
+
+function sendJson(res: ServerResponse, status: number, body: unknown, headers: Record<string, string> = {}): void {
+  const text = JSON.stringify(body);
+  res.writeHead(status, { 'content-type': 'application/json', ...headers });
+  res.end(text);
+}
+
+/**
+ * Narrow tasks-only handler for the durable task read API.
+ *
+ * Mounted into the pairing server (which owns the same state DB file) so
+ * a task written by the A2A server is readable from the pairing server
+ * and survives a restart of either process. The A2A server's own `handle()`
+ * delegates to this same function, so the mounted endpoint and the
+ * standalone server can never drift apart. Returns true when the request
+ * was a tasks read and was answered; false otherwise (not a tasks route).
+ * Read-only: it never creates, updates, or settles a task.
+ */
+export function createA2ATasksHandler(taskStore: A2ATaskStore): (req: IncomingMessage, res: ServerResponse) => boolean {
+  return (req, res) => {
+    const url = new URL(req.url ?? '/', 'http://127.0.0.1');
+    const path = url.pathname;
+    if (req.method === 'GET' && path === '/api/a2a/tasks') {
+      const state = url.searchParams.get('state') ?? undefined;
+      const paymentStatus = url.searchParams.get('paymentStatus') ?? undefined;
+      const limit = Number.parseInt(url.searchParams.get('limit') ?? '50', 10);
+      const offset = Number.parseInt(url.searchParams.get('offset') ?? '0', 10);
+      const { records, total } = taskStore.list({
+        callerAgentId: url.searchParams.get('callerAgentId') ?? undefined,
+        providerAgentId: url.searchParams.get('providerAgentId') ?? undefined,
+        taskState: state as TaskState | undefined,
+        paymentStatus: paymentStatus as A2APaymentStatus | undefined,
+        limit: Number.isSafeInteger(limit) ? limit : 50,
+        offset: Number.isSafeInteger(offset) && offset >= 0 ? offset : 0,
+      });
+      sendJson(res, 200, {
+        ok: true,
+        tasks: records.map((r) => ({
+          ...r,
+          task: taskStore.taskOf(r),
+          events: taskStore.events(r.taskId),
+        })),
+        total,
+      });
+      return true;
+    }
+    const taskDetailMatch = path.match(/^\/api\/a2a\/tasks\/([^/]+)$/);
+    if (req.method === 'GET' && taskDetailMatch) {
+      const record = taskStore.get(decodeURIComponent(taskDetailMatch[1] as string));
+      if (!record) {
+        sendJson(res, 404, { ok: false, error: 'task_not_found' });
+        return true;
+      }
+      sendJson(res, 200, {
+        ok: true,
+        ...record,
+        task: taskStore.taskOf(record),
+        events: taskStore.events(record.taskId),
+      });
+      return true;
+    }
+    return false;
+  };
+}
+
+export class A2AServer {
+  private readonly agentId: string;
+  private readonly agentCard: AgentCard;
+  private readonly basePath: string;
+  private readonly taskStore: A2ATaskStore;
+  private readonly facilitator: ConsumerFacilitator;
+  private readonly payTo: string | null;
+  private readonly feePayer: string | null;
+  private readonly network: string;
+  /** Independent chain verifier (null = not configured; paid execution fails closed). */
+  private readonly chainVerifier: ChainVerifier | null;
+  private readonly now: () => number;
+  private readonly nowSeconds: () => number;
+  private readonly cardJson: string;
+  private readonly cardEtag: string;
+  /** Shared tasks read handler (also exported for the pairing-server mount). */
+  private readonly tasksHandler: (req: IncomingMessage, res: ServerResponse) => boolean;
+
+  constructor(opts: A2AServerOptions) {
+    this.agentId = opts.agentId;
+    this.agentCard = opts.agentCard;
+    this.basePath = opts.basePath.replace(/\/+$/, '');
+    this.taskStore = opts.taskStore;
+    this.tasksHandler = createA2ATasksHandler(opts.taskStore);
+    this.facilitator = opts.facilitator;
+    this.payTo = opts.payTo;
+    this.feePayer = opts.feePayer;
+    this.network = opts.network;
+    this.chainVerifier = opts.chainVerifier ?? null;
+    this.now = opts.now ?? (() => Date.now());
+    this.nowSeconds = opts.nowSeconds ?? (() => Math.floor(Date.now() / 1000));
+    this.cardJson = JSON.stringify(this.agentCard);
+    this.cardEtag = `"${createHash('sha256').update(this.cardJson).digest('hex').slice(0, 32)}"`;
+  }
+
+  get card(): AgentCard {
+    return this.agentCard;
+  }
+
+  /** The task resource URL used as the payment resource binding. */
+  private taskResourceUrl(taskId: string): string {
+    const jsonRpcUrl = this.agentCard.supportedInterfaces[0]?.url ?? '';
+    const base = jsonRpcUrl.replace(/\/jsonrpc$/, '');
+    return `${base}/tasks/${taskId}`;
+  }
+
+  private newMessage(role: 'ROLE_AGENT', text: string, metadata?: Record<string, unknown>): A2AMessage {
+    const message: A2AMessage = {
+      messageId: randomUUID(),
+      role,
+      parts: [{ text }],
+    };
+    if (metadata !== undefined) message.metadata = metadata;
+    return message;
+  }
+
+  // ── task execution ────────────────────────────────────────────────────────
+
+  private executeSkill(task: Task, skillId: string, inputText: string): { task: Task; events: StreamEvent[] } {
+    const skill = getA2ASkill(skillId);
+    if (!skill) throw new Error(`skill not found: ${skillId}`);
+    const working: Task = {
+      ...task,
+      status: { state: 'TASK_STATE_WORKING', timestamp: a2aTimestamp(this.now()) },
+    };
+    const result = skill.execute(inputText);
+    const artifact: Artifact = {
+      artifactId: randomUUID(),
+      parts: [
+        { text: result.text },
+        { data: result.data, mediaType: 'application/json' },
+      ],
+      name: skill.name,
+      description: skill.description,
+    };
+    const completed: Task = {
+      ...working,
+      status: { state: 'TASK_STATE_COMPLETED', timestamp: a2aTimestamp(this.now()) },
+      artifacts: [artifact],
+    };
+    const events: StreamEvent[] = [
+      { task: working },
+      { statusUpdate: { taskId: task.id, contextId: task.contextId, status: working.status } },
+      { artifactUpdate: { taskId: task.id, contextId: task.contextId, artifact, lastChunk: true } },
+      { statusUpdate: { taskId: task.id, contextId: task.contextId, status: completed.status } },
+    ];
+    return { task: completed, events };
+  }
+
+  private failTask(
+    task: Task,
+    reason: string,
+    detail: string,
+    paymentStatus?: A2APaymentStatus,
+  ): { task: Task; events: StreamEvent[] } {
+    const failed: Task = {
+      ...task,
+      status: {
+        state: 'TASK_STATE_FAILED',
+        message: this.newMessage('ROLE_AGENT', `Task failed: ${reason}`),
+        timestamp: a2aTimestamp(this.now()),
+      },
+    };
+    this.taskStore.update(task.id, {
+      task: failed,
+      taskState: 'TASK_STATE_FAILED',
+      ...(paymentStatus ? { paymentStatus } : {}),
+      detail,
+    });
+    return {
+      task: failed,
+      events: [{ statusUpdate: { taskId: task.id, contextId: task.contextId, status: failed.status } }],
+    };
+  }
+
+  // ── paid-task verification ────────────────────────────────────────────────
+
+  /**
+   * Independent on-chain verification of a facilitator settlement (G1).
+   *
+   * The facilitator's settle response is NEVER sufficient on its own: after
+   * the facilitator reports success, the exact transaction is read back
+   * from Concordium Testnet through the injected ChainVerifier and checked
+   * against the payment that was demanded (the stored requirements) and
+   * the account that signed the payload (the paying agent wallet).
+   *
+   * Checks, in order (all must pass for `{ ok: true }`):
+   *   - the chain can answer for this hash at all (else 'ambiguous');
+   *   - the transaction is finalized (pending → 'ambiguous', rejected → 'mismatch');
+   *   - the finalized transaction did not FAIL on chain;
+   *   - the on-chain sender is the account that signed the payload;
+   *   - the on-chain recipient is the required payTo;
+   *   - the on-chain amount (microCCD) is exactly the required amount;
+   *   - the chain network matches the required network (when reported);
+   *   - the chain sponsor matches the expected fee payer (when reported).
+   * The asset is CCD by construction: preflight pins asset 'CCD' and the
+   * verifier only reads plain CCD transfers, whose amount is microCCD.
+   * The payment binding is the digest: the gate reads the exact tx hash
+   * the facilitator settled for this payload's digest, and the verifier
+   * itself binds the hash — `readTransfer` returns 'unavailable' when the
+   * node's summary hash differs from the queried hash, so a tx hash can
+   * never be silently swapped.
+   *
+   * `kind` decides the task outcome:
+   *   - 'ambiguous' — the outcome is UNKNOWN (no verifier configured, the
+   *     verifier threw, the node cannot answer, the hash is unknown to
+   *     the node, or the tx is not yet finalized). The caller keeps the
+   *     task INPUT_REQUIRED with paymentStatus 'submitted' so the client
+   *     can resubmit the same payload after the evidence exists; the
+   *     facilitator's settle is idempotent on the digest, so resubmission
+   *     never pays twice. The skill is NOT executed. Nothing is
+   *     resubmitted automatically.
+   *   - 'mismatch' — the chain evidence EXISTS but disagrees with the
+   *     demand. The caller FAILS the task with paymentStatus 'failed';
+   *     the facilitator's claim and the chain's evidence are both
+   *     preserved in the durable record so the disagreement can be
+   *     reconciled by digest. The skill is NOT executed.
+   */
+  private async verifyChainSettlement(args: {
+    txHash: string;
+    requirements: PaymentRequirements;
+    expectedSender: string | null;
+    digest: string;
+  }): Promise<
+    | { ok: true; chain: ChainTransferSummary }
+    | { ok: false; kind: 'ambiguous' | 'mismatch'; reason: string; detail: string; chain?: ChainTransferSummary }
+  > {
+    const { txHash, requirements, expectedSender, digest } = args;
+    const evidence = (chain: ChainTransferSummary | undefined): string =>
+      `digest=${digest} tx=${txHash} chain=${chain ? JSON.stringify(chain) : 'none'}`;
+    if (!this.chainVerifier) {
+      return {
+        ok: false,
+        kind: 'ambiguous',
+        reason: 'chain verification unavailable: no chain verifier configured',
+        detail: `chain verification unavailable: no chain verifier configured — a settled payment cannot be confirmed and the paid skill cannot execute until the server is configured with a chain verifier. Resubmit the same signed payload after the server is configured. ${evidence(undefined)}`,
+      };
+    }
+    let chain: ChainTransferSummary;
+    try {
+      chain = await this.chainVerifier.readTransfer(txHash);
+    } catch (e) {
+      // The ChainVerifier contract says "never throws", but a throwing
+      // verifier must fail closed exactly like an unreachable node.
+      return {
+        ok: false,
+        kind: 'ambiguous',
+        reason: 'chain verification unavailable: the verifier threw',
+        detail: `chain verification unavailable: the chain verifier threw (${(e as Error).message}) — outcome unknown, resubmission allowed. ${evidence(undefined)}`,
+      };
+    }
+    if (chain.status === 'unavailable') {
+      return {
+        ok: false,
+        kind: 'ambiguous',
+        reason: 'chain evidence unavailable',
+        detail: `chain evidence unavailable for tx ${txHash}: the node cannot confirm this hash (unreachable, unknown, or malformed) — outcome unknown, resubmission allowed. ${evidence(chain)}`,
+      };
+    }
+    if (chain.status === 'pending') {
+      return {
+        ok: false,
+        kind: 'ambiguous',
+        reason: 'transaction not finalized',
+        detail: `chain reports tx ${txHash} as pending (received/committed, not finalized) — outcome unknown, resubmit after finalization. ${evidence(chain)}`,
+      };
+    }
+    if (chain.status === 'rejected') {
+      return {
+        ok: false,
+        kind: 'mismatch',
+        reason: 'transaction rejected on chain',
+        detail: `chain reports tx ${txHash} as rejected — the settlement is definitively not a successful payment. ${evidence(chain)}`,
+        chain,
+      };
+    }
+    // status === 'finalized' from here.
+    if (chain.failed === true) {
+      return {
+        ok: false,
+        kind: 'mismatch',
+        reason: 'transaction finalized but failed',
+        detail: `chain reports tx ${txHash} as finalized but FAILED — the settlement transferred nothing. ${evidence(chain)}`,
+        chain,
+      };
+    }
+    if (expectedSender === null) {
+      return {
+        ok: false,
+        kind: 'mismatch',
+        reason: 'cannot determine the expected sender from the payment payload',
+        detail: `the signed payment payload carries no sender account, so the on-chain sender cannot be matched to the paying agent wallet. ${evidence(chain)}`,
+        chain,
+      };
+    }
+    if (!chain.sender || chain.sender !== expectedSender) {
+      return {
+        ok: false,
+        kind: 'mismatch',
+        reason: 'sender mismatch',
+        detail: `chain sender ${chain.sender ?? 'unknown'} != expected paying agent wallet ${expectedSender}. ${evidence(chain)}`,
+        chain,
+      };
+    }
+    if (!chain.recipient || chain.recipient !== requirements.payTo) {
+      return {
+        ok: false,
+        kind: 'mismatch',
+        reason: 'recipient mismatch',
+        detail: `chain recipient ${chain.recipient ?? 'unknown'} != required payTo ${requirements.payTo}. ${evidence(chain)}`,
+        chain,
+      };
+    }
+    if (chain.amount === undefined || String(chain.amount) !== String(requirements.amount)) {
+      return {
+        ok: false,
+        kind: 'mismatch',
+        reason: 'amount mismatch',
+        detail: `chain amount ${chain.amount ?? 'unknown'} != required amount ${requirements.amount} microCCD. ${evidence(chain)}`,
+        chain,
+      };
+    }
+    if (chain.network !== undefined && chain.network !== requirements.network) {
+      return {
+        ok: false,
+        kind: 'mismatch',
+        reason: 'network mismatch',
+        detail: `chain network ${chain.network} != required network ${requirements.network}. ${evidence(chain)}`,
+        chain,
+      };
+    }
+    if (chain.sponsor !== undefined && this.feePayer !== null && chain.sponsor !== this.feePayer) {
+      return {
+        ok: false,
+        kind: 'mismatch',
+        reason: 'sponsor mismatch',
+        detail: `chain sponsor ${chain.sponsor} != expected fee payer ${this.feePayer}. ${evidence(chain)}`,
+        chain,
+      };
+    }
+    return { ok: true, chain };
+  }
+
+  /**
+   * Verify a submitted payment and, on success, execute the skill.
+   * Returns the final task + the stream events. A settle THROW is ambiguous:
+   * the task stays INPUT_REQUIRED (paymentStatus 'submitted') so the client
+   * can resubmit the same payload — it is NOT marked failed on an ambiguous
+   * outcome. A definitive refusal (preflight / verify / settle failure
+   * response) fails the task. After a successful settle, the payment is
+   * INDEPENDENTLY verified on chain (see verifyChainSettlement) before it
+   * is recorded as settled or the skill executes: missing / unavailable /
+   * not-yet-finalized chain evidence keeps the task INPUT_REQUIRED
+   * (outcome unknown), and chain evidence that disagrees with the demand
+   * fails the task with both sides' evidence preserved.
+   */
+  private async verifyPaymentAndExecute(
+    task: Task,
+    payload: PaymentPayload,
+    callerAgentId: string,
+    callerWalletId: string | null,
+  ): Promise<{ task: Task; events: StreamEvent[]; ambiguous: boolean }> {
+    const record = this.taskStore.get(task.id);
+    const requirementsJson = record?.requirementsJson ?? null;
+    if (!requirementsJson) {
+      const failed = this.failTask(task, 'payment verification unavailable', 'no offered requirements stored', 'failed');
+      return { ...failed, ambiguous: false };
+    }
+    let requirements: PaymentRequirements;
+    try {
+      requirements = JSON.parse(requirementsJson) as PaymentRequirements;
+    } catch {
+      const failed = this.failTask(task, 'payment verification unavailable', 'stored requirements unparseable', 'failed');
+      return { ...failed, ambiguous: false };
+    }
+
+    const pre = preflightPaymentPayload(payload, requirements, this.nowSeconds());
+    if (!pre.ok) {
+      const failed = this.failTask(task, `payment invalid: ${pre.reason}`, `preflight refused: ${pre.reason}`, 'failed');
+      return { ...failed, ambiguous: false };
+    }
+
+    let verify: Awaited<ReturnType<ConsumerFacilitator['verify']>>;
+    try {
+      verify = await this.facilitator.verify(payload, requirements);
+    } catch (e) {
+      const failed = this.failTask(
+        task,
+        `payment verification failed: ${(e as Error).message}`,
+        `facilitator verify threw: ${(e as Error).message}`,
+        'failed',
+      );
+      return { ...failed, ambiguous: false };
+    }
+    if (!verify?.isValid) {
+      const reason = `payment invalid: ${verify?.invalidReason ?? 'unknown'}${verify?.invalidMessage ? ` — ${verify.invalidMessage}` : ''}`;
+      const failed = this.failTask(task, reason, `facilitator verify rejected: ${verify?.invalidReason ?? 'unknown'}`, 'failed');
+      return { ...failed, ambiguous: false };
+    }
+
+    const attribution =
+      callerAgentId !== 'unknown' && callerWalletId
+        ? { agentId: callerAgentId, walletId: callerWalletId }
+        : undefined;
+    let settle: Awaited<ReturnType<ConsumerFacilitator['settle']>>;
+    try {
+      settle = attribution
+        ? await this.facilitator.settle(payload, requirements, { attribution })
+        : await this.facilitator.settle(payload, requirements);
+    } catch (e) {
+      // Ambiguous: the facilitator may have settled after the client stopped
+      // waiting. Leave the task INPUT_REQUIRED so the client can resubmit the
+      // same payload (the facilitator's settle is idempotent on the digest).
+      this.taskStore.update(task.id, {
+        task,
+        taskState: 'TASK_STATE_INPUT_REQUIRED',
+        paymentStatus: 'submitted',
+        detail: `settle threw (ambiguous, resubmission allowed): ${(e as Error).message}`,
+      });
+      const waiting: Task = {
+        ...task,
+        status: {
+          state: 'TASK_STATE_INPUT_REQUIRED',
+          message: this.newMessage(
+            'ROLE_AGENT',
+            'Payment verification is ambiguous — the settlement outcome is unknown. Resubmit the same signed payload to verify again; do not pay twice.',
+          ),
+          timestamp: a2aTimestamp(this.now()),
+        },
+      };
+      return { task: waiting, events: [{ task: waiting }], ambiguous: true };
+    }
+    if (!settle?.success) {
+      const reason = `settlement failed: ${settle?.errorReason ?? 'unknown'}${settle?.errorMessage ? ` — ${settle.errorMessage}` : ''}`;
+      const failed = this.failTask(task, reason, `facilitator settle refused: ${settle?.errorReason ?? 'unknown'}`, 'failed');
+      return { ...failed, ambiguous: false };
+    }
+    if (!settle.transaction) {
+      const failed = this.failTask(
+        task,
+        'settlement reported success but returned no transaction hash',
+        'settle success without transaction hash',
+        'failed',
+      );
+      return { ...failed, ambiguous: false };
+    }
+
+    const digest = a2aPaymentDigest(payload);
+    const settledAt = a2aTimestamp(this.now());
+    // Resolve the block from the facilitator's stored record when available.
+    let block: number | null = null;
+    let attributionChecked = false;
+    try {
+      if (this.facilitator.getPaymentDetail) {
+        const detail = await this.facilitator.getPaymentDetail(digest);
+        if (detail.status === 200 && isRecord(detail.body)) {
+          const body = detail.body as Record<string, unknown>;
+          if (typeof body['block'] === 'number') block = body['block'];
+          const recAgent = body['agentId'];
+          const recWallet = body['walletId'];
+          if (typeof recAgent === 'string' && typeof recWallet === 'string' && attribution) {
+            attributionChecked = true;
+            if (recAgent !== attribution.agentId || recWallet !== attribution.walletId) {
+              const failed = this.failTask(
+                task,
+                'settlement attribution mismatch',
+                `facilitator record attributes the payment to ${recAgent}/${recWallet}, not the asserted caller`,
+                'failed',
+              );
+              return { ...failed, ambiguous: false };
+            }
+          }
+        }
+      }
+    } catch {
+      // The detail read is best-effort evidence enrichment; the settle
+      // response already proves the settlement. Block stays null.
+      block = null;
+    }
+
+    // INDEPENDENT on-chain verification (G1): the facilitator's settle
+    // response is never sufficient on its own. The exact transaction is
+    // read back from Concordium Testnet and checked against the demanded
+    // payment and the account that signed the payload. No payment is
+    // recorded as finalized and no paid skill executes until this gate
+    // passes.
+    const expectedSender = senderOfEnvelope(payload);
+    const chainGate = await this.verifyChainSettlement({
+      txHash: settle.transaction,
+      requirements,
+      expectedSender,
+      digest,
+    });
+    if (!chainGate.ok) {
+      if (chainGate.kind === 'ambiguous') {
+        // Outcome unknown: keep the task INPUT_REQUIRED with the
+        // facilitator's settle evidence preserved, so the client can
+        // resubmit the same payload after the evidence exists. The
+        // facilitator's settle is idempotent on the digest, so
+        // resubmission never pays twice. Never resubmit automatically.
+        const waiting: Task = {
+          ...task,
+          status: {
+            state: 'TASK_STATE_INPUT_REQUIRED',
+            message: this.newMessage(
+              'ROLE_AGENT',
+              'Payment verification is ambiguous — the settlement cannot be confirmed on chain yet. Resubmit the same signed payload to verify again; do not pay twice.',
+            ),
+            timestamp: a2aTimestamp(this.now()),
+          },
+        };
+        this.taskStore.update(task.id, {
+          task: waiting,
+          taskState: 'TASK_STATE_INPUT_REQUIRED',
+          paymentStatus: 'submitted',
+          paymentDigest: digest,
+          txHash: settle.transaction,
+          block,
+          facilitatorRecordRef: digest,
+          detail: `chain verification ambiguous (outcome_unknown): ${chainGate.detail}`,
+        });
+        return { task: waiting, events: [{ task: waiting }], ambiguous: true };
+      }
+      // Definitive disagreement: the chain evidence exists but is not the
+      // demanded payment. Fail the task, preserve BOTH the facilitator's
+      // claim and the chain's evidence for reconciliation by digest.
+      this.taskStore.recordPayment(task.id, {
+        paymentStatus: 'failed',
+        paymentDigest: digest,
+        txHash: settle.transaction,
+        block,
+        facilitatorRecordRef: digest,
+        detail: `chain verification mismatch: ${chainGate.detail}`,
+      });
+      const failed = this.failTask(
+        task,
+        `payment does not match the chain evidence: ${chainGate.reason}`,
+        `chain verification mismatch: ${chainGate.detail}`,
+        'failed',
+      );
+      return { ...failed, ambiguous: false };
+    }
+    const chain = chainGate.chain;
+    const chainEvidence = `chain verified: finalized sender=${chain.sender} recipient=${chain.recipient} amount=${chain.amount} network=${chain.network ?? requirements.network}${chain.sponsor ? ` sponsor=${chain.sponsor}` : ''}${chain.blockHash ? ` blockHash=${chain.blockHash}` : ''}`;
+
+    const receipt: X402PaymentReceipt = {
+      paymentDigest: digest,
+      transaction: settle.transaction,
+      block,
+      amount: requirements.amount,
+      asset: requirements.asset,
+      payTo: requirements.payTo,
+      network: requirements.network,
+      settledAt,
+      facilitatorRecordRef: digest,
+      ...(chain.blockHash ? { chainBlockHash: chain.blockHash } : {}),
+    };
+    this.taskStore.recordPayment(task.id, {
+      paymentStatus: 'settled',
+      paymentDigest: digest,
+      txHash: settle.transaction,
+      block,
+      facilitatorRecordRef: digest,
+      detail: `settled tx=${settle.transaction}${attributionChecked ? ' (attribution cross-checked)' : ' (attribution check skipped: detail unavailable)'} — ${chainEvidence}`,
+    });
+
+    const skillId = this.taskStore.get(task.id)?.skillId ?? 'echo';
+    // The skill input is the FIRST user message (the one that created the
+    // task) — not the payment-submitted resubmission, whose text is only a
+    // payment acknowledgement and must not pollute the input.
+    const firstUser = (task.history ?? []).find((m) => m.role === 'ROLE_USER');
+    const inputText = firstUser ? partText(firstUser.parts) : '';
+    const { task: completed, events } = this.executeSkill(task, skillId, inputText);
+    // The receipts ride on the final task's status message metadata (a2a-x402 §5.2 step 6).
+    const withReceipts: Task = {
+      ...completed,
+      status: {
+        ...completed.status,
+        message: this.newMessage('ROLE_AGENT', `${getA2ASkill(skillId)?.name ?? skillId} completed — payment settled on Concordium Testnet.`, {
+          'x402.payment.status': 'payment-submitted',
+          'x402.payment.receipts': [receipt],
+        }),
+      },
+    };
+    this.taskStore.update(task.id, {
+      task: withReceipts,
+      taskState: 'TASK_STATE_COMPLETED',
+      paymentStatus: 'settled',
+      detail: `skill ${skillId} completed after settlement tx=${settle.transaction} (${chainEvidence})`,
+    });
+    return { task: withReceipts, events, ambiguous: false };
+  }
+
+  // ── SendMessage ───────────────────────────────────────────────────────────
+
+  private async processSendMessage(
+    params: SendMessageParams,
+  ): Promise<{ task: Task; events: StreamEvent[] }> {
+    const message = params.message;
+    const metadata = message.metadata ?? {};
+    const skillId = typeof metadata[A2A_SKILL_ID_KEY] === 'string' ? (metadata[A2A_SKILL_ID_KEY] as string) : 'echo';
+    const callerAgentId =
+      typeof metadata[A2A_CALLER_AGENT_ID_KEY] === 'string' ? (metadata[A2A_CALLER_AGENT_ID_KEY] as string) : 'unknown';
+    const callerWalletId =
+      typeof metadata[A2A_CALLER_WALLET_ID_KEY] === 'string' ? (metadata[A2A_CALLER_WALLET_ID_KEY] as string) : null;
+
+    // Continuation of an existing task.
+    if (typeof message.taskId === 'string' && message.taskId.length > 0) {
+      const record = this.taskStore.get(message.taskId);
+      if (!record) throw Object.assign(new Error(`task not found: ${message.taskId}`), { code: A2A_ERRORS.TASK_NOT_FOUND });
+      const task = this.taskStore.taskOf(record);
+      if (!task) throw new Error(`stored task ${message.taskId} is corrupt`);
+      if (isTerminalTaskState(task.status.state)) {
+        throw Object.assign(new Error(`task ${message.taskId} is in terminal state ${task.status.state} and cannot accept further messages`), {
+          code: A2A_ERRORS.INVALID_PARAMS,
+        });
+      }
+      const history = [...(task.history ?? []), message];
+      const withHistory: Task = { ...task, history };
+
+      const rejected = parsePaymentRejected(metadata);
+      if (rejected) {
+        const failed = this.failTask(
+          { ...withHistory, status: task.status },
+          `payment rejected by the caller: ${rejected.reason}`,
+          `caller rejected the payment: ${rejected.reason}`,
+          'failed',
+        );
+        return failed;
+      }
+
+      const submitted = parsePaymentSubmitted(metadata);
+      if (submitted) {
+        // A payment submission is accepted while the task awaits payment.
+        // paymentStatus 'required' = never submitted; 'submitted' = a
+        // previous submission ended ambiguously (settle threw, or the
+        // chain evidence was missing / not yet finalized) and the client
+        // is resubmitting the same payload so the server can verify it
+        // again. The facilitator's settle is idempotent on the digest,
+        // so a resubmission never pays twice. (Before the chain gate,
+        // this guard only accepted 'required', which rejected exactly
+        // the resubmissions the ambiguity handling promises — the gate
+        // exposed that the resubmission contract was unenforceable.)
+        if (task.status.state !== 'TASK_STATE_INPUT_REQUIRED' || (record.paymentStatus !== 'required' && record.paymentStatus !== 'submitted')) {
+          throw Object.assign(new Error(`task ${message.taskId} is not awaiting payment (state ${task.status.state}, payment ${record.paymentStatus})`), {
+            code: A2A_ERRORS.INVALID_PARAMS,
+          });
+        }
+        this.taskStore.update(task.id, { task: withHistory, detail: 'payment payload submitted by the caller', paymentStatus: 'submitted' });
+        const verified = await this.verifyPaymentAndExecute(withHistory, submitted.payload, callerAgentId, callerWalletId);
+        return { task: verified.task, events: verified.events };
+      }
+
+      // Any other message on an interrupted task: record it, stay interrupted.
+      this.taskStore.update(task.id, { task: withHistory, detail: 'message recorded; task still awaiting input' });
+      return { task: withHistory, events: [{ task: withHistory }] };
+    }
+
+    // New task.
+    const skill = getA2ASkill(skillId);
+    const taskId = randomUUID();
+    const contextId = message.contextId ?? randomUUID();
+    const baseTask: Task = {
+      id: taskId,
+      contextId,
+      status: { state: 'TASK_STATE_SUBMITTED', timestamp: a2aTimestamp(this.now()) },
+      history: [message],
+    };
+    if (!skill) {
+      const rejected: Task = {
+        ...baseTask,
+        status: {
+          state: 'TASK_STATE_REJECTED',
+          message: this.newMessage('ROLE_AGENT', `Unknown skill "${skillId}". Available skills: echo (free), reverse_text (paid, 1 µCCD).`),
+          timestamp: a2aTimestamp(this.now()),
+        },
+      };
+      this.taskStore.create({
+        task: rejected,
+        callerAgentId,
+        providerAgentId: this.agentId,
+        walletId: callerWalletId,
+        skillId,
+        paymentStatus: 'not_required',
+      });
+      return { task: rejected, events: [{ task: rejected }] };
+    }
+
+    if (!isPaidSkill(skill)) {
+      // Free skill: execute immediately. No payment step is ever offered.
+      this.taskStore.create({
+        task: baseTask,
+        callerAgentId,
+        providerAgentId: this.agentId,
+        walletId: callerWalletId,
+        skillId,
+        paymentStatus: 'not_required',
+      });
+      const inputText = partText(message.parts);
+      const { task: completed, events } = this.executeSkill(baseTask, skill.id, inputText);
+      this.taskStore.update(taskId, { task: completed, taskState: 'TASK_STATE_COMPLETED', detail: `skill ${skill.id} completed (free)` });
+      return { task: completed, events: [{ task: baseTask }, ...events] };
+    }
+
+    // Paid skill: demand payment before executing.
+    if (!this.payTo || !this.feePayer) {
+      const failed: Task = {
+        ...baseTask,
+        status: {
+          state: 'TASK_STATE_FAILED',
+          message: this.newMessage('ROLE_AGENT', `Paid skill "${skill.id}" is unavailable: the provider agent has no funded on-chain account or no facilitator sponsor configured. No payment was requested.`),
+          timestamp: a2aTimestamp(this.now()),
+        },
+      };
+      this.taskStore.create({
+        task: failed,
+        callerAgentId,
+        providerAgentId: this.agentId,
+        walletId: callerWalletId,
+        skillId,
+        paymentStatus: 'failed',
+      });
+      return { task: failed, events: [{ task: failed }] };
+    }
+    let requirements: PaymentRequirements;
+    try {
+      requirements = buildPaymentRequirements({
+        payTo: this.payTo,
+        amountMicroCcd: skill.priceMicroCcd as string,
+        resourceUrl: this.taskResourceUrl(taskId),
+        network: this.network,
+        feePayer: this.feePayer,
+        maxTimeoutSeconds: DEFAULT_MAX_TIMEOUT_SECONDS,
+      });
+    } catch (e) {
+      const failed: Task = {
+        ...baseTask,
+        status: {
+          state: 'TASK_STATE_FAILED',
+          message: this.newMessage('ROLE_AGENT', `Paid skill "${skill.id}" is unavailable: ${(e as Error).message}. No payment was requested.`),
+          timestamp: a2aTimestamp(this.now()),
+        },
+      };
+      this.taskStore.create({
+        task: failed,
+        callerAgentId,
+        providerAgentId: this.agentId,
+        walletId: callerWalletId,
+        skillId,
+        paymentStatus: 'failed',
+      });
+      return { task: failed, events: [{ task: failed }] };
+    }
+    const awaiting: Task = {
+      ...baseTask,
+      status: {
+        state: 'TASK_STATE_INPUT_REQUIRED',
+        message: this.newMessage(
+          'ROLE_AGENT',
+          `Payment is required: ${skill.priceMicroCcd} µCCD to ${this.payTo} (x402, exact scheme, Concordium Testnet). Pay with your dedicated agent wallet, then resubmit the signed payment payload with the same task id.`,
+          buildPaymentRequiredMetadata(requirements),
+        ),
+        timestamp: a2aTimestamp(this.now()),
+      },
+    };
+    this.taskStore.create({
+      task: awaiting,
+      callerAgentId,
+      providerAgentId: this.agentId,
+      walletId: callerWalletId,
+      skillId,
+      paymentStatus: 'required',
+      requirementsJson: JSON.stringify(requirements),
+    });
+    return { task: awaiting, events: [{ task: awaiting }] };
+  }
+
+  // ── JSON-RPC dispatch ─────────────────────────────────────────────────────
+
+  private async dispatch(req: JsonRpcRequest): Promise<JsonRpcResponse> {
+    const id = req.id ?? null;
+    try {
+      switch (req.method) {
+        case 'SendMessage': {
+          const problem = validateMessage((req.params as SendMessageParams | undefined)?.message);
+          if (problem) return rpcError(id, A2A_ERRORS.INVALID_PARAMS, problem);
+          const { task } = await this.processSendMessage(req.params as SendMessageParams);
+          return rpcResult(id, { task });
+        }
+        case 'GetTask': {
+          const params = req.params as { id?: unknown } | undefined;
+          if (typeof params?.id !== 'string' || params.id.length === 0) {
+            return rpcError(id, A2A_ERRORS.INVALID_PARAMS, 'GetTask requires params.id');
+          }
+          const record = this.taskStore.get(params.id);
+          if (!record) {
+            return rpcError(id, A2A_ERRORS.TASK_NOT_FOUND, `task not found: ${params.id}`, errorInfo('TASK_NOT_FOUND'));
+          }
+          const task = this.taskStore.taskOf(record);
+          if (!task) return rpcError(id, A2A_ERRORS.INTERNAL_ERROR, `stored task ${params.id} is corrupt`);
+          return rpcResult(id, task);
+        }
+        case 'ListTasks': {
+          const params = (req.params ?? {}) as { contextId?: string; status?: TaskState; pageSize?: number; pageToken?: string };
+          const pageSize = Math.min(Math.max(typeof params.pageSize === 'number' ? params.pageSize : 50, 1), 200);
+          const offset = params.pageToken ? Number.parseInt(params.pageToken, 10) : 0;
+          const safeOffset = Number.isSafeInteger(offset) && offset >= 0 ? offset : 0;
+          // The official @a2a-js/sdk serialises an unset status filter as
+          // "UNRECOGNIZED" (and the proto zero value is TASK_STATE_UNSPECIFIED).
+          // Both mean "no filter" — filtering literally on them would return
+          // zero tasks for the SDK's default listTasks({}) call. The cast is
+          // needed because 'UNRECOGNIZED' is not a member of TaskState.
+          const statusFilter =
+            (params.status as string) === 'UNRECOGNIZED' || params.status === 'TASK_STATE_UNSPECIFIED'
+              ? undefined
+              : params.status;
+          const { records, total } = this.taskStore.list({
+            contextId: params.contextId,
+            taskState: statusFilter,
+            limit: pageSize,
+            offset: safeOffset,
+          });
+          const tasks: Task[] = [];
+          for (const r of records) {
+            const t = this.taskStore.taskOf(r);
+            if (t) tasks.push(t);
+          }
+          const result: ListTasksResult = {
+            tasks,
+            pageSize,
+            totalSize: total,
+            ...(safeOffset + pageSize < total ? { nextPageToken: String(safeOffset + pageSize) } : {}),
+          };
+          return rpcResult(id, result);
+        }
+        case 'CancelTask': {
+          const params = req.params as { id?: unknown } | undefined;
+          if (typeof params?.id !== 'string' || params.id.length === 0) {
+            return rpcError(id, A2A_ERRORS.INVALID_PARAMS, 'CancelTask requires params.id');
+          }
+          const record = this.taskStore.get(params.id);
+          if (!record) {
+            return rpcError(id, A2A_ERRORS.TASK_NOT_FOUND, `task not found: ${params.id}`, errorInfo('TASK_NOT_FOUND'));
+          }
+          const task = this.taskStore.taskOf(record);
+          if (!task) return rpcError(id, A2A_ERRORS.INTERNAL_ERROR, `stored task ${params.id} is corrupt`);
+          if (isTerminalTaskState(task.status.state)) {
+            return rpcError(id, A2A_ERRORS.TASK_NOT_CANCELABLE, `task ${params.id} is already ${task.status.state}`, errorInfo('TASK_NOT_CANCELABLE'));
+          }
+          const canceled: Task = {
+            ...task,
+            status: {
+              state: 'TASK_STATE_CANCELED',
+              message: this.newMessage('ROLE_AGENT', 'Task canceled by the client.'),
+              timestamp: a2aTimestamp(this.now()),
+            },
+          };
+          this.taskStore.update(params.id, {
+            task: canceled,
+            taskState: 'TASK_STATE_CANCELED',
+            detail: 'canceled by the client (a settled payment, if any, remains recorded with the facilitator)',
+          });
+          return rpcResult(id, canceled);
+        }
+        case 'GetExtendedAgentCard':
+          return rpcError(id, A2A_ERRORS.UNSUPPORTED_OPERATION, 'extended agent card is not configured', errorInfo('EXTENDED_AGENT_CARD_NOT_CONFIGURED'));
+        case 'CreateTaskPushNotificationConfig':
+        case 'GetTaskPushNotificationConfig':
+        case 'ListTaskPushNotificationConfigs':
+        case 'DeleteTaskPushNotificationConfig':
+          return rpcError(id, A2A_ERRORS.PUSH_NOTIFICATION_NOT_SUPPORTED, 'push notifications are not supported by this agent', errorInfo('PUSH_NOTIFICATION_NOT_SUPPORTED'));
+        default:
+          return rpcError(id, A2A_ERRORS.METHOD_NOT_FOUND, `method not found: ${req.method}`);
+      }
+    } catch (e) {
+      const code = (e as { code?: unknown })?.code;
+      if (typeof code === 'number') {
+        return rpcError(id, code, (e as Error).message);
+      }
+      return rpcError(id, A2A_ERRORS.INTERNAL_ERROR, (e as Error).message ?? 'internal error');
+    }
+  }
+
+  private async dispatchStreaming(
+    req: JsonRpcRequest,
+    send: (event: StreamEvent) => void,
+  ): Promise<JsonRpcResponse | null> {
+    // SendStreamingMessage and SubscribeToTask share the SSE path.
+    if (req.method === 'SubscribeToTask') {
+      const params = req.params as { id?: unknown } | undefined;
+      if (typeof params?.id !== 'string' || params.id.length === 0) {
+        return rpcError(req.id ?? null, A2A_ERRORS.INVALID_PARAMS, 'SubscribeToTask requires params.id');
+      }
+      const record = this.taskStore.get(params.id);
+      if (!record) {
+        return rpcError(req.id ?? null, A2A_ERRORS.TASK_NOT_FOUND, `task not found: ${params.id}`, errorInfo('TASK_NOT_FOUND'));
+      }
+      const task = this.taskStore.taskOf(record);
+      if (!task) return rpcError(req.id ?? null, A2A_ERRORS.INTERNAL_ERROR, `stored task ${params.id} is corrupt`);
+      if (isTerminalTaskState(task.status.state)) {
+        return rpcError(req.id ?? null, A2A_ERRORS.UNSUPPORTED_OPERATION, `task ${params.id} is already ${task.status.state}`, errorInfo('UNSUPPORTED_OPERATION'));
+      }
+      send({ task });
+      return null; // stream closes after the current task (no live push bus)
+    }
+    if (req.method !== 'SendStreamingMessage') {
+      return rpcError(req.id ?? null, A2A_ERRORS.METHOD_NOT_FOUND, `method not found: ${req.method}`);
+    }
+    const problem = validateMessage((req.params as SendMessageParams | undefined)?.message);
+    if (problem) return rpcError(req.id ?? null, A2A_ERRORS.INVALID_PARAMS, problem);
+    try {
+      const { events } = await this.processSendMessage(req.params as SendMessageParams);
+      for (const event of events) send(event);
+      return null;
+    } catch (e) {
+      const code = (e as { code?: unknown })?.code;
+      if (typeof code === 'number') return rpcError(req.id ?? null, code, (e as Error).message);
+      return rpcError(req.id ?? null, A2A_ERRORS.INTERNAL_ERROR, (e as Error).message ?? 'internal error');
+    }
+  }
+
+  // ── HTTP layer ────────────────────────────────────────────────────────────
+
+  private async readJsonBody(req: IncomingMessage): Promise<unknown> {
+    const chunks: Buffer[] = [];
+    let total = 0;
+    for await (const chunk of req) {
+      const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk as string);
+      total += buf.length;
+      if (total > MAX_JSON_BODY_BYTES) throw new Error('request body exceeds 1 MiB');
+      chunks.push(buf);
+    }
+    const text = Buffer.concat(chunks).toString('utf8');
+    if (text.trim().length === 0) throw new Error('empty request body');
+    return JSON.parse(text);
+  }
+
+  private sendJson(res: ServerResponse, status: number, body: unknown, headers: Record<string, string> = {}): void {
+    sendJson(res, status, body, headers);
+  }
+
+  private sendSseEvent(res: ServerResponse, payload: unknown): void {
+    res.write(`data: ${JSON.stringify(payload)}\n\n`);
+  }
+
+  /** node:http request listener. Returns true when the request was handled. */
+  readonly requestListener = (req: IncomingMessage, res: ServerResponse): void => {
+    void this.handle(req, res).catch((e) => {
+      if (!res.headersSent) this.sendJson(res, 500, { ok: false, error: 'internal_error', message: (e as Error).message });
+      else {
+        try {
+          res.end();
+        } catch {
+          /* already closed */
+        }
+      }
+    });
+  };
+
+  private async handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    const url = new URL(req.url ?? '/', 'http://127.0.0.1');
+    const path = url.pathname;
+
+    // AgentCard discovery (per-agent well-known path; never the root CIS-8004 path).
+    if (req.method === 'GET' && path === `${this.basePath}/.well-known/agent-card.json`) {
+      res.writeHead(200, {
+        'content-type': 'application/json',
+        'cache-control': 'max-age=300',
+        etag: this.cardEtag,
+        'a2a-version': '1.0',
+      });
+      res.end(this.cardJson);
+      return;
+    }
+
+    // AgentTrust durable-task read API (shared with the pairing-server mount).
+    if (this.tasksHandler(req, res)) return;
+
+    // JSON-RPC 2.0 (+ SSE streaming).
+    if (req.method === 'POST' && path === `${this.basePath}/jsonrpc`) {
+      const contentType = String(req.headers['content-type'] ?? '');
+      if (!contentType.startsWith('application/json')) {
+        this.sendJson(res, 400, rpcError(null, A2A_ERRORS.INVALID_REQUEST, 'Content-Type must be application/json'));
+        return;
+      }
+      const version = req.headers['a2a-version'];
+      if (typeof version === 'string' && version !== '1.0') {
+        this.sendJson(res, 400, rpcError(null, A2A_ERRORS.INTERNAL_ERROR, `unsupported A2A-Version: ${version}`));
+        return;
+      }
+      let body: unknown;
+      try {
+        body = await this.readJsonBody(req);
+      } catch (e) {
+        this.sendJson(res, 400, rpcError(null, A2A_ERRORS.PARSE_ERROR, `invalid JSON: ${(e as Error).message}`));
+        return;
+      }
+      if (!isRecord(body) || body['jsonrpc'] !== '2.0' || typeof body['method'] !== 'string') {
+        this.sendJson(res, 400, rpcError(null, A2A_ERRORS.INVALID_REQUEST, 'request must be a JSON-RPC 2.0 object with a method'));
+        return;
+      }
+      const rpcReq = body as unknown as JsonRpcRequest;
+      const isStreaming = rpcReq.method === 'SendStreamingMessage' || rpcReq.method === 'SubscribeToTask';
+      if (!isStreaming) {
+        const response = await this.dispatch(rpcReq);
+        this.sendJson(res, 200, response);
+        return;
+      }
+      res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache', connection: 'keep-alive' });
+      const send = (event: StreamEvent): void => {
+        this.sendSseEvent(res, { jsonrpc: '2.0', id: rpcReq.id ?? null, result: event });
+      };
+      const error = await this.dispatchStreaming(rpcReq, send);
+      if (error) {
+        this.sendSseEvent(res, error);
+      }
+      res.end();
+      return;
+    }
+
+    this.sendJson(res, 404, { ok: false, error: 'not_found', path });
+  }
+}
+
+/** Build an A2AServer for one provider agent (convenience constructor). */
+export function createA2AServer(opts: A2AServerOptions): A2AServer {
+  return new A2AServer(opts);
+}

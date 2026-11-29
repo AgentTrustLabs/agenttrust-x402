@@ -24,7 +24,7 @@ import type { PaymentRequirements } from '@x402/core/types';
 const CAIP2 = 'ccd:4221332d34e1694168c2a0c0b3fd0f27';
 const OTHER_NETWORK = 'ccd:9dd9ca4d19e9393877d2c44b70f89acb';
 const SENDER = '4dWn8miA4PB7qE7mQpAPtG71JNWz5BBsNJPuq98znRF5evZg4d';
-const RECIPIENT = '3dX7PEbUkmarXKhPo6HwRK6YWZtmAgJdDRt5UELd7k63AsUwUB';
+const RECIPIENT = '4MyVHYbRkAU6fqQsoSDzni6mrVz1KEvhDJoMVmDmrCgPBD8b7S';
 const OTHER_RECIPIENT = '3whdieGHx43KKRwQYbC5pAUdmWZ61B7yreNRU9i36MtdCvajR8';
 
 const tests: Array<[string, () => Promise<void> | void]> = [];
@@ -213,6 +213,27 @@ test('07. daily spending limit is enforced', async () => {
   const b = m.checkAndReserve({ walletAddress: SENDER, agentId: 'agent-1', network: CAIP2, recipient: RECIPIENT, amountMicroCcd: '500' });
   eq(b.ok, false, 'second exceeds daily');
   eq((b as { reason: string }).reason, 'daily_limit_exceeded', 'reason');
+});
+
+test('07b. isPaymentAllowed can exclude one reservation (signing re-check)', async () => {
+  // The payment pipeline reserves before signing, and signDigest re-checks
+  // the permission. Without the exclusion the re-check counts this
+  // payment's own reservation twice and refuses a payment that exactly
+  // fills the daily limit.
+  const m = new PermissionManager({ now: () => 1_000_000_000_000 });
+  await grant(m, { limits: { perTxMicroCcd: null, dailyMicroCcd: 1000n, periodMicroCcd: null, periodSeconds: null } });
+  const a = m.checkAndReserve({ walletAddress: SENDER, agentId: 'agent-1', network: CAIP2, recipient: RECIPIENT, amountMicroCcd: '1000' });
+  eq(a.ok, true, 'reserve the full daily limit');
+  const id = (a as { reservationId: string }).reservationId;
+  const plain = m.isPaymentAllowed({ walletAddress: SENDER, agentId: 'agent-1', network: CAIP2, recipient: RECIPIENT, amountMicroCcd: '1000' });
+  eq(plain.ok, false, 're-check without exclusion double-counts');
+  eq((plain as { reason: string }).reason, 'daily_limit_exceeded', 'reason');
+  const excluded = m.isPaymentAllowed({ walletAddress: SENDER, agentId: 'agent-1', network: CAIP2, recipient: RECIPIENT, amountMicroCcd: '1000', excludeReservationId: id });
+  eq(excluded.ok, true, 're-check with exclusion passes');
+  // The exclusion covers only the named reservation: a second, different
+  // payment of the same amount is still refused.
+  const other = m.isPaymentAllowed({ walletAddress: SENDER, agentId: 'agent-1', network: CAIP2, recipient: RECIPIENT, amountMicroCcd: '1000', excludeReservationId: 'no-such-reservation' });
+  eq(other.ok, false, 'unknown exclusion changes nothing');
 });
 
 test('08. period spending limit is enforced', async () => {

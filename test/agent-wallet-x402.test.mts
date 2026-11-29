@@ -136,11 +136,13 @@ async function buildStack(opts: StackOpts = {}) {
 
   // The wallet executor expects a complete x402 payload; the provider executor
   // wraps its factory output inside `payload`, so it needs the inner body only.
+  // Both factories return the rich build result `{ ok, payload }`.
   const providerPayload = async (_reqs: unknown) => ({
-    signedTransaction: { version: 1, header: { sender: SENDER, expiry: 1_000_000_500 } },
+    ok: true,
+    payload: { signedTransaction: { version: 1, header: { sender: SENDER, expiry: 1_000_000_500 } } },
   });
-  const walletPayload = async (reqs: unknown) => ({
-    x402Version: 2, accepted: reqs,
+  const walletPayload = async (_reqs: unknown) => ({
+    ok: true,
     payload: { signedTransaction: { version: 1, header: { sender: SENDER, expiry: 1_000_000_500 } } },
   });
 

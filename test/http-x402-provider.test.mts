@@ -13,7 +13,7 @@ import { buildPaymentRequirements, buildPaymentRequired, preflightPaymentPayload
 const CAIP2 = 'ccd:4221332d34e1694168c2a0c0b3fd0f27';
 const SENDER = '4dWn8miA4PB7qE7mQpAPtG71JNWz5BBsNJPuq98znRF5evZg4d';
 const SPONSOR = '3xRV448QMiTDyeAdiS9FfzZLWFUnKqTJZ2bx2aNd44zksrSxUK';
-const RECIPIENT = '3dX7PEbUkmarXKhPo6HwRK6YWZtmAgJdDRt5UELd7k63AsUwUB';
+const RECIPIENT = '4MyVHYbRkAU6fqQsoSDzni6mrVz1KEvhDJoMVmDmrCgPBD8b7S';
 const RESOURCE_URL = 'http://127.0.0.1/protected';
 const HASH = 'ab'.repeat(32);
 
@@ -241,6 +241,44 @@ test('21. two different request ids sharing one hash are rejected', async () => 
   eq(a.status, 200, 'first');
   const b = await p.handlePayment(JSON.stringify(payload({ requestId: 'r2' })));
   eq(b.status, 409, 'second must be replay');
+});
+
+test('22. envelope attribution is threaded to the facilitator settle call', async () => {
+  const seen: Array<unknown> = [];
+  const p = makeProvider({
+    facilitator: {
+      verify: async () => ({ isValid: true }),
+      settle: async (_payload: unknown, _reqs: unknown, opts?: unknown) => {
+        seen.push(opts);
+        return { success: true, transaction: HASH, network: CAIP2 };
+      },
+    },
+  });
+  const out = await p.handlePayment(JSON.stringify(payload({ agentId: 'agent-1', walletId: 'wlt_1' })));
+  eq(out.status, 200, 'status');
+  eq(seen.length, 1, 'settle called once');
+  const att = (seen[0] as { attribution: { agentId?: string; walletId?: string } }).attribution;
+  eq(att.agentId, 'agent-1', 'agentId threaded');
+  eq(att.walletId, 'wlt_1', 'walletId threaded');
+});
+
+test('23. malformed envelope attribution is refused before settle', async () => {
+  let settled = false;
+  const p = makeProvider({
+    facilitator: {
+      verify: async () => ({ isValid: true }),
+      settle: async () => {
+        settled = true;
+        return { success: true, transaction: HASH, network: CAIP2 };
+      },
+    },
+  });
+  const out = await p.handlePayment(JSON.stringify(payload({ agentId: '' })));
+  eq(out.status, 400, 'empty agentId refused');
+  eq(settled, false, 'settle never called');
+  const out2 = await p.handlePayment(JSON.stringify(payload({ walletId: 'x'.repeat(129) })));
+  eq(out2.status, 400, 'overlong walletId refused');
+  eq(settled, false, 'still never called');
 });
 
 // ── runner ───────────────────────────────────────────────────────────────────

@@ -41,7 +41,6 @@ import {
   AGENTTRUST_TOKEN_ID,
   AGENTTRUST_OWNER_ACCOUNT,
   AGENTTRUST_AGENT_URI,
-  AGENTTRUST_PAY_TO,
   onboardAgentTrustService,
   agenttrustServiceResource,
 } from '../src/discovery/firstProvider.js';
@@ -55,7 +54,7 @@ console.log('── first-provider-service ──');
 const CAIP2 = 'ccd:4221332d34e1694168c2a0c0b3fd0f27';
 const SENDER = '4dWn8miA4PB7qE7mQpAPtG71JNWz5BBsNJPuq98znRF5evZg4d';
 const SPONSOR = '3xRV448QMiTDyeAdiS9FfzZLWFUnKqTJZ2bx2aNd44zksrSxUK';
-const RECIPIENT = AGENTTRUST_PAY_TO;
+const RECIPIENT = '4MyVHYbRkAU6fqQsoSDzni6mrVz1KEvhDJoMVmDmrCgPBD8b7S'; // test-only recipient — not the owner wallet
 const HASH = 'ab'.repeat(32);
 const BLOCK_HASH = 'cd'.repeat(32);
 const RESOURCE_PATH = '/protected';
@@ -82,7 +81,7 @@ async function onboardedRegistry(endpoint: string) {
   const dir = mkdtempSync(join(tmpdir(), 'first-provider-'));
   const dbPath = join(dir, 'discovery.db');
   const registry = createServiceRegistry(new SqliteServiceStore(dbPath));
-  const result = await onboardAgentTrustService(registry, trustedVerifier, endpoint, {
+  const result = await onboardAgentTrustService(registry, trustedVerifier, endpoint, RECIPIENT, {
     actor: 'first-provider-test',
   });
   ok(result.ok, 'onboarding succeeds');
@@ -251,7 +250,7 @@ test('registration is idempotent', async () => {
     const auditBefore = registry.auditLog(AGENTTRUST_SERVICE_ID);
     eq(auditBefore.filter((e) => e.action === 'register').length, 1, 'exactly one register audit row');
 
-    const again = await onboardAgentTrustService(registry, trustedVerifier, endpoint, {
+    const again = await onboardAgentTrustService(registry, trustedVerifier, endpoint, RECIPIENT, {
       actor: 'first-provider-test',
     });
     ok(again.ok, 'second onboarding succeeds');
@@ -282,7 +281,7 @@ test('registry returns the AgentTrust service', async () => {
     eq(service.network, CAIP2, 'network is Concordium Testnet');
     eq(service.pricing.amountMicroCcd, '1', 'price is 1 microCCD');
     eq(service.pricing.asset, 'CCD', 'asset is CCD');
-    eq(service.pricing.payTo, AGENTTRUST_PAY_TO, 'payTo is the live recipient');
+    eq(service.pricing.payTo, RECIPIENT, 'payTo is the live recipient');
     eq(service.status, 'active', 'service is active');
     eq(service.providerVerification.status, 'verified', 'provider verification is verified');
     eq(service.providerVerification.decision, 'TRUSTED', 'verification decision is TRUSTED');
@@ -322,7 +321,7 @@ test('MCP discover_services returns the registered service', async () => {
       eq(reqs['network'], CAIP2, 'requirement network is Testnet');
       eq(reqs['asset'], 'CCD', 'requirement asset is CCD');
       eq(reqs['amount'], '1', 'requirement amount is 1 microCCD');
-      eq(reqs['payTo'], AGENTTRUST_PAY_TO, 'requirement payTo');
+      eq(reqs['payTo'], RECIPIENT, 'requirement payTo');
     }
   } finally {
     registry.close();
@@ -348,7 +347,7 @@ test('MCP get_service_details returns correct payment requirements', async () =>
       eq(reqs['network'], CAIP2, 'detail requirement network');
       eq(reqs['asset'], 'CCD', 'detail requirement asset');
       eq(reqs['amount'], '1', 'detail requirement amount');
-      eq(reqs['payTo'], AGENTTRUST_PAY_TO, 'detail requirement payTo');
+      eq(reqs['payTo'], RECIPIENT, 'detail requirement payTo');
       // The resource URL lives in the 402 challenge body (buildPaymentRequired),
       // not in PaymentRequirements — the detail view's endpoint is the
       // URL the requirement binds to (asserted above, and pinned again by
@@ -372,7 +371,7 @@ test('unpaid request returns HTTP 402', async () => {
     eq(accepts[0]?.['network'], CAIP2, 'challenge network is Testnet');
     eq(accepts[0]?.['asset'], 'CCD', 'challenge asset is CCD');
     eq(accepts[0]?.['amount'], '1', 'challenge amount is 1 microCCD');
-    eq(accepts[0]?.['payTo'], AGENTTRUST_PAY_TO, 'challenge payTo');
+    eq(accepts[0]?.['payTo'], RECIPIENT, 'challenge payTo');
     const resource = unpaid.body['resource'] as Record<string, unknown>;
     eq(resource['url'], ctx.resourceUrl, 'challenge resource URL is the service endpoint');
 
@@ -449,7 +448,7 @@ test('valid verified payment returns the service JSON', async () => {
     eq(payment['blockHash'], BLOCK_HASH, 'payment block hash');
     eq(payment['amount'], '1', 'payment amount');
     eq(payment['asset'], 'CCD', 'payment asset');
-    eq(payment['payTo'], AGENTTRUST_PAY_TO, 'payment payTo');
+    eq(payment['payTo'], RECIPIENT, 'payment payTo');
     eq(payment['network'], CAIP2, 'payment network');
     const header = paid.headers.get('payment-response') ?? paid.headers.get('x-payment-response');
     ok(header !== null, 'PAYMENT-RESPONSE header present');

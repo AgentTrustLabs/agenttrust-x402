@@ -15,13 +15,13 @@
  *       token classifies operator as UNKNOWN, never inferred.
  *
  * Differences from the browser module, by design:
- *   - No authorization enrichment: the worktree pairing server has no
- *     authorization store (the live server's /api/owner/authorization
- *     lives in a different tree — see docs/wallet-centric-discovery.md
- *     §8). Every agent therefore reports `authorization: 'unknown'` and
- *     the response carries `authorizationEnriched: false`. Callers that
- *     need authorization use the staging /api/discovery proxy, which
- *     enriches from the live pairing server.
+ *   - Authorization enrichment is caller-supplied: `discoverAgentsForOwner`
+ *     accepts an optional `checkAuthorization` callback (the pairing
+ *     server passes one bound to its owner-authorization store — Phase 4
+ *     G1). Without a checker every agent reports `authorization:
+ *     'unknown'` and the response carries `authorizationEnriched: false`;
+ *     with one, `authorizationEnriched` is true only when at least one
+ *     per-agent check actually resolved (R-M03) — never a hardcoded claim.
  *   - No signature, no session: GET /api/discovery is read-only and
  *     requires no pairing session. It reads only public registry data.
  *
@@ -117,6 +117,15 @@ export interface WalletDiscoveryOptions {
   badgeCheckTimeoutMs?: number;
   cardTimeoutMs?: number;
   fetchCardNames?: boolean;
+  /**
+   * Per-agent authorization check, supplied by the caller (the pairing
+   * server binds it to its owner-authorization store). Must return
+   * 'authorized' / 'not_authorized' for a resolved check, 'unavailable'
+   * when the check itself failed. A throwing checker is treated as
+   * 'unavailable' for that agent. Absent → every agent is 'unknown' and
+   * `authorizationEnriched` is false.
+   */
+  checkAuthorization?: (owner: string, tokenId: number) => Promise<AuthorizationVerdict>;
 }
 
 type FetchFn = (url: string, init?: Record<string, unknown>) => Promise<{ status: number; json(): Promise<unknown> }>;
@@ -366,6 +375,7 @@ export function mergeDiscoveryRecords(args: {
 export function classifyAgent(
   agent: Omit<DiscoveredAgent, 'relationship'>,
   owner: string,
+  authorization: AuthorizationVerdict = 'unknown',
 ): DiscoveredAgent {
   const operatorAccount = Object.prototype.hasOwnProperty.call(OPERATOR_BY_TOKEN_ID, agent.tokenId)
     ? OPERATOR_BY_TOKEN_ID[agent.tokenId]!
@@ -378,8 +388,7 @@ export function classifyAgent(
     relationship: {
       isOwner: agent.ownerAccount === owner,
       isOperator: operatorKnown && operatorAccount === owner,
-      // No authorization store in this server: unknown, never guessed.
-      authorization: 'unknown',
+      authorization,
     },
   };
 }
@@ -402,6 +411,7 @@ export async function discoverAgentsForOwner(
     badgeCheckTimeoutMs = DEFAULT_BADGE_CHECK_TIMEOUT_MS,
     cardTimeoutMs = DEFAULT_CARD_TIMEOUT_MS,
     fetchCardNames = true,
+    checkAuthorization,
   } = opts;
   if (!isValidAccountAddress(owner)) throw new Error('invalid_owner_account');
   if (!(DISCOVERY_NETWORKS as readonly string[]).includes(network)) throw new Error('invalid_network');
@@ -436,7 +446,26 @@ export async function discoverAgentsForOwner(
   if (badgeTruncated) unavailable.push('badge-check-limit');
 
   const merged = mergeDiscoveryRecords({ network, records, badgeByToken, cardInfoByToken });
-  const agents = merged.map((agent) => classifyAgent(agent, owner));
+  // Authorization enrichment (G1): only when the caller supplied a checker.
+  // A resolved verdict (authorized / not_authorized) counts toward the
+  // enriched flag; 'unknown' / 'unavailable' do not. A throwing checker
+  // fails that agent only, never the run.
+  let authorizationEnriched = false;
+  const agents: DiscoveredAgent[] = [];
+  for (const agent of merged) {
+    let authorization: AuthorizationVerdict = 'unknown';
+    if (checkAuthorization) {
+      try {
+        authorization = await checkAuthorization(owner, agent.tokenId);
+      } catch {
+        authorization = 'unavailable';
+      }
+      if (authorization === 'authorized' || authorization === 'not_authorized') {
+        authorizationEnriched = true;
+      }
+    }
+    agents.push(classifyAgent(agent, owner, authorization));
+  }
   const partial = unavailable.length > 0 || truncated || badgeTruncated;
   return {
     ok: true,
@@ -447,7 +476,7 @@ export async function discoverAgentsForOwner(
     partial,
     truncated: truncated || badgeTruncated,
     unavailable,
-    authorizationEnriched: false,
+    authorizationEnriched,
     discoveredAt: new Date().toISOString(),
   };
 }

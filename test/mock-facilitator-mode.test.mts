@@ -57,7 +57,7 @@ import { createServiceRegistry } from '../src/discovery/registry.js';
 const CAIP2 = 'ccd:4221332d34e1694168c2a0c0b3fd0f27';
 const SENDER = '4dWn8miA4PB7qE7mQpAPtG71JNWz5BBsNJPuq98znRF5evZg4d';
 const SPONSOR = '3xRV448QMiTDyeAdiS9FfzZLWFUnKqTJZ2bx2aNd44zksrSxUK';
-const RECIPIENT = '3dX7PEbUkmarXKhPo6HwRK6YWZtmAgJdDRt5UELd7k63AsUwUB';
+const RECIPIENT = '4MyVHYbRkAU6fqQsoSDzni6mrVz1KEvhDJoMVmDmrCgPBD8b7S';
 const HASH = 'ab'.repeat(32);
 const RESOURCE_PATH = '/protected';
 const PUBLIC_URL = 'https://api.sabokun.my.id/agenttrust/protected';
@@ -342,6 +342,9 @@ test('script starts in mock mode without a facilitator or sponsor, serves 402 + 
     env: {
       ...process.env,
       AGENTTRUST_X402_FACILITATOR_MODE: 'mock',
+      // Fail-closed role rule: even mock mode must name a provider
+      // recipient that is not the owner wallet or sponsor.
+      AGENTTRUST_X402_PAY_TO: RECIPIENT,
       // The mock production guard (src/x402/mockModeGuard.ts) requires
       // this explicit opt-in; without it the launcher refuses to start.
       AGENTTRUST_X402_ALLOW_MOCK: '1',

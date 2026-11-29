@@ -29,7 +29,7 @@ import { startX402ResourceServer } from '../src/x402/resourceServer.js';
 const CAIP2 = DISCOVERY_NETWORK;
 const SENDER = '4dWn8miA4PB7qE7mQpAPtG71JNWz5BBsNJPuq98znRF5evZg4d';
 const SPONSOR = '3xRV448QMiTDyeAdiS9FfzZLWFUnKqTJZ2bx2aNd44zksrSxUK';
-const RECIPIENT = '3dX7PEbUkmarXKhPo6HwRK6YWZtmAgJdDRt5UELd7k63AsUwUB';
+const RECIPIENT = '4MyVHYbRkAU6fqQsoSDzni6mrVz1KEvhDJoMVmDmrCgPBD8b7S';
 const HASH = 'ab'.repeat(32);
 const RESOURCE_PATH = '/protected';
 const CARD_URL = 'https://api.sabokun.my.id/agenttrust/.well-known/agent-card.json';

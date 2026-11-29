@@ -15,6 +15,7 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { mcpFor } from '../src/registry/mcpClient.js';
 import { buildRegisterTransaction, waitForFinalization } from '../src/registry/txBuilder.js';
+import { decodeTokenIdU64Hex } from '../src/registry/tokenId.js';
 import { TESTNET } from '../src/core/types.js';
 
 const OWNER = '4dWn8miA4PB7qE7mQpAPtG71JNWz5BBsNJPuq98znRF5evZg4d';
@@ -122,7 +123,10 @@ async function main() {
   }
 
   const rvHex = invoke.returnValue?.buffer ? Buffer.from(invoke.returnValue.buffer).toString('hex') : null;
-  const predictedTokenId = rvHex ? Buffer.from(rvHex, 'hex').readBigUInt64LE().toString() : null;
+  // The return value is a TokenIdU64 in wire form (0x08 length prefix +
+  // 8 bytes LE). A plain readBigUInt64LE() folds the prefix into the
+  // number (token 1492 misreads as 381960); decode it properly.
+  const predictedTokenId = rvHex ? decodeTokenIdU64Hex(rvHex).toString() : null;
   console.log('    returnValue:', rvHex, '-> token_id', predictedTokenId);
 
   writeFileSync(

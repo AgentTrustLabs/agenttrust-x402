@@ -57,7 +57,7 @@ const liveService = {
   endpoint: 'https://api.sabokun.my.id/agenttrust/protected',
   provider: { tokenId: 1004, ownerAccount: '4dWn8miA4PB7qE7mQpAPtG71JNWz5BBsNJPuq98znRF5evZg4d', agentUri: 'https://api.sabokun.my.id/agenttrust/.well-known/agent-card.json' },
   network: 'ccd:4221332d34e1694168c2a0c0b3fd0f27',
-  pricing: { amountMicroCcd: '1', asset: 'CCD', payTo: '3dX7PEbUkmarXKhPo6HwRK6YWZtmAgJdDRt5UELd7k63AsUwUB', maxTimeoutSeconds: 300 },
+  pricing: { amountMicroCcd: '1', asset: 'CCD', payTo: '4MyVHYbRkAU6fqQsoSDzni6mrVz1KEvhDJoMVmDmrCgPBD8b7S', maxTimeoutSeconds: 300 },
   status: 'active',
   available: true,
   providerVerification: { status: 'verified', decision: 'TRUSTED', checkedAt: '2026-11-21T12:51:25.791Z', reason: 'provider Agent Card passed full verification (TRUSTED)' },

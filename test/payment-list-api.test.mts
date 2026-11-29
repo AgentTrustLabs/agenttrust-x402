@@ -23,7 +23,7 @@ import { startX402ResourceServer } from '../src/x402/resourceServer.js';
 const CAIP2 = 'ccd:4221332d34e1694168c2a0c0b3fd0f27';
 const SENDER = '4dWn8miA4PB7qE7mQpAPtG71JNWz5BBsNJPuq98znRF5evZg4d';
 const SPONSOR = '3xRV448QMiTDyeAdiS9FfzZLWFUnKqTJZ2bx2aNd44zksrSxUK';
-const RECIPIENT = '3dX7PEbUkmarXKhPo6HwRK6YWZtmAgJdDRt5UELd7k63AsUwUB';
+const RECIPIENT = '4MyVHYbRkAU6fqQsoSDzni6mrVz1KEvhDJoMVmDmrCgPBD8b7S';
 const KNOWN = 'a1'.repeat(32);
 const BLOCK_HASH = 'a3'.repeat(32);
 const RESOURCE_PATH = '/protected';
@@ -111,7 +111,7 @@ const knownList = (limit: number | undefined) => ({
 
 type PaymentPort = {
   getPaymentDetail?: (id: string) => Promise<{ status: number; body: unknown }>;
-  listPayments?: (limit?: number) => Promise<{ status: number; body: unknown }>;
+  listPayments?: (limit?: number, filter?: { agentId?: string; walletId?: string }) => Promise<{ status: number; body: unknown }>;
 };
 
 interface ServerCtx {
@@ -287,6 +287,49 @@ test('07. the detail route still works beside the new list route', async () => {
     eq(body['explorerUrl'], EXPECTED_EXPLORER, 'explorer link built from the network mapping');
     const list = await fetch(`${url}/api/payments`);
     eq(list.status, 200, 'list status on the same server');
+  });
+});
+
+test('08. agent/wallet filters are forwarded; absent filter means undefined', async () => {
+  const seen: Array<{ agentId?: string; walletId?: string } | undefined> = [];
+  const port: PaymentPort = {
+    listPayments: async (_limit?: number, filter?: { agentId?: string; walletId?: string }) => {
+      seen.push(filter);
+      return { status: 200, body: knownList(undefined) };
+    },
+  };
+  await runWithServer({ paymentDetail: port }, async ({ url }) => {
+    const both = await fetch(`${url}/api/payments?agent=agent-1&wallet=wlt_1`);
+    eq(both.status, 200, 'both status');
+    const agentOnly = await fetch(`${url}/api/payments?agent=agent-1`);
+    eq(agentOnly.status, 200, 'agent-only status');
+    const plain = await fetch(`${url}/api/payments`);
+    eq(plain.status, 200, 'plain status');
+    eq(seen.length, 3, 'port called three times');
+    eq(seen[0]?.agentId, 'agent-1', 'agent forwarded');
+    eq(seen[0]?.walletId, 'wlt_1', 'wallet forwarded');
+    eq(seen[1]?.agentId, 'agent-1', 'agent-only agent forwarded');
+    eq(seen[1]?.walletId, undefined, 'agent-only wallet absent');
+    eq(seen[2], undefined, 'no filter forwards undefined');
+  });
+});
+
+test('09. a malformed agent/wallet filter is 400 without touching the port', async () => {
+  let called = false;
+  const port: PaymentPort = {
+    listPayments: async () => {
+      called = true;
+      return { status: 200, body: knownList(undefined) };
+    },
+  };
+  await runWithServer({ paymentDetail: port }, async ({ url }) => {
+    const empty = await fetch(`${url}/api/payments?agent=`);
+    eq(empty.status, 400, 'empty agent refused');
+    const overlong = await fetch(`${url}/api/payments?wallet=${'x'.repeat(129)}`);
+    eq(overlong.status, 400, 'overlong wallet refused');
+    const control = await fetch(`${url}/api/payments?agent=${encodeURIComponent('a\u0001b')}`);
+    eq(control.status, 400, 'control char refused');
+    eq(called, false, 'port never touched');
   });
 });
 

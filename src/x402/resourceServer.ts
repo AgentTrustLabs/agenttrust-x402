@@ -43,7 +43,7 @@ import { handleDiscoveryRequest } from '../discovery/http.js';
 import type { ServiceRegistry } from '../discovery/registry.js';
 import { corsHeadersFor, corsPreflight } from './cors.js';
 import { sdkExplorerTxUrl } from '../payments/x402Sdk.js';
-import type { ConsumerFacilitator } from '../payments/x402.js';
+import type { ConsumerFacilitator, PaymentAttribution } from '../payments/x402.js';
 
 export interface X402ResourceServerOptions {
   /** Decides access. Constructed by the caller (facilitator + chain wired in). */
@@ -90,6 +90,15 @@ export interface X402ResourceServerOptions {
    */
   agentCardFile?: string;
   /**
+   * Optional Agent Card file (CIS-8004 Token #1492, Agent B). When provided,
+   * the server also answers GET /.well-known/agent-card-b.json with the
+   * file's bytes, Content-Type: application/json — and nothing else. Same
+   * exact-pathname contract as the Agent A card; the two cards never share
+   * a path, so Agent A's on-chain URI is untouched. When omitted, the route
+   * does not exist (404), exactly as before.
+   */
+  agentCardBFile?: string;
+  /**
    * Optional payment-detail port (the same facilitator client the provider
    * uses, when it serves GET /payment/:id and GET /payments). When provided,
    * the server also answers GET /api/payments/:id by forwarding to it and
@@ -105,6 +114,8 @@ export interface X402ResourceServerOptions {
 
 /** The Agent Card route: the on-chain URI path for CIS-8004 Token #1004. */
 export const AGENT_CARD_PATH = '/.well-known/agent-card.json';
+/** The Agent B Card route: the on-chain URI path for CIS-8004 Token #1492. */
+export const AGENT_CARD_B_PATH = '/.well-known/agent-card-b.json';
 
 /** Base64 JSON of the settlement, in the SDK header convention. */
 export function encodePaymentResponse(value: Record<string, unknown>): string {
@@ -241,6 +252,21 @@ export function createMockChainVerifier(): ChainVerifier {
   };
 }
 
+/**
+ * Attribution filter field validation. Mirrors the facilitator's
+ * `isAttributionField` (services/facilitator/src/core.ts): a non-empty
+ * string of at most 128 characters, no control characters. Kept local
+ * because this module must not import the facilitator service's internals.
+ */
+function isAttributionField(v: unknown): v is string {
+  return (
+    typeof v === 'string' &&
+    v.length >= 1 &&
+    v.length <= 128 &&
+    !/[\u0000-\u001f\u007f]/.test(v)
+  );
+}
+
 function json(res: ServerResponse, status: number, body: unknown, extraHeaders: Record<string, string> = {}): void {
   const text = JSON.stringify(body);
   res.writeHead(status, {
@@ -349,13 +375,33 @@ export function createX402ResourceHandler(opts: X402ResourceServerOptions): (req
         return;
       }
 
+      // Agent Card B (CIS-8004 Token #1492, Agent B). Only active when a
+      // card file was injected. Same exact-pathname contract as the Agent
+      // A card; the two cards never share a path, so Agent A's on-chain
+      // URI is untouched.
+      if (opts.agentCardBFile && method === 'GET' && url === AGENT_CARD_B_PATH) {
+        try {
+          const body = await readFile(opts.agentCardBFile);
+          res.writeHead(200, {
+            'content-type': 'application/json',
+            'cache-control': 'no-store',
+            'content-length': body.length,
+          });
+          res.end(body);
+        } catch {
+          json(res, 404, { error: 'not found' });
+        }
+        return;
+      }
+
       // Payment list (read-only). Only active when a list port was
       // injected. GET /api/payments forwards to the facilitator's stored
       // payment list (newest first, bounded) and passes its status/body
       // through unchanged. The query string is NOT forwarded verbatim:
-      // only a validated `limit` is passed. A facilitator that is down
-      // yields 503; no port means the route does not exist (404);
-      // non-GET is 405.
+      // only a validated `limit` and the validated attribution filters
+      // `agent` / `wallet` are passed (malformed filter → 400, never
+      // silently ignored). A facilitator that is down yields 503; no port
+      // means the route does not exist (404); non-GET is 405.
       if (url === '/api/payments') {
         if (method !== 'GET') {
           json(res, 405, { error: 'method not allowed' }, { allow: 'GET', ...cors });
@@ -366,7 +412,8 @@ export function createX402ResourceHandler(opts: X402ResourceServerOptions): (req
           json(res, 404, { error: 'not found' }, cors);
           return;
         }
-        const rawLimit = new URLSearchParams((req.url ?? '').split('?')[1] ?? '').get('limit');
+        const params = new URLSearchParams((req.url ?? '').split('?')[1] ?? '');
+        const rawLimit = params.get('limit');
         let limit: number | undefined;
         if (rawLimit !== null) {
           if (!/^\d+$/.test(rawLimit)) {
@@ -379,8 +426,29 @@ export function createX402ResourceHandler(opts: X402ResourceServerOptions): (req
             return;
           }
         }
+        const filter: PaymentAttribution = {};
+        const rawAgent = params.get('agent');
+        if (rawAgent !== null) {
+          if (!isAttributionField(rawAgent)) {
+            json(res, 400, { error: 'invalid_request', reason: 'agent must be a non-empty string of at most 128 characters without control characters' }, cors);
+            return;
+          }
+          filter.agentId = rawAgent;
+        }
+        const rawWallet = params.get('wallet');
+        if (rawWallet !== null) {
+          if (!isAttributionField(rawWallet)) {
+            json(res, 400, { error: 'invalid_request', reason: 'wallet must be a non-empty string of at most 128 characters without control characters' }, cors);
+            return;
+          }
+          filter.walletId = rawWallet;
+        }
         try {
-          const { status, body } = await listPayments.call(opts.paymentDetail, limit);
+          const { status, body } = await listPayments.call(
+            opts.paymentDetail,
+            limit,
+            Object.keys(filter).length > 0 ? filter : undefined,
+          );
           json(res, status, body, cors);
         } catch {
           json(res, 503, { error: 'payment_list_unavailable' }, cors);

@@ -28,10 +28,10 @@ import type { ConcordiumGrpcClientLike } from './grpcConcordiumTransport.js';
 import { probeSigningService } from './signingService.js';
 import { createMockSigner, createLedgerSigner, type MockSubmissionBehaviour, type SponsorSigner } from './signer.js';
 import { IpcAuthorizationClient } from './authorization.js';
-import { FacilitatorCore, type CoreOptions } from './core.js';
+import { FacilitatorCore, isAttributionField, type CoreOptions } from './core.js';
 import { buildOperatorAuth, OperatorAuth } from './auth.js';
 import { ReconciliationService } from './reconcile.js';
-import { getPaymentDetail } from './paymentDetail.js';
+import { getPaymentDetail, parseRequirementsKey } from './paymentDetail.js';
 import { FixtureEvidenceVerifier, type EvidenceVerifier } from './evidence.js';
 import { ConcordiumEvidenceVerifier, type ConcordiumStatusClient } from './concordiumEvidence.js';
 import type { FacilitatorConfig } from './config.js';
@@ -629,7 +629,14 @@ export async function startFacilitator(
         // Public fields only: no requirements key, no rejection counters,
         // no signatures. `limit` is bounded (default 50, max 100); an
         // invalid limit is a 400, never silently clamped.
-        const rawLimit = new URLSearchParams(url.includes('?') ? url.slice(url.indexOf('?') + 1) : '').get('limit');
+        //
+        // Optional `agent` / `wallet` filters restrict to one agent's
+        // and/or one wallet's payments (exact match on the attribution
+        // recorded at settle time). A present-but-malformed filter value
+        // is a 400, never silently ignored — the caller must not believe
+        // it filtered when it did not.
+        const params = new URLSearchParams(url.includes('?') ? url.slice(url.indexOf('?') + 1) : '');
+        const rawLimit = params.get('limit');
         let limit = 50;
         if (rawLimit !== null) {
           if (!/^\d+$/.test(rawLimit)) {
@@ -642,18 +649,49 @@ export async function startFacilitator(
             return;
           }
         }
-        const rows = core.store.listPayments(limit);
+        const agentParam = params.get('agent');
+        const walletParam = params.get('wallet');
+        if (agentParam !== null && !isAttributionField(agentParam)) {
+          json(res, 400, { error: 'invalid_request', reason: 'agent must be a non-empty string of at most 128 characters' });
+          return;
+        }
+        if (walletParam !== null && !isAttributionField(walletParam)) {
+          json(res, 400, { error: 'invalid_request', reason: 'wallet must be a non-empty string of at most 128 characters' });
+          return;
+        }
+        const filter = {
+          ...(agentParam !== null ? { agentId: agentParam } : {}),
+          ...(walletParam !== null ? { walletId: walletParam } : {}),
+        };
+        const rows = core.store.listPayments(limit, filter);
         json(res, 200, {
-          payments: rows.map((r) => ({
-            paymentDigest: r.payment_digest,
-            state: r.state,
-            transactionHash: r.tx_hash,
-            createdAt: r.created_at,
-            updatedAt: r.updated_at,
-            attempted: r.attempted,
-          })),
+          payments: rows.map((r) => {
+            // Amount/recipient/network/asset come from the stored
+            // requirements key — the same source the detail endpoint
+            // parses, so list and detail agree. An unparseable key yields
+            // nulls, never invented values. Sender/sponsor and the live
+            // chain observation stay detail-only by design: the list
+            // performs no live verification per item.
+            const req = parseRequirementsKey(r.requirements_key);
+            return {
+              paymentDigest: r.payment_digest,
+              state: r.state,
+              transactionHash: r.tx_hash,
+              agentId: r.agent_id,
+              walletId: r.wallet_id,
+              amount: req.amount,
+              payTo: req.payTo,
+              network: req.network,
+              asset: req.asset,
+              createdAt: r.created_at,
+              updatedAt: r.updated_at,
+              attempted: r.attempted,
+            };
+          }),
           count: rows.length,
           limit,
+          ...(agentParam !== null ? { agent: agentParam } : {}),
+          ...(walletParam !== null ? { wallet: walletParam } : {}),
         });
         return;
       }
@@ -812,7 +850,17 @@ export async function startFacilitator(
           });
           return;
         }
-        json(res, 200, result.detail);
+        // Attribution lives on the stored row; the detail builder does not
+        // own it, so it is merged here at the HTTP layer. The merged shape
+        // carries the same record the list returns (same paymentDigest,
+        // state, transactionHash, agentId, walletId) — list and detail
+        // never disagree about a payment's attribution.
+        const row = core.store.get(result.detail.paymentDigest);
+        json(res, 200, {
+          ...result.detail,
+          agentId: row?.agent_id ?? null,
+          walletId: row?.wallet_id ?? null,
+        });
         return;
       }
 

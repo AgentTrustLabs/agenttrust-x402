@@ -28,7 +28,7 @@ import { requirementsKey } from '../services/facilitator/src/store.js';
 const CAIP2 = 'ccd:4221332d34e1694168c2a0c0b3fd0f27';
 const SENDER = '4dWn8miA4PB7qE7mQpAPtG71JNWz5BBsNJPuq98znRF5evZg4d';
 const SPONSOR = '3xRV448QMiTDyeAdiS9FfzZLWFUnKqTJZ2bx2aNd44zksrSxUK';
-const PAY_TO = '3dX7PEbUkmarXKhPo6HwRK6YWZtmAgJdDRt5UELd7k63AsUwUB';
+const PAY_TO = '4MyVHYbRkAU6fqQsoSDzni6mrVz1KEvhDJoMVmDmrCgPBD8b7S';
 const BLOCK_HASH = '97b23005f364eab0f793d89b01199c5d319082beb933fcf92033fe7da863c297';
 const FINAL_TX = '705ec84d292076626e623710632a1453cdf12d2aed5ac768512ed31ccfbf4497';
 const FINAL_DIGEST = 'a1'.repeat(32);

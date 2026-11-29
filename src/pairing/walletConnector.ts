@@ -3,25 +3,31 @@
  *
  * Thin adapter over the OFFICIAL Concordium Browser Wallet API (`window.concordium`),
  * verified against the installed `@concordium/browser-wallet-api-helpers` 3.3.0
- * type surface (`lib/wallet-api-types.d.ts`, `MainWalletApi`). No wallet API is
- * invented here: every method on `ConcordiumWalletProvider` mirrors the documented
- * surface, and the provider is always INJECTED so tests never need a browser.
+ * type surface (`lib/wallet-api-types.d.ts`). The exported type is `WalletApi`
+ * (`MainWalletApi & EventListeners`); `MainWalletApi` itself is not exported.
+ * `ConcordiumWalletProvider` is the subset of that surface this feature consumes,
+ * and the provider is always INJECTED so tests never need a browser.
  *
  * Verified API facts (browser-wallet-api-helpers 3.3.0):
- *   • `requestAccounts(): Promise<string[]>` — prompts the user; **throws** if the
- *     user rejects; may resolve with an empty list.
- *   • `connect(): Promise<string | undefined>` — deprecated alias; also **throws**
- *     on rejection. Used only as a fallback when `requestAccounts` is absent.
+ *   • `requestAccounts(): Promise<string[]>` — prompts the user to select accounts;
+ *     **throws** if the user rejects; may resolve with an empty list.
+ *   • `connect(): Promise<string | undefined>` — `@deprecated`, use
+ *     `requestAccounts` instead. The declarations do not state whether a
+ *     rejection throws or resolves `undefined`; the connector maps both a
+ *     thrown rejection and an `undefined`/empty resolution to `cancelled`,
+ *     so the outcome does not depend on which mechanism the wallet uses.
  *   • `getMostRecentlySelectedAccount(): Promise<string | undefined>` — resolves
- *     `undefined` when locked / no connected account. This is the only method that
- *     can resolve `undefined` without the user cancelling.
+ *     `undefined` if there are no connected accounts (the declarations do not
+ *     mention the locked case). It is not the only method that can resolve
+ *     `undefined`: `connect()` and `getSelectedChain()` can too.
  *   • `getSelectedChain(): Promise<string | undefined>` — genesis hash of the chain
- *     selected in the wallet; `undefined` when locked or not set up. This is the
- *     network-identification primitive (CAIP-2 is the first 32 hex chars).
- *   • `signMessage(account, message): Promise<AccountTransactionSignature>` —
- *     **throws** on user rejection; the wallet prepends bytes internally so the
- *     message can never be replayed as a transaction. Returns the signature
- *     directly (credential → key → hex), NOT a `{ signature: string }` wrapper.
+ *     selected in the wallet; `undefined` if the wallet is locked or not set up.
+ *     This is the network-identification primitive (CAIP-2 is the first 32 hex chars).
+ *   • `signMessage(accountAddress: AccountAddressSource, message: string |
+ *     SignMessageObject): Promise<AccountTransactionSignature>` — **throws** on
+ *     user rejection; the wallet prepends bytes internally so the message can
+ *     never be replayed as a transaction. Returns the signature directly
+ *     (credential → key → hex), NOT a `{ signature: string }` wrapper.
  *   • `sendTransaction(...)` exists but is deliberately NOT exposed: this connector never
  *     constructs, signs, or broadcasts a transaction.
  *
@@ -30,6 +36,7 @@
  */
 
 import type { AccountTransactionSignature } from '@concordium/web-sdk';
+import type { AccountAddressSource, SignMessageObject } from '@concordium/browser-wallet-api-helpers';
 
 /** The subset of the official `WalletApi` this feature consumes. */
 export interface ConcordiumWalletProvider {
@@ -42,7 +49,7 @@ export interface ConcordiumWalletProvider {
   /** Genesis hash of the chain selected in the wallet, or `undefined`. */
   getSelectedChain?(): Promise<string | undefined>;
   /** Sign a message. Throws on rejection. Returns the signature directly. */
-  signMessage(account: string, message: string): Promise<AccountTransactionSignature>;
+  signMessage(accountAddress: AccountAddressSource, message: string | SignMessageObject): Promise<AccountTransactionSignature>;
 }
 
 export type ConnectOutcome =

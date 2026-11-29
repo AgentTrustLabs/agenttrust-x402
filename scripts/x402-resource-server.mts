@@ -67,8 +67,25 @@
  *                                   non-loopback, empty, or ambiguous host
  *                                   is rejected fail-closed, before any
  *                                   probe or network I/O.
- *   AGENTTRUST_FACILITATOR_URL      default http://127.0.0.1:8787 (real mode only)
- *   AGENTTRUST_X402_PAY_TO          default 3dX7PEbUkmarXKhPo6HwRK6YWZtmAgJdDRt5UELd7k63AsUwUB
+ *   AGENTTRUST_FACILITATOR_URL      REQUIRED in real mode (no default).
+ *                                   Fail-closed (see
+ *                                   src/x402/facilitatorConfig.ts): a
+ *                                   missing URL refuses startup; a
+ *                                   malformed URL refuses startup; port
+ *                                   8787 (the production facilitator) is
+ *                                   usable ONLY when AGENTTRUST_ENV is
+ *                                   explicitly 'local' or 'production'.
+ *                                   Staging must name its own
+ *                                   facilitator, e.g.
+ *                                   http://127.0.0.1:8788, with
+ *                                   AGENTTRUST_ENV=staging. Mock mode
+ *                                   never calls a facilitator, so it
+ *                                   needs no URL.
+ *   AGENTTRUST_ENV                  optional: 'local' | 'staging' |
+ *                                   'production' (case-insensitive).
+ *                                   Declares the deployment environment
+ *                                   (see AGENTTRUST_FACILITATOR_URL).
+ *   AGENTTRUST_X402_PAY_TO          REQUIRED — verified provider recipient; never the owner wallet
  *                                   (recipient of both verified live payments)
  *   AGENTTRUST_X402_AMOUNT          default 1 (microCCD)
  *   AGENTTRUST_X402_RESOURCE_PATH   default /protected
@@ -121,9 +138,11 @@
  */
 
 import { TESTNET } from '../src/core/types.js';
+import { providerPayToProblem } from '../src/core/walletRoles.js';
 import { probeFacilitator, classifyCompatibility } from '../src/payments/facilitator.js';
 import { buildPaymentRequirements, buildPaymentRequired, preflightPaymentPayload } from '../src/payments/x402.js';
 import { createHttpFacilitator } from '../src/payments/x402Sdk.js';
+import { resolveFacilitatorConfigFromEnv } from '../src/x402/facilitatorConfig.js';
 import { createX402Provider, ReplayStore, type ChainVerifier } from '../src/x402/provider.js';
 import type { ConsumerFacilitator } from '../src/payments/x402.js';
 import { ConcordiumChainVerifier } from '../src/x402/concordiumChainVerifier.js';
@@ -140,8 +159,13 @@ import { dirname, join } from 'node:path';
 
 const HOST = resolveBindHost(process.env.AGENTTRUST_X402_HOST);
 const PORT = Number(process.env.AGENTTRUST_X402_PORT ?? 4590);
-const FACILITATOR_URL = process.env.AGENTTRUST_FACILITATOR_URL ?? 'http://127.0.0.1:8787';
-const PAY_TO = process.env.AGENTTRUST_X402_PAY_TO ?? '3dX7PEbUkmarXKhPo6HwRK6YWZtmAgJdDRt5UELd7k63AsUwUB';
+const PAY_TO_RAW = process.env.AGENTTRUST_X402_PAY_TO;
+const payToProblem = providerPayToProblem(PAY_TO_RAW);
+if (payToProblem !== null) {
+  console.error(`x402-resource-server: ${payToProblem} — set AGENTTRUST_X402_PAY_TO to an independently verified provider recipient; the owner wallet is not a provider`);
+  process.exit(1);
+}
+const PAY_TO = PAY_TO_RAW as string;
 const AMOUNT = process.env.AGENTTRUST_X402_AMOUNT ?? '1';
 const RESOURCE_PATH = process.env.AGENTTRUST_X402_RESOURCE_PATH ?? '/protected';
 const NODE_HOST_RAW = process.env.AGENTTRUST_NODE_HOST ?? TESTNET.grpcHost;
@@ -156,6 +180,10 @@ const STATIC_DIR = process.env.AGENTTRUST_STATIC_DIR;
 // An empty value is treated as unset, like the other path variables.
 const AGENT_CARD_FILE = process.env.AGENTTRUST_AGENT_CARD_FILE?.trim()
   || join(dirname(fileURLToPath(import.meta.url)), '..', 'signing-site', '.well-known', 'agent-card.json');
+// Agent Card B file (CIS-8004 Token #1492, Agent B): explicit path wins;
+// otherwise the repo's card-b, resolved relative to this launcher.
+const AGENT_CARD_B_FILE = process.env.AGENTTRUST_AGENT_CARD_B_FILE?.trim()
+  || join(dirname(fileURLToPath(import.meta.url)), '..', 'signing-site', '.well-known', 'agent-card-b.json');
 
 async function main(): Promise<void> {
   // 0. Canonical resource URL + facilitator mode. Both resolved before any
@@ -211,7 +239,17 @@ async function main(): Promise<void> {
   let facilitator: ConsumerFacilitator;
   let chain: ChainVerifier;
   let feePayerLog: string;
+  // The facilitator URL for the startup log. Real mode sets it to the
+  // resolved URL; mock mode leaves it as 'mock' (no facilitator call).
+  let facilitatorLog = 'mock';
   if (mode === 'real') {
+    // Facilitator configuration (fail-closed,
+    // src/x402/facilitatorConfig.ts): in real mode the URL is required
+    // and must never silently default to the production facilitator
+    // (127.0.0.1:8787). Resolved here, before the probe — a bad config
+    // fails startup instead of probing the wrong service.
+    const { url: FACILITATOR_URL } = resolveFacilitatorConfigFromEnv(process.env);
+    facilitatorLog = FACILITATOR_URL;
     // 1. Facilitator capability probe — fail closed when it cannot serve us.
     const probe = await probeFacilitator({ url: FACILITATOR_URL, timeoutMs: 10_000 });
     if (!probe.ok) {
@@ -297,11 +335,11 @@ async function main(): Promise<void> {
   // Registration is operator-side only (agenttrust-discovery CLI), never
   // over unauthenticated HTTP. The Discovery API is read-only:
   // GET /api/services, GET /api/services/:id.
-  const started = await startX402ResourceServer({ provider, resourcePath: RESOURCE_PATH, host: HOST, port: PORT, discovery, corsOrigins, agentCardFile: AGENT_CARD_FILE, paymentDetail: facilitator, ...(STATIC_DIR ? { staticDir: STATIC_DIR } : {}) });
+  const started = await startX402ResourceServer({ provider, resourcePath: RESOURCE_PATH, host: HOST, port: PORT, discovery, corsOrigins, agentCardFile: AGENT_CARD_FILE, agentCardBFile: AGENT_CARD_B_FILE, paymentDetail: facilitator, ...(STATIC_DIR ? { staticDir: STATIC_DIR } : {}) });
   console.log(`AgentTrust x402 resource server on ${started.url}${RESOURCE_PATH}`);
   console.log(`  resource=${resourceUrl}  payTo=${requirements.payTo}  amount=${requirements.amount} microCCD  network=${NETWORK}`);
   console.log(`  cors: ${corsOrigins.length > 0 ? `enabled for ${corsOrigins.join(', ')}` : 'disabled (AGENTTRUST_CORS_ORIGINS unset)'}`);
-  console.log(`  facilitator mode=${mode}  facilitator=${mode === 'real' ? FACILITATOR_URL : 'mock'}  feePayer=${feePayerLog}`);
+  console.log(`  facilitator mode=${mode}  facilitator=${facilitatorLog}  feePayer=${feePayerLog}`);
   console.log(`  payment detail: ${typeof facilitator.getPaymentDetail === 'function' ? `GET ${started.url}/api/payments/:id (facilitator detail + explorer link)` : 'unavailable — facilitator has no detail endpoint'}`);
   console.log(`  payment list: ${typeof facilitator.listPayments === 'function' ? `GET ${started.url}/api/payments (facilitator list, newest first)` : 'unavailable — facilitator has no list endpoint'}`);
   if (firstDiscoverable) {

@@ -249,6 +249,8 @@ async function launcherEnv(over: Record<string, string | undefined> = {}): Promi
   const deadFacilitatorPort = await freePort();
   const env: Record<string, string> = {
     AGENTTRUST_X402_FACILITATOR_MODE: 'mock',
+    // Fail-closed role rule: even mock mode needs a non-owner provider recipient.
+    AGENTTRUST_X402_PAY_TO: '4MyVHYbRkAU6fqQsoSDzni6mrVz1KEvhDJoMVmDmrCgPBD8b7S',
     AGENTTRUST_X402_ALLOW_MOCK: '1',
     AGENTTRUST_X402_HOST: '127.0.0.1',
     AGENTTRUST_X402_PORT: String(port),

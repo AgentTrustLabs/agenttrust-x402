@@ -36,6 +36,7 @@
     "postinstall": "npm run build:peercred"
   },
   "dependencies": {
+    "@concordium/browser-wallet-api-helpers": "^3.3.0",
     "@concordium/web-sdk": "^12.0.2",
     "@x402/concordium": "^2.29.0",
     "@x402/core": "^2.29.0"

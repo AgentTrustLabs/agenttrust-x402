@@ -130,9 +130,8 @@ async function buildStack(opts: { funded?: boolean; policy?: 'manual' | 'bounded
   const payments = createWalletPaymentExecutor({
     permissions,
     facilitator,
-    createPaymentPayload: async (requirements) => ({
-      x402Version: 2,
-      accepted: requirements,
+    createPaymentPayload: async (_requirements) => ({
+      ok: true,
       payload: { signedTransaction: { version: 1, header: { sender: SENDER, expiry: 1_000_000_500 } } },
     }),
     nowSeconds: () => 1_000_000_100,
@@ -391,7 +390,7 @@ test('19. permission denial never reaches the facilitator', async () => {
   const facilitator = spyFacilitator();
   const payments = createWalletPaymentExecutor({
     permissions, facilitator,
-    createPaymentPayload: async (r) => ({ x402Version: 2, accepted: r, payload: { signedTransaction: { version: 1, header: { sender: SENDER } } } }),
+    createPaymentPayload: async (_r) => ({ ok: true, payload: { signedTransaction: { version: 1, header: { sender: SENDER } } } }),
     nowSeconds: () => 1_000_000_100,
   });
   const skills = new WalletSkills({ wallets: mgr, permissions, payments });

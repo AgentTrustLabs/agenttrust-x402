@@ -281,7 +281,7 @@ test('02. a recipient mismatch is rejected before authorization or submission', 
   const core = coreWith({ signer });
   const p = payloadFixture();
   // The signed transaction pays a different address than the requirement's payTo.
-  p.payload.signedTransaction.payload.toAddress = '3dX7PEbUkmarXKhPo6HwRK6YWZtmAgJdDRt5UELd7k63AsUwUB';
+  p.payload.signedTransaction.payload.toAddress = '4MyVHYbRkAU6fqQsoSDzni6mrVz1KEvhDJoMVmDmrCgPBD8b7S';
   const v = await core.verify(envelope(p, p.accepted));
   eq(v.isValid, false, 'verify refuses');
   eq(v.invalidReason, 'requirements_mismatch', 'reason');

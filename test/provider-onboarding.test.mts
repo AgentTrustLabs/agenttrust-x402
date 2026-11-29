@@ -66,7 +66,7 @@ import { mockFacilitator } from '../src/commerce/simulation.js';
 import { createMockChainVerifier, startX402ResourceServer } from '../src/x402/resourceServer.js';
 
 const CAIP2 = 'ccd:4221332d34e1694168c2a0c0b3fd0f27';
-const RECIPIENT = '3dX7PEbUkmarXKhPo6HwRK6YWZtmAgJdDRt5UELd7k63AsUwUB';
+const RECIPIENT = '4MyVHYbRkAU6fqQsoSDzni6mrVz1KEvhDJoMVmDmrCgPBD8b7S';
 const RESOURCE_PATH = '/protected';
 
 const tests: Array<[string, () => Promise<void> | void]> = [];

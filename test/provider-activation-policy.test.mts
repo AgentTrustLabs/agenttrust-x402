@@ -47,7 +47,7 @@ import { createMemoryServiceStore } from '../src/discovery/memoryStore.js';
 
 const CAIP2 = 'ccd:4221332d34e1694168c2a0c0b3fd0f27';
 const SENDER = '4dWn8miA4PB7qE7mQpAPtG71JNWz5BBsNJPuq98znRF5evZg4d';
-const RECIPIENT = '3dX7PEbUkmarXKhPo6HwRK6YWZtmAgJdDRt5UELd7k63AsUwUB';
+const RECIPIENT = '4MyVHYbRkAU6fqQsoSDzni6mrVz1KEvhDJoMVmDmrCgPBD8b7S';
 const CARD_URL = 'https://api.sabokun.my.id/.well-known/agent-card.json';
 
 const tests: Array<[string, () => Promise<void> | void]> = [];

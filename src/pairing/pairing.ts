@@ -61,7 +61,7 @@ export interface PairingEvent {
   agentId: string;
   walletAddress: string;
   network: string;
-  action: 'challenge_created' | 'ownership_verified' | 'paired' | 'revoked' | 'disconnect';
+  action: 'challenge_created' | 'ownership_verified' | 'paired' | 'recovered' | 'revoked' | 'disconnect';
   /** Never a secret: no keys, no signatures, no challenge responses. */
   detail: string;
 }
@@ -160,25 +160,103 @@ export async function verifyOwnership(args: {
 export interface PairingStoreOptions {
   now?: () => number;
   random?: (n: number) => Uint8Array;
+  /** Durable state backend. Defaults to in-memory; pass a `SqlitePairingBackend` for persistence. */
+  backend?: PairingBackend;
 }
 
 /**
- * In-memory pairing store with an append-only audit log.
+ * Durable pairing state, behind a narrow interface so the store logic never
+ * knows whether state lives in memory or in SQLite.
  *
- * Production would persist this in the existing SQLite repository; the interface
- * is deliberately narrow so a durable adapter can be dropped in later.
+ * The backend holds pairing records and the audit event log. Challenges are
+ * NOT part of the backend: they are 300-second single-use nonces held in
+ * memory by `PairingStore` (see below).
+ */
+export interface PairingBackend {
+  getPairing(id: string): PairingRecord | undefined;
+  listPairings(agentId?: string): PairingRecord[];
+  /** The active ('paired') record for (agent, network), if any. */
+  findPaired(agentId: string, network: string): PairingRecord | undefined;
+  /** Upsert a pairing record (same id replaces, mirroring `Map.set`). */
+  putPairing(p: PairingRecord): void;
+  logEvent(e: PairingEvent): void;
+  audit(): PairingEvent[];
+  close(): void;
+}
+
+/** In-memory backend: the pre-T2 behaviour, preserved exactly. */
+export class InMemoryPairingBackend implements PairingBackend {
+  private readonly pairings = new Map<string, PairingRecord>();
+  private readonly events: PairingEvent[] = [];
+
+  getPairing(id: string): PairingRecord | undefined {
+    return this.pairings.get(id);
+  }
+
+  listPairings(agentId?: string): PairingRecord[] {
+    return [...this.pairings.values()].filter((p) => (agentId === undefined ? true : p.agentId === agentId));
+  }
+
+  findPaired(agentId: string, network: string): PairingRecord | undefined {
+    return [...this.pairings.values()].find((p) => p.agentId === agentId && p.network === network && p.state === 'paired');
+  }
+
+  putPairing(p: PairingRecord): void {
+    this.pairings.set(p.id, p);
+  }
+
+  logEvent(e: PairingEvent): void {
+    this.events.push(e);
+  }
+
+  audit(): PairingEvent[] {
+    return [...this.events];
+  }
+
+  close(): void {
+    // nothing to release
+  }
+}
+
+/**
+ * True when a storage error is a unique-constraint violation. `putPairing`
+ * upserts on the record id, so the only unique constraint it can violate is
+ * the active-pairing index — and the caller re-checks `findPaired` before
+ * treating it as `already_paired`, so a misclassification cannot silently
+ * swallow a genuine storage failure.
+ */
+function isUniqueConstraintError(e: unknown): boolean {
+  return e instanceof Error && e.message.includes('UNIQUE constraint failed');
+}
+
+/**
+ * Pairing store: challenges in memory, pairing records + audit log in the
+ * injected backend (in-memory by default, SQLite via `SqlitePairingBackend`).
+ *
+ * Challenges are deliberately NOT persisted. They are 300-second single-use
+ * nonces; a restart drops every outstanding challenge, and any verify / pair
+ * attempt naming a pre-restart challenge fails closed as an unknown
+ * challenge. That is safe: a consumed challenge cannot be replayed after a
+ * restart because it no longer exists, and the authorization the guards
+ * read — the pairing record — IS persisted, so the already-paired guard and
+ * revocation state survive a restart unchanged.
  */
 export class PairingStore {
   private readonly now: () => number;
   private readonly random: (n: number) => Uint8Array;
+  private readonly backend: PairingBackend;
   private readonly challenges = new Map<string, Challenge>();
-  private readonly pairings = new Map<string, PairingRecord>();
-  private readonly events: PairingEvent[] = [];
   private nonceCounter = 0;
 
   constructor(opts: PairingStoreOptions = {}) {
     this.now = opts.now ?? (() => Date.now());
     this.random = opts.random ?? ((n) => Uint8Array.from(randomBytes(n)));
+    this.backend = opts.backend ?? new InMemoryPairingBackend();
+  }
+
+  /** Release the backend (closes the SQLite connection when durable). */
+  close(): void {
+    this.backend.close();
   }
 
   /** Issue a challenge and return it. */
@@ -217,9 +295,14 @@ export class PairingStore {
   /**
    * Verify ownership and create a `paired` record.
    *
-   * Order is load-bearing: challenge status → CIS-8004 identity → already-paired
-   * guard → ownership signature → single-use consume. A rejected stage must not
-   * consume the challenge or advance the pairing.
+   * Order is load-bearing: challenge status → CIS-8004 identity → ownership
+   * signature → already-paired recovery (same wallet only) or single-use
+   * consume + new pairing. A rejected stage must not consume the challenge
+   * or advance the pairing. When a pairing already exists for the agent +
+   * network and the freshly verified wallet is its owner, the existing
+   * pairing is returned (recovery) so a caller can issue a fresh session
+   * for it; no duplicate pairing is made and no session is issued from
+   * the already_paired status alone.
    */
   async verifyAndPair(args: {
     agentId: string;
@@ -232,6 +315,12 @@ export class PairingStore {
     isTrustedAgent?: (agentId: string, network: string) => Promise<boolean>;
     /** CIS-8004 identity + Agent Card verification. Fail-closed when absent. */
     verifyAgentIdentity?: (agentId: string, network: string) => Promise<AgentIdentityVerification>;
+    /** Owner authorization check. When the agent is already paired with a
+     * different wallet, a freshly verified wallet that is the authorized
+     * owner for this agent may still connect (sessions are owner-scoped);
+     * a wallet that is neither the paired wallet nor the authorized owner
+     * is still refused with already_paired. */
+    isOwnerAuthorized?: (walletAddress: string, agentId: string, network: string) => boolean;
   }): Promise<{ ok: true; pairing: PairingRecord } | { ok: false; reason: OwnershipVerification['reason'] | 'untrusted_agent' | 'agent_rejected' | 'already_paired' }> {
     const c = this.challenges.get(args.challengeId);
     if (!c) return { ok: false, reason: 'unknown_agent' };
@@ -249,8 +338,7 @@ export class PairingStore {
       return { ok: false, reason: 'untrusted_agent' };
     }
 
-    const existing = [...this.pairings.values()].find((p) => p.agentId === args.agentId && p.network === args.network && p.state === 'paired');
-    if (existing) return { ok: false, reason: 'already_paired' };
+    const existing = this.backend.findPaired(args.agentId, args.network);
     const ownership = await verifyOwnership({
       walletAddress: args.walletAddress,
       challenge: c,
@@ -260,6 +348,26 @@ export class PairingStore {
       nowSeconds: Math.floor(this.now() / 1000),
     });
     if (!ownership.ok) return { ok: false, reason: ownership.reason ?? 'invalid_signature' };
+    if (existing) {
+      // Recovery: a pairing already exists for this agent + network. It is
+      // reused only when the freshly verified wallet is the pairing's owner;
+      // a different wallet cannot take it over. No duplicate pairing is made,
+      // the challenge is consumed only on this success path, and no session
+      // is issued from the already_paired status alone — ownership was just
+      // re-verified above with the fresh challenge and signature.
+      if (existing.walletAddress !== args.walletAddress) {
+        // Owner connect: a freshly verified wallet that is the authorized
+        // owner for this agent may also reuse the existing pairing to open
+        // a session (sessions are owner-scoped); the pairing itself is not
+        // changed and no second pairing is created.
+        const ownerOk = args.isOwnerAuthorized?.(args.walletAddress, args.agentId, args.network) ?? false;
+        if (!ownerOk) return { ok: false, reason: 'already_paired' };
+      }
+      if (!this.consumeChallenge(args.challengeId)) return { ok: false, reason: 'challenge_used' };
+      this.log(existing.id, args.agentId, args.walletAddress, args.network, 'ownership_verified', 'message-signature ok');
+      this.log(existing.id, args.agentId, args.walletAddress, args.network, 'recovered', 'existing pairing reused for session');
+      return { ok: true, pairing: existing };
+    }
     if (!this.consumeChallenge(args.challengeId)) return { ok: false, reason: 'challenge_used' };
 
     const nowSec = Math.floor(this.now() / 1000);
@@ -276,7 +384,28 @@ export class PairingStore {
       pairedAt: nowSec,
       revokedAt: null,
     };
-    this.pairings.set(id, pairing);
+    // The partial unique index on (agent, network) WHERE state = 'paired' is
+    // the atomic backstop for the guard above: a concurrent verifyAndPair
+    // that slipped past the read check fails here instead of creating a
+    // second active pairing.
+    try {
+      this.backend.putPairing(pairing);
+    } catch (e) {
+      if (isUniqueConstraintError(e)) {
+        const now = this.backend.findPaired(args.agentId, args.network);
+        if (now) {
+          // A concurrent verifyAndPair created the pairing first. Reuse it
+          // only for the same wallet; a different wallet is still rejected.
+          if (now.walletAddress === args.walletAddress) {
+            this.log(now.id, args.agentId, args.walletAddress, args.network, 'ownership_verified', 'message-signature ok');
+            this.log(now.id, args.agentId, args.walletAddress, args.network, 'recovered', 'existing pairing reused for session');
+            return { ok: true, pairing: now };
+          }
+          return { ok: false, reason: 'already_paired' };
+        }
+      }
+      throw e;
+    }
     this.log(id, args.agentId, args.walletAddress, args.network, 'ownership_verified', 'message-signature ok');
     this.log(
       id,
@@ -290,37 +419,36 @@ export class PairingStore {
   }
 
   getPairing(id: string): PairingRecord | undefined {
-    return this.pairings.get(id);
+    return this.backend.getPairing(id);
   }
 
   listPairings(agentId?: string): PairingRecord[] {
-    return [...this.pairings.values()].filter((p) => (agentId === undefined ? true : p.agentId === agentId));
+    return this.backend.listPairings(agentId);
   }
 
   /** Revoke an existing pairing. Idempotent. */
   revoke(pairingId: string): boolean {
-    const p = this.pairings.get(pairingId);
+    const p = this.backend.getPairing(pairingId);
     if (!p) return false;
     if (p.state === 'revoked') return true;
-    p.state = 'revoked';
-    p.revokedAt = Math.floor(this.now() / 1000);
+    this.backend.putPairing({ ...p, state: 'revoked', revokedAt: Math.floor(this.now() / 1000) });
     this.log(pairingId, p.agentId, p.walletAddress, p.network, 'revoked', 'explicit revocation');
     return true;
   }
 
   /** Disconnect is a client-side state transition; the record stays auditable. */
   disconnect(pairingId: string): boolean {
-    const p = this.pairings.get(pairingId);
+    const p = this.backend.getPairing(pairingId);
     if (!p) return false;
     this.log(pairingId, p.agentId, p.walletAddress, p.network, 'disconnect', 'client-side disconnect');
     return true;
   }
 
   audit(): PairingEvent[] {
-    return [...this.events];
+    return this.backend.audit();
   }
 
   private log(pairingId: string, agentId: string, walletAddress: string, network: string, action: PairingEvent['action'], detail: string): void {
-    this.events.push({ at: Math.floor(this.now() / 1000), pairingId, agentId, walletAddress, network, action, detail });
+    this.backend.logEvent({ at: Math.floor(this.now() / 1000), pairingId, agentId, walletAddress, network, action, detail });
   }
 }

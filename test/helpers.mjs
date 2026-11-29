@@ -49,6 +49,18 @@ export const TOKEN1004 = {
     setAgentUri2: 'cb0c2ef73202f5e435d47322c32d83c83b64854270c8a39e7b30cdcd3f09cf3a',
   },
 };
+export const TOKEN1492 = {
+  network: 'testnet',
+  caip2: 'ccd:4221332d34e1694168c2a0c0b3fd0f27',
+  contractIndex: 12802,
+  cis8Index: 12801,
+  tokenId: 1492,
+  tokenAddress: 'JyP9XtTXRhLajMtEAWF3L',
+  owner: '3o2gp4jwrDA7ctB2pwp4dqXVuxqboEYVPAuyn2RnQUuVi9y2Zf',
+  agentUri: 'https://api.sabokun.my.id/agenttrust/.well-known/agent-card-b.json',
+  cardSha256: '31833374a452d230da9f7efadda2d90827be883ce02bb2bc2d0ac3651f28f5ec',
+  cardBytes: 2182,
+};
 
 /** Minimal assertion helpers — keeps the suite dependency-free. */
 export function eq(actual, expected, label) {

@@ -37,6 +37,10 @@
  *                                AGENTTRUST_X402_PORT /
  *                                AGENTTRUST_X402_RESOURCE_PATH
  *                                (defaults 127.0.0.1 / 4590 / /protected).
+ *   AGENTTRUST_X402_PAY_TO      REQUIRED — verified provider payment-routing
+ *                                wallet (4dWn8miA…, CIS-8004 token 1004).
+ *                                Owner primary (3dX7…) and sponsor (3xRV…)
+ *                                are refused; fail-closed.
  *   AGENTTRUST_VERIFY_TIMEOUT_MS optional verification deadline (ms).
  *   AGENTTRUST_VERIFY_PROXY_FETCH  set to '1' only in an environment whose
  *                                egress goes through a proxy (this VM):
@@ -54,6 +58,7 @@ import { createServiceRegistry, toServiceView } from '../src/discovery/registry.
 import { SqliteServiceStore } from '../src/discovery/store.js';
 import { createProductionVerifier } from '../src/discovery/verify.js';
 import { onboardAgentTrustService, AGENTTRUST_SERVICE_ID } from '../src/discovery/firstProvider.js';
+import { providerPayToProblem } from '../src/core/walletRoles.js';
 
 const DEFAULT_DB = '/home/hatch/agenttrust-state/discovery.db';
 
@@ -84,6 +89,20 @@ async function main(): Promise<void> {
   }
   const dbPath = configuredDb ?? DEFAULT_DB;
   const endpoint = resolveEndpoint();
+
+  // Provider recipient is explicit and fail-closed: the owner primary
+  // wallet and the sponsor are refused, and an unset value never reaches
+  // the registry. The verified value is 4dWn8miA… (CIS-8004 token 1004
+  // payment wallet); supply it out of band.
+  const payTo = process.env.AGENTTRUST_X402_PAY_TO?.trim();
+  const payToProblem = providerPayToProblem(payTo);
+  if (payToProblem !== null) {
+    console.error(
+      `AGENTTRUST_X402_PAY_TO is invalid: ${payToProblem}.\n` +
+        'Set it to the independently verified provider payment-routing wallet (4dWn8miA4PB7qE7mQpAPtG71JNWz5BBsNJPuq98znRF5evZg4d).',
+    );
+    process.exit(1);
+  }
   const timeoutMs = process.env.AGENTTRUST_VERIFY_TIMEOUT_MS
     ? Number(process.env.AGENTTRUST_VERIFY_TIMEOUT_MS)
     : undefined;
@@ -110,7 +129,7 @@ async function main(): Promise<void> {
       ...(timeoutMs !== undefined ? { timeoutMs } : {}),
       ...(proxyFetch ? { fetchImpl: fetch } : {}),
     });
-    const result = await onboardAgentTrustService(registry, verifier, endpoint, {
+    const result = await onboardAgentTrustService(registry, verifier, endpoint, payTo as string, {
       actor: process.env.USER ?? 'operator',
     });
     if (!result.ok) {

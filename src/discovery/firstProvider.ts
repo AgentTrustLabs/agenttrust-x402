@@ -5,8 +5,9 @@
  *
  *   - service id `svc_agenttrust_x402`
  *   - provider identity CIS-8004 Token #1004 (owner + Agent Card URI below)
- *   - Concordium Testnet, CCD, 1 microCCD per call, payTo the recipient of
- *     the verified live payments
+ *   - Concordium Testnet, CCD, 1 microCCD per call. The provider payTo is
+ *     NOT baked in: it must be supplied by the caller and independently
+ *     verified. The owner primary wallet is never a provider recipient.
  *
  * This module defines the service and the JSON it returns after a verified
  * payment. It never verifies anything itself: registration goes through
@@ -22,6 +23,7 @@
  */
 
 import { CCD_TESTNET_CAIP2 } from '../payments/x402.js';
+import { providerPayToProblem } from '../core/walletRoles.js';
 import type {
   ServiceRecord,
   ServiceRegistrationInput,
@@ -39,7 +41,7 @@ export const AGENTTRUST_SERVICE_ID = 'svc_agenttrust_x402';
 /** CIS-8004 token id of the AgentTrust provider agent. */
 export const AGENTTRUST_TOKEN_ID = 1004;
 
-/** Owner account of Token #1004 (from the live registry record). */
+/** CIS-8004 Token #1004 registry owner / agent identity — NOT the operator's primary wallet. */
 export const AGENTTRUST_OWNER_ACCOUNT =
   '4dWn8miA4PB7qE7mQpAPtG71JNWz5BBsNJPuq98znRF5evZg4d';
 
@@ -47,9 +49,8 @@ export const AGENTTRUST_OWNER_ACCOUNT =
 export const AGENTTRUST_AGENT_URI =
   'https://api.sabokun.my.id/agenttrust/.well-known/agent-card.json';
 
-/** Payment recipient: the recipient of the verified live payments. */
-export const AGENTTRUST_PAY_TO =
-  '3dX7PEbUkmarXKhPo6HwRK6YWZtmAgJdDRt5UELd7k63AsUwUB';
+/** Payment recipient: NOT defined here. Unverified ⇒ fail closed. Never the owner wallet. */
+export const AGENTTRUST_PAY_TO: string | null = null;
 
 /** Price per call, in microCCD (1 microCCD — the live payment amount). */
 export const AGENTTRUST_AMOUNT_MICRO_CCD = '1';
@@ -69,7 +70,9 @@ export const AGENTTRUST_CATEGORY = 'utility';
  * URL it binds). The caller supplies it; this module never guesses a
  * deployment URL, and the registry never fetches it.
  */
-export function agenttrustServiceInput(endpoint: string): ServiceRegistrationInput {
+export function agenttrustServiceInput(endpoint: string, payTo: string): ServiceRegistrationInput {
+  const problem = providerPayToProblem(payTo);
+  if (problem !== null) throw new Error(`agenttrustServiceInput: ${problem}`);
   return {
     id: AGENTTRUST_SERVICE_ID,
     name: 'AgentTrust',
@@ -86,7 +89,7 @@ export function agenttrustServiceInput(endpoint: string): ServiceRegistrationInp
     pricing: {
       amountMicroCcd: AGENTTRUST_AMOUNT_MICRO_CCD,
       asset: 'CCD',
-      payTo: AGENTTRUST_PAY_TO,
+      payTo,
       maxTimeoutSeconds: AGENTTRUST_MAX_TIMEOUT_SECONDS,
       description: 'AgentTrust x402 service call — 1 microCCD per call',
     },
@@ -150,7 +153,8 @@ export async function onboardAgentTrustService(
   registry: ServiceRegistry,
   verifier: OnboardVerifier,
   endpoint: string,
+  payTo: string,
   opts: { actor?: string } = {},
 ): Promise<OnboardResult> {
-  return onboardProvider(registry, agenttrustServiceInput(endpoint), verifier, opts);
+  return onboardProvider(registry, agenttrustServiceInput(endpoint, payTo), verifier, opts);
 }

@@ -8,6 +8,7 @@
  */
 
 import { mcpFor, type RegisterPayload, type BuiltCard } from '../registry/mcpClient.js';
+import { decodeTokenIdU64Hex } from '../registry/tokenId.js';
 import { buildRegisterTransaction, waitForFinalization } from '../registry/txBuilder.js';
 import { sha256Hex, TESTNET, isValidAccount, isValidUri, assert } from '../core/types.js';
 import { readFileSync } from 'fs';
@@ -72,7 +73,7 @@ async function phaseDryRun(payload: RegisterPayload) {
     const rv = (result as { returnValue?: { buffer?: Uint8Array } }).returnValue;
     if (rv?.buffer) {
       const hex = Buffer.from(rv.buffer).toString('hex');
-      console.error(`[3/6] returnValue=${hex} -> token_id ${Buffer.from(hex, 'hex').readBigUInt64LE()}`);
+      console.error(`[3/6] returnValue=${hex} -> token_id ${decodeTokenIdU64Hex(hex)}`);
     }
   } else {
     // Redacted: an unexpected invokeContract failure could carry an arbitrary

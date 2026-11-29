@@ -9,6 +9,10 @@
  *     public fields only (no requirements key, no rejection counters,
  *     no signatures), and no live verification per item — the route
  *     works with no verifier configured and lists stored state only.
+ *     The public fields include the agent attribution (agentId/walletId,
+ *     null when unrecorded) and the requirements-derived amount/payTo/
+ *     network/asset (parsed from the stored requirements key, null when
+ *     unparseable) — the list and the detail endpoint agree on them.
  *
  * Fully offline. Temp SQLite + mock-mode facilitator on port 0.
  * No broadcast, no signing, no network.
@@ -23,7 +27,7 @@ import { requirementsKey } from '../services/facilitator/src/store.js';
 import { startFacilitator } from '../services/facilitator/src/server.js';
 
 const CAIP2 = 'ccd:4221332d34e1694168c2a0c0b3fd0f27';
-const PAY_TO = '3dX7PEbUkmarXKhPo6HwRK6YWZtmAgJdDRt5UELd7k63AsUwUB';
+const PAY_TO = '4MyVHYbRkAU6fqQsoSDzni6mrVz1KEvhDJoMVmDmrCgPBD8b7S';
 const RESOURCE_URL = 'http://127.0.0.1:4590/protected';
 
 const REQ_KEY = requirementsKey(
@@ -159,7 +163,7 @@ test('04. HTTP list: 200, newest first, public fields only', async () => {
     eq(payments[1]!['paymentDigest'], DIGEST_B, 'tie group second');
     eq(payments[2]!['paymentDigest'], DIGEST_C, 'older row last');
     for (const p of payments) {
-      eq(Object.keys(p).sort().join(','), 'attempted,createdAt,paymentDigest,state,transactionHash,updatedAt', 'public fields only');
+      eq(Object.keys(p).sort().join(','), 'agentId,amount,asset,attempted,createdAt,network,payTo,paymentDigest,state,transactionHash,updatedAt,walletId', 'public fields only');
       ok(typeof p['paymentDigest'] === 'string', 'digest present');
       ok(typeof p['state'] === 'string', 'state present');
       ok(typeof p['updatedAt'] === 'number', 'updatedAt present');

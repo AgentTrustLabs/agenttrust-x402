@@ -48,7 +48,7 @@ function finalizedTransfer(): FakeStatus {
         transactionType: 'transfer',
         sender: '4dWn8miA4PB7qE7mQpAPtG71JNWz5BBsNJPuq98znRF5evZg4d',
         sponsor: { sponsor: '3xRV448QMiTDyeAdiS9FfzZLWFUnKqTJZ2bx2aNd44zksrSxUK', cost: '1' },
-        transfer: { tag: 'Transferred', amount: { microCcdAmount: 1n }, to: '3dX7PEbUkmarXKhPo6HwRK6YWZtmAgJdDRt5UELd7k63AsUwUB' },
+        transfer: { tag: 'Transferred', amount: { microCcdAmount: 1n }, to: '4MyVHYbRkAU6fqQsoSDzni6mrVz1KEvhDJoMVmDmrCgPBD8b7S' },
       },
     },
   };
@@ -62,7 +62,7 @@ test('T80.1 a real finalized transfer is recognized with full details', async ()
     failed: false,
     sender: '4dWn8miA4PB7qE7mQpAPtG71JNWz5BBsNJPuq98znRF5evZg4d',
     sponsor: '3xRV448QMiTDyeAdiS9FfzZLWFUnKqTJZ2bx2aNd44zksrSxUK',
-    recipient: '3dX7PEbUkmarXKhPo6HwRK6YWZtmAgJdDRt5UELd7k63AsUwUB',
+    recipient: '4MyVHYbRkAU6fqQsoSDzni6mrVz1KEvhDJoMVmDmrCgPBD8b7S',
     amount: '1',
     network: TESTNET,
     blockHash: BLOCK,
@@ -169,7 +169,7 @@ test('T80.14 sponsor is optional', async () => {
   const v = newVerifier(s);
   const r = await v.readTransfer(HASH);
   strictEqual(r.sponsor, undefined);
-  strictEqual(r.recipient, '3dX7PEbUkmarXKhPo6HwRK6YWZtmAgJdDRt5UELd7k63AsUwUB');
+  strictEqual(r.recipient, '4MyVHYbRkAU6fqQsoSDzni6mrVz1KEvhDJoMVmDmrCgPBD8b7S');
 });
 
 test('T80.15 amount is integer microCCD only', async () => {
@@ -177,7 +177,7 @@ test('T80.15 amount is integer microCCD only', async () => {
   (s.outcome as { summary: Record<string, unknown> }).summary.transfer = {
     tag: 'Transferred',
     amount: { microCcdAmount: 500n },
-    to: '3dX7PEbUkmarXKhPo6HwRK6YWZtmAgJdDRt5UELd7k63AsUwUB',
+    to: '4MyVHYbRkAU6fqQsoSDzni6mrVz1KEvhDJoMVmDmrCgPBD8b7S',
   };
   const v = newVerifier(s);
   strictEqual((await v.readTransfer(HASH)).amount, '500');
@@ -190,7 +190,7 @@ test('T80.16 malformed sender address is ignored, never guessed', async () => {
   const r = await newVerifier(s).readTransfer(HASH);
   strictEqual(r.status, 'finalized');
   strictEqual(r.sender, undefined);
-  strictEqual(r.recipient, '3dX7PEbUkmarXKhPo6HwRK6YWZtmAgJdDRt5UELd7k63AsUwUB');
+  strictEqual(r.recipient, '4MyVHYbRkAU6fqQsoSDzni6mrVz1KEvhDJoMVmDmrCgPBD8b7S');
 });
 
 test('T80.17 non-integer amount is omitted, never coerced', async () => {
@@ -198,12 +198,12 @@ test('T80.17 non-integer amount is omitted, never coerced', async () => {
   (s.outcome as { summary: Record<string, unknown> }).summary.transfer = {
     tag: 'Transferred',
     amount: { microCcdAmount: 'not-a-number' },
-    to: '3dX7PEbUkmarXKhPo6HwRK6YWZtmAgJdDRt5UELd7k63AsUwUB',
+    to: '4MyVHYbRkAU6fqQsoSDzni6mrVz1KEvhDJoMVmDmrCgPBD8b7S',
   };
   const r = await newVerifier(s).readTransfer(HASH);
   strictEqual(r.status, 'finalized');
   strictEqual(r.amount, undefined);
-  strictEqual(r.recipient, '3dX7PEbUkmarXKhPo6HwRK6YWZtmAgJdDRt5UELd7k63AsUwUB');
+  strictEqual(r.recipient, '4MyVHYbRkAU6fqQsoSDzni6mrVz1KEvhDJoMVmDmrCgPBD8b7S');
 });
 
 test('T80.18 empty outcome summary is unavailable, never partial release', async () => {
