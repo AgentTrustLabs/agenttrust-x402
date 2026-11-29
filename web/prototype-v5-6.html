@@ -5602,7 +5602,7 @@
   <script src="./concordiumHelpers.min.js"></script>
   <script type="module">
     import * as THREE from 'three';
-    import { bindWalletUI, headerWalletView } from './wallet-connect.mjs';
+    import { bindWalletUI, headerWalletView, walletSessionNote } from './wallet-connect.mjs';
     import { resolveApiConfig, apiUrlForPath, fetchJsonForPath } from './api-routing.mjs';
     import {
       fetchAgentCard, fetchGatewayCardRaw, sha256HexText, listA2ATasks, getA2ATask,
@@ -10156,10 +10156,9 @@
       const network = (ctx.wallet && ctx.wallet.network) || (ctx.session && ctx.session.network) || null;
       const agent = (ctx.wallet && ctx.wallet.agentId) || (ctx.session && ctx.session.agentId) || null;
       let statusText;
-      let noteText = 'Connect your Concordium Browser Wallet using the Connect Wallet button in the global header above to verify ownership and open an AgentTrust session on Testnet. No balance is shown — it is not fetched from the chain. Agent payments are signed by each agent\'s own key, never by this wallet.';
+      let noteText = walletSessionNote(state, ctx);
       if (state === 'session-active') {
         statusText = 'CONNECTED — session active';
-        noteText = 'The wallet extension stays connected; only this site\u2019s session is revoked on Disconnect.';
       } else if (state === 'connecting') {
         statusText = 'CONNECTING — detecting wallet…';
       } else if (state === 'verifying') {
@@ -10186,7 +10185,6 @@
           statusText = 'DISCONNECTED — server revocation confirmed';
         } else if (ctx.revocation === 'unconfirmed') {
           statusText = 'DISCONNECTED — server revocation UNCONFIRMED';
-          noteText = 'Disconnected locally, but the server did not confirm the revocation. The session may still be active on the server; reconnect and disconnect again, or wait for it to expire.';
         } else {
           statusText = 'DISCONNECTED — no wallet connected';
         }

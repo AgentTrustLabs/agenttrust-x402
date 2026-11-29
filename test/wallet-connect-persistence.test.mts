@@ -20,7 +20,7 @@
 
 import { eq, ok, notOk } from './helpers.mjs';
 import { readFileSync } from 'node:fs';
-import { createWalletConnection, bindWalletUI, headerWalletView } from '../web/wallet-connect.mjs';
+import { createWalletConnection, bindWalletUI, headerWalletView, walletSessionNote } from '../web/wallet-connect.mjs';
 
 const CAIP2 = 'ccd:4221332d34e1694168c2a0c0b3fd0f27';
 const TESTNET_GENESIS = '4221332d34e1694168c2a0c0b3fd0f273809612cb13d000d5c2e00e85f50f796';
@@ -515,7 +515,14 @@ test('20. UI after a successful restore shows the account, still never session-a
   ok(statusEl.textContent.includes('Identity: VERIFIED'), 'status shows the re-read identity');
   notOk(statusEl.textContent.includes('session-active'), 'still never session-active');
   notOk(/PASS/.test(statusEl.textContent), 'no PASS');
-  eq(connectButton.hidden, false, 'Connect stays visible in connected-unverified');
+  // A restored wallet is connected: the header shows the address +
+  // Disconnect, never "Connect Wallet" (addendum A2/B7).
+  eq(connectButton.hidden, true, 'Connect hidden once the wallet is connected');
+  eq(disconnectButton.hidden, false, 'Disconnect visible in connected-unverified');
+  eq(disconnectButton.disabled, false, 'Disconnect enabled in connected-unverified');
+  const view = headerWalletView(conn.getState(), conn.getContext());
+  eq(view.control, 'connected', 'header shows connected after restore');
+  eq(view.shortAddress, '3o2g\u2026y2Zf', 'header shows the short address');
 });
 
 // ── 7. no persistence by design ──────────────────────────────────────────────
@@ -528,6 +535,117 @@ test('21. nothing is persisted: no storage access in the module, fresh instances
   const { conn } = makeConn(fakeProvider(), fakeFetch());
   eq(conn.getState(), 'disconnected', 'fresh instance starts disconnected');
   eq(conn.getContext().wallet, null, 'no wallet without a provider round-trip');
+});
+
+
+// ── 8. restored connection is visible as connected (A2/B7) ────────────────────
+
+test('22. header view in connected-unverified shows the address + Disconnect, never Connect', async () => {
+  const provider = fakeProvider();
+  const fetchFn = fakeFetch();
+  const connectButton = fakeEl();
+  const disconnectButton = fakeEl();
+  const statusEl = fakeEl();
+  const verifyButton = fakeEl();
+  const conn = bindWalletUI(
+    { connectButton, disconnectButton, statusEl, verifyButton },
+    { fetchFn, detectProvider: async () => provider, pairOnConnect: false, timeoutMs: 1000 },
+  );
+  await conn.connect();
+  eq(conn.getState(), 'connected-unverified', 'connected-unverified');
+  const view = headerWalletView(conn.getState(), conn.getContext());
+  eq(view.control, 'connected', 'header control is connected');
+  eq(view.shortAddress, '3o2g\u2026y2Zf', 'header shows the short address');
+  eq(view.account, OWNER_1500, 'header view carries the full account');
+  eq(connectButton.hidden, true, 'Connect hidden');
+  eq(disconnectButton.hidden, false, 'Disconnect visible');
+  eq(disconnectButton.disabled, false, 'Disconnect enabled');
+});
+
+test('23. header view in disconnected still shows Connect Wallet', async () => {
+  const { conn } = makeConn(fakeProvider(), fakeFetch());
+  eq(conn.getState(), 'disconnected', 'starts disconnected');
+  const view = headerWalletView(conn.getState(), conn.getContext());
+  eq(view.control, 'connect', 'header control is connect');
+  eq(view.shortAddress, null, 'no short address while disconnected');
+  const connectButton = fakeEl();
+  const disconnectButton = fakeEl();
+  const statusEl = fakeEl();
+  const verifyButton = fakeEl();
+  bindWalletUI(
+    { connectButton, disconnectButton, statusEl, verifyButton },
+    { fetchFn: fakeFetch(), detectProvider: async () => fakeProvider(), pairOnConnect: false, timeoutMs: 1000 },
+  );
+  eq(connectButton.hidden, false, 'Connect visible while disconnected');
+  eq(disconnectButton.hidden, true, 'Disconnect hidden while disconnected');
+});
+
+test('24. session note in connected-unverified never instructs tapping Connect', () => {
+  const note = walletSessionNote('connected-unverified', { lastError: null, revocation: null });
+  ok(note.includes('Wallet connected'), 'note says the wallet is connected');
+  ok(note.includes('pairing is a separate step'), 'note says pairing is a separate step');
+  notOk(note.includes('Connect Wallet'), 'note never names the Connect button');
+  notOk(/tap Connect/i.test(note), 'note never instructs tapping Connect');
+  // The disconnected copy still tells the user to connect (regression guard).
+  const off = walletSessionNote('disconnected', { lastError: null, revocation: null });
+  ok(off.includes('Connect Wallet'), 'disconnected note still points at Connect Wallet');
+});
+
+test('25. a failed pairing attempt surfaces its real failure code in the note', async () => {
+  const provider = fakeProvider();
+  const base = fakeFetch();
+  const pairFails: any = async (url: string, init?: any) => {
+    if (String(url).split('?')[0] === '/api/pair') {
+      return { status: 500, json: async () => ({ error: 'pairing_failed' }) };
+    }
+    return base(url, init);
+  };
+  const connectButton = fakeEl();
+  const disconnectButton = fakeEl();
+  const statusEl = fakeEl();
+  const verifyButton = fakeEl();
+  const conn = bindWalletUI(
+    { connectButton, disconnectButton, statusEl, verifyButton },
+    { fetchFn: pairFails, detectProvider: async () => provider, pairOnConnect: true, timeoutMs: 1000 },
+  );
+  eq(await conn.connect(), false, 'connect fails at pairing');
+  eq(conn.getState(), 'connected-unverified', 'wallet stays connected-unverified');
+  eq(conn.getContext().lastError, 'pairing_failed', 'real failure code is carried');
+  const note = walletSessionNote(conn.getState(), conn.getContext());
+  ok(note.includes('(code: pairing_failed)'), 'note surfaces the failure code distinctly');
+  notOk(note.includes('Connect Wallet'), 'note never instructs tapping Connect after a failure');
+  ok(statusEl.textContent.includes('pairing_failed'), 'status element shows the failure code');
+  const view = headerWalletView(conn.getState(), conn.getContext());
+  eq(view.control, 'connected', 'header still shows connected after a pairing failure');
+});
+
+test('26. restore-then-header consistency after a simulated reload', async () => {
+  const provider = fakeProvider();
+  const fetchFn = fakeFetch({ identityStatus: 'VERIFIED' });
+  // First "page load": connect, then throw the state machine away.
+  const first = bindWalletUI(
+    { connectButton: fakeEl(), disconnectButton: fakeEl(), statusEl: fakeEl(), verifyButton: fakeEl() },
+    { fetchFn, detectProvider: async () => provider, pairOnConnect: false, timeoutMs: 1000 },
+  );
+  await first.connect();
+  eq(first.getState(), 'connected-unverified', 'first load connected');
+  // Second "page load": a fresh instance restores from the provider only.
+  const connectButton = fakeEl();
+  const disconnectButton = fakeEl();
+  const statusEl = fakeEl();
+  const verifyButton = fakeEl();
+  const second = bindWalletUI(
+    { connectButton, disconnectButton, statusEl, verifyButton },
+    { fetchFn, detectProvider: async () => provider, pairOnConnect: false, timeoutMs: 1000 },
+  );
+  eq(await second.restoreWallet(), true, 'restore ok');
+  eq(second.getState(), 'connected-unverified', 'restored to connected-unverified');
+  const view = headerWalletView(second.getState(), second.getContext());
+  eq(view.control, 'connected', 'header shows connected after the simulated reload');
+  eq(view.shortAddress, '3o2g\u2026y2Zf', 'header shows the restored short address');
+  eq(connectButton.hidden, true, 'Connect hidden after restore');
+  eq(disconnectButton.hidden, false, 'Disconnect visible after restore');
+  ok(statusEl.textContent.includes('Identity: VERIFIED'), 'identity re-read without a new signature');
 });
 
 // ── runner ───────────────────────────────────────────────────────────────────

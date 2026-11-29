@@ -46,7 +46,7 @@ import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { eq, ok, notOk } from './helpers.mjs';
 import { AccountAddress, getAccountAddress } from '@concordium/web-sdk';
-import { createWalletConnection, WalletErrors } from '../web/wallet-connect.mjs';
+import { createWalletConnection, WalletErrors, walletSessionNote } from '../web/wallet-connect.mjs';
 
 // Concordium Testnet CAIP-2, as in agent-a-website-evidence and agent-wallet-permissions.
 const CAIP2 = 'ccd:4221332d34e1694168c2a0c0b3fd0f27';
@@ -270,7 +270,11 @@ test('11. a not-ready wallet lists the exact missing reasons in plain language, 
 
 test('12. owner wallet is separated from agent wallets and never shown as signing agent payments', () => {
   ok(html.includes('owner identity wallet'), 'owner identity wallet is named as such');
-  ok(html.split('never by this wallet').length - 1 >= 2, 'owner wallet does not sign agent payments — stated in the static note and the session note');
+  // The static card note states it in the page; the session note states it
+  // via walletSessionNote() (web/wallet-connect.mjs), which the page renders
+  // verbatim — the claim must appear in both places, wherever the copy lives.
+  ok(html.includes('never by this wallet'), 'owner wallet does not sign agent payments — stated in the static note');
+  ok(walletSessionNote('disconnected', { lastError: null, revocation: null }).includes('never by this wallet'), 'owner wallet does not sign agent payments — stated in the session note');
   ok(html.includes('Session Challenge Signing'), 'signing field names the session challenge, not x402');
   notOk(html.includes('x402 Signing Engine'), 'no x402 Signing Engine label remains');
   ok(html.includes('id="agent-wallets-mount"'), 'agent wallets have their own mount');

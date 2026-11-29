@@ -1059,10 +1059,12 @@ export function createWalletConnection(opts = {}) {
  * every transition re-renders the status element, shows exactly one action
  * button, and calls `opts.onStateChange` so the page can sync its own
  * status/badge/fields from the same (state, context) pair. The Connect
- * button is hidden while a session is active or a flow is in progress (so
+ * button is hidden while a session is active, while a wallet is
+ * connected without a session, or while a flow is in progress (so
  * a second click cannot start a duplicate request); the Disconnect button
- * is shown only while a session is active (there is nothing to revoke
- * otherwise). `opts.fetchFn` / `opts.detectProvider` exist for tests.
+ * is shown while a session is active or a wallet is connected without
+ * one (there is nothing to revoke otherwise). `opts.fetchFn` /
+ * `opts.detectProvider` exist for tests.
  *
  * @param {object} els
  * @param {HTMLElement} els.connectButton the Connect Wallet button.
@@ -1092,8 +1094,10 @@ export function createWalletConnection(opts = {}) {
  *   disconnected            'connect'   (Connect Wallet)
  *   connecting/verifying/   'loading'   (stage label, disabled)
  *   pairing
- *   session-active          'connected' (short address; Disconnect lives
- *                                        in the header popover)
+ *   session-active /        'connected' (short address; Disconnect lives
+ *   connected-unverified    in the header popover). A restored wallet
+ *                           is connected even without a pairing session,
+ *                           so it must never show "Connect Wallet".
  *   revocation pending      'loading'   ('Disconnecting…', disabled)
  *   revocation confirmed    'connect'   (back to Connect Wallet)
  *   revocation unconfirmed  'warning'   (warning pill; the popover offers
@@ -1118,7 +1122,9 @@ export function headerWalletView(state, ctx) {
     // even though the state is still 'session-active' until it confirms.
     control = 'loading';
     loadingText = 'Disconnecting…';
-  } else if (state === 'session-active') {
+  } else if (state === 'session-active' || state === 'connected-unverified') {
+    // A restored wallet is connected even without a pairing session:
+    // the header shows the connected address, never "Connect Wallet".
     control = 'connected';
   } else if (state === 'connecting') {
     control = 'loading';
@@ -1146,6 +1152,35 @@ export function headerWalletView(state, ctx) {
   };
 }
 
+/**
+ * Session-note copy for the Wallet page, for a state + context.
+ * Pure (no DOM): the page applies the returned text to the session note.
+ * The note must never tell a connected wallet to tap Connect Wallet:
+ *   disconnected            default note (tap Connect in the header)
+ *   connected-unverified    wallet connected; pairing is a separate step.
+ *                           A failed pairing attempt surfaces its real
+ *                           failure code (ctx.lastError), never a generic
+ *                           "pairing not verified" + another Connect tap.
+ *   session-active          extension stays connected; Disconnect revokes
+ *                           only this site's session.
+ *   revocation unconfirmed  server did not confirm the revocation.
+ */
+export function walletSessionNote(state, ctx) {
+  if (state === 'session-active') {
+    return 'The wallet extension stays connected; only this site\u2019s session is revoked on Disconnect.';
+  }
+  if (state === 'connected-unverified') {
+    if (ctx.lastError) {
+      return `Wallet connected, but the last pairing attempt failed (code: ${ctx.lastError}). Pairing is a separate step from connecting; the wallet itself is still connected.`;
+    }
+    return 'Wallet connected. No pairing session yet \u2014 pairing is a separate step from connecting; the wallet itself stays connected.';
+  }
+  if (state === 'disconnected' && ctx.revocation === 'unconfirmed') {
+    return 'Disconnected locally, but the server did not confirm the revocation. The session may still be active on the server; reconnect and disconnect again, or wait for it to expire.';
+  }
+  return 'Connect your Concordium Browser Wallet using the Connect Wallet button in the global header above to verify ownership and open an AgentTrust session on Testnet. No balance is shown \u2014 it is not fetched from the chain. Agent payments are signed by each agent\'s own key, never by this wallet.';
+}
+
 export function bindWalletUI(els, opts = {}) {
   const { connectButton, disconnectButton, statusEl, verifyButton } = els;
 
@@ -1161,6 +1196,11 @@ export function bindWalletUI(els, opts = {}) {
     //   connecting/verifying/   both hidden (no duplicate request)
     //   pairing
     //   session-active          Connect hidden, Disconnect visible
+    //   connected-unverified    Connect hidden, Disconnect visible (the
+    //                           wallet is connected; only the pairing
+    //                           session is missing — Disconnect clears
+    //                           the restored connection, Connect then
+    //                           re-runs the full flow to pair)
     //   revocation pending      both hidden
     //   revocation confirmed    Connect visible, Disconnect hidden
     //   revocation unconfirmed  Connect hidden, Disconnect visible but
@@ -1179,12 +1219,16 @@ export function bindWalletUI(els, opts = {}) {
     const busy = state === 'connecting' || state === 'verifying' || state === 'pairing';
     const pendingRevocation = ctx.revocation === 'pending';
     const unconfirmedRevocation = state === 'disconnected' && ctx.revocation === 'unconfirmed';
+    // A connected wallet — with or without a pairing session — shows
+    // Disconnect, never Connect: the header must not ask for Connect
+    // again while the wallet is already connected (addendum A2/B7).
+    const walletConnected = state === 'session-active' || state === 'connected-unverified';
     if (connectButton) {
-      connectButton.hidden = state === 'session-active' || busy || pendingRevocation || unconfirmedRevocation;
+      connectButton.hidden = walletConnected || busy || pendingRevocation || unconfirmedRevocation;
       connectButton.disabled = false;
     }
     if (disconnectButton) {
-      disconnectButton.hidden = !((state === 'session-active' && !pendingRevocation) || unconfirmedRevocation);
+      disconnectButton.hidden = !((walletConnected && !pendingRevocation) || unconfirmedRevocation);
       disconnectButton.disabled = unconfirmedRevocation;
     }
     if (verifyButton) {
