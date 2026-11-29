@@ -49,6 +49,7 @@ function makeSandbox(opts: {
   provisionCreated: boolean;
   provisionWalletId: string;
   sessionAgentId?: string;
+  explicitId?: boolean;
 }) {
   const els: Record<string, any> = {};
   for (const id of ['create-agent-status', 'create-agent-id-input']) els[id] = makeEl(id);
@@ -80,11 +81,13 @@ function makeSandbox(opts: {
   const loadAgentsPage = async () => { loadAgentsCalls++; };
   const createSrc = extractFunctionSource('createAgentAndProvision');
   const factory = new Function(
-    'document', 'apiJsonTimeout', 'ownerIdentity', 'ownerProvisionEligibility', 'signOwnerMessage', 'escapeHtml', 'confirmedAccountAddress', 'loadAgentsPage',
+    'document', 'apiJsonTimeout', 'ownerIdentity', 'ownerProvisionEligibility', 'signOwnerMessage', 'escapeHtml', 'confirmedAccountAddress', 'loadAgentsPage', 'createAgentIdExplicit',
     `return (${createSrc});`,
   ) as any;
   // No confirmed on-chain account yet, so the pending-deployment suffix is shown.
-  const fn = factory(doc, api, ownerIdentity, ownerProvisionEligibility, signOwnerMessage, escapeHtml, () => null, loadAgentsPage);
+  // createAgentIdExplicit mirrors the form input handler: true when the
+  // user typed the Agent ID (all tests below do), false for the guard test.
+  const fn = factory(doc, api, ownerIdentity, ownerProvisionEligibility, signOwnerMessage, escapeHtml, () => null, loadAgentsPage, opts.explicitId ?? true);
   return { fn, calls, els, loadAgentsCalls: () => loadAgentsCalls };
 }
 
@@ -133,6 +136,13 @@ test('43. owner authorized for 1005 provisions 1005 (session still 1004)', async
   ok(prov, 'provision endpoint called for 1005');
   eq(prov!.body.agentId, '1005', 'provision request carries agent 1005');
   eq(s.loadAgentsCalls(), 1, 'agent list refreshed after a successful create');
+});
+
+test('44. no explicitly typed Agent ID stops before any pairing or provisioning', async () => {
+  const s = makeSandbox({ authorizedByAgent: { '1004': true }, provisionCreated: true, provisionWalletId: 'w_new123', explicitId: false });
+  await s.fn('1004');
+  ok(String(s.els['create-agent-status'].innerHTML).includes('Select an agent explicitly'), 'user told to type the Agent ID explicitly');
+  eq(s.calls.length, 0, 'no API call without an explicitly typed ID');
 });
 
 let failed = 0;

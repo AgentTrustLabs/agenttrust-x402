@@ -13,6 +13,7 @@ import { readFileSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { eq, ok, notOk } from './helpers.mjs';
+import { identityRoleForAccount } from '../web/identity-verify.mjs';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const html = readFileSync(join(root, 'web', 'prototype-v5-6.html'), 'utf8');
@@ -49,10 +50,10 @@ function loadFormAgentId(doc: any) {
   return new Function('document', `return (${src});`)(doc);
 }
 
-function extractRender(): (document: any, api: any) => Promise<void> {
+function extractRender(): (document: any, api: any, walletConnection?: any) => Promise<void> {
   const src = extractFunctionSource('renderWalletOwnerAuthorization');
-  const factory = new Function('document', 'apiJsonTimeout', 'formAgentId', `return (${src});`) as any;
-  return (document: any, api: any) => factory(document, api, loadFormAgentId(document));
+  const factory = new Function('document', 'apiJsonTimeout', 'formAgentId', 'identityRoleForAccount', 'walletConnection', `return (${src});`) as any;
+  return (document: any, api: any, walletConnection?: any) => factory(document, api, loadFormAgentId(document), identityRoleForAccount, walletConnection ?? null);
 }
 
 type ApiCall = { path: string; body?: any };
@@ -70,7 +71,7 @@ function makeApi(configBody: any, authBody: any): { api: any; calls: ApiCall[] }
 
 function renderDoc(formAgentIdValue = '1004') {
   const els: Record<string, any> = {};
-  for (const id of ['wallet-owner-authorization', 'wallet-owner-auth-summary', 'wallet-owner-auth-status', 'wallet-owner-authorize-btn', 'wallet-owner-revoke-btn']) els[id] = makeEl(id);
+  for (const id of ['wallet-owner-authorization', 'wallet-owner-auth-summary', 'wallet-owner-auth-action-status', 'wallet-owner-authorize-btn', 'wallet-owner-revoke-btn']) els[id] = makeEl(id);
   els['create-agent-id-input'] = makeEl('create-agent-id-input');
   els['create-agent-id-input'].value = formAgentIdValue;
   const doc = { getElementById: (id: string) => els[id] ?? null };
@@ -79,41 +80,54 @@ function renderDoc(formAgentIdValue = '1004') {
 
 test('25b. renderWalletOwnerAuthorization shows server-confirmed state for the owner', async () => {
   const src = extractFunctionSource('renderWalletOwnerAuthorization');
-  const fn = new Function('document', 'apiJsonTimeout', 'formAgentId', `return (${src});`) as any;
+  const authStatuses: any[] = [];
+  const walletConnection = { setAuthorizationStatus: (s: any) => { authStatuses.push(s); } };
+  const fn = new Function('document', 'apiJsonTimeout', 'formAgentId', 'identityRoleForAccount', 'walletConnection', `return (${src});`) as any;
   const { els, doc } = renderDoc('1004');
   const { api, calls } = makeApi(
     { ok: true, network: CAIP2, defaultAgentId: '1004', ownerPrimaryAccount: OWNER, providerAccount: PROVIDER },
     { ok: true, authorized: false },
   );
-  await fn(doc, api, loadFormAgentId(doc))('connected-unverified', { wallet: { account: OWNER, network: CAIP2, agentId: '1004' } });
+  await fn(doc, api, loadFormAgentId(doc), identityRoleForAccount, walletConnection)('connected-unverified', { wallet: { account: OWNER, network: CAIP2, agentId: '1004' } });
   eq(els['wallet-owner-authorization'].hidden, false, 'owner panel visible');
-  ok(els['wallet-owner-auth-summary'].textContent.includes(OWNER), 'summary names owner');
-  ok(String(els['wallet-owner-auth-status'].textContent).includes('NOT AUTHORIZED'), 'server says not authorized');
+  ok(els['wallet-owner-auth-summary'].textContent.includes('agent #1004'), 'summary names the target agent');
+  // The server-confirmed state is delivered to the wallet state machine,
+  // not printed in this panel (the state lives in the main summary).
+  eq(authStatuses.length, 1, 'one authorization status delivered');
+  eq(authStatuses[0].authorized, false, 'server says not authorized');
+  eq(authStatuses[0].agentId, '1004', 'status names the target agent');
+  eq(authStatuses[0].role, identityRoleForAccount(1004, OWNER), 'status carries the identity role');
   ok(calls.some((c) => c.path.startsWith('/api/owner/authorization')), 'authorization read from server');
 });
 
 test('25c. wallet owner control hides for a non-owner wallet and never claims authorization locally', async () => {
   const src = extractFunctionSource('renderWalletOwnerAuthorization');
-  const fn = new Function('document', 'apiJsonTimeout', 'formAgentId', `return (${src});`) as any;
+  const authStatuses: any[] = [];
+  const walletConnection = { setAuthorizationStatus: (s: any) => { authStatuses.push(s); } };
+  const fn = new Function('document', 'apiJsonTimeout', 'formAgentId', 'identityRoleForAccount', 'walletConnection', `return (${src});`) as any;
   const { els, doc } = renderDoc('1004');
   const { api } = makeApi(
     { ok: true, network: CAIP2, defaultAgentId: '1004', ownerPrimaryAccount: OWNER, providerAccount: PROVIDER },
     { ok: true, authorized: true },
   );
-  await fn(doc, api, loadFormAgentId(doc))('connected-unverified', { wallet: { account: PROVIDER, network: CAIP2, agentId: '1004' } });
+  await fn(doc, api, loadFormAgentId(doc), identityRoleForAccount, walletConnection)('connected-unverified', { wallet: { account: PROVIDER, network: CAIP2, agentId: '1004' } });
   eq(els['wallet-owner-authorization'].hidden, true, 'provider wallet never gets owner control');
 });
 
 test('25d. authorized=true comes only from the server response', async () => {
   const src = extractFunctionSource('renderWalletOwnerAuthorization');
-  const fn = new Function('document', 'apiJsonTimeout', 'formAgentId', `return (${src});`) as any;
+  const authStatuses: any[] = [];
+  const walletConnection = { setAuthorizationStatus: (s: any) => { authStatuses.push(s); } };
+  const fn = new Function('document', 'apiJsonTimeout', 'formAgentId', 'identityRoleForAccount', 'walletConnection', `return (${src});`) as any;
   const { els, doc } = renderDoc('1004');
   const { api } = makeApi(
     { ok: true, network: CAIP2, defaultAgentId: '1004', ownerPrimaryAccount: OWNER, providerAccount: PROVIDER },
     { ok: true, authorized: true },
   );
-  await fn(doc, api, loadFormAgentId(doc))('connected-unverified', { wallet: { account: OWNER, network: CAIP2, agentId: '1004' } });
-  ok(String(els['wallet-owner-auth-status'].textContent).includes('AUTHORIZED'), 'server-confirmed authorized shown');
+  await fn(doc, api, loadFormAgentId(doc), identityRoleForAccount, walletConnection)('connected-unverified', { wallet: { account: OWNER, network: CAIP2, agentId: '1004' } });
+  eq(authStatuses.length, 1, 'one authorization status delivered');
+  eq(authStatuses[0].authorized, true, 'server-confirmed authorized shown');
+  eq(authStatuses[0].role, identityRoleForAccount(1004, OWNER), 'status carries the identity role');
   eq(els['wallet-owner-revoke-btn'].hidden, false, 'revoke available only when server says authorized');
 });
 
@@ -121,21 +135,23 @@ test('25d. authorized=true comes only from the server response', async () => {
 
 test('25e. renderWalletOwnerAuthorization reads authorization for the form id 1005', async () => {
   const src = extractFunctionSource('renderWalletOwnerAuthorization');
-  const fn = new Function('document', 'apiJsonTimeout', 'formAgentId', `return (${src});`) as any;
+  const authStatuses: any[] = [];
+  const walletConnection = { setAuthorizationStatus: (s: any) => { authStatuses.push(s); } };
+  const fn = new Function('document', 'apiJsonTimeout', 'formAgentId', 'identityRoleForAccount', 'walletConnection', `return (${src});`) as any;
   const { els, doc } = renderDoc('1005');
   const { api, calls } = makeApi(
     { ok: true, network: CAIP2, defaultAgentId: '1004', ownerPrimaryAccount: OWNER, providerAccount: PROVIDER },
     { ok: true, authorized: false },
   );
   // Session is agent 1004; the form says 1005. The lookup must target 1005.
-  await fn(doc, api, loadFormAgentId(doc))('connected-unverified', { wallet: { account: OWNER, network: CAIP2, agentId: '1004' } });
+  await fn(doc, api, loadFormAgentId(doc), identityRoleForAccount, walletConnection)('connected-unverified', { wallet: { account: OWNER, network: CAIP2, agentId: '1004' } });
   eq(calls.length, 2, 'config + one authorization read');
   const authCall = calls.find((c) => c.path.startsWith('/api/owner/authorization'));
   ok(authCall, 'authorization read made');
   ok(authCall!.path.includes('agentId=1005'), 'authorization read is for the form id 1005');
   ok(!authCall!.path.includes('agentId=1004'), 'authorization read is NOT for the session id 1004');
-  ok(String(els['wallet-owner-auth-status'].textContent).includes('agent #1005'), 'status names agent 1005');
   ok(String(els['wallet-owner-auth-summary'].textContent).includes('agent #1005'), 'summary names agent 1005');
+  eq(authStatuses[0].agentId, '1005', 'status names the form agent');
 });
 
 function walletChainMatchesNetwork(): (chain: unknown, network: unknown) => boolean {
@@ -195,7 +211,7 @@ function makeSepSandbox(opts: {
 }) {
   const src = extractFunctionSource('separateOwnerAuthorization');
   const els: Record<string, any> = {};
-  for (const id of ['create-agent-status', 'wallet-owner-auth-status']) els[id] = makeEl(id);
+  for (const id of ['create-agent-status', 'wallet-owner-auth-action-status']) els[id] = makeEl(id);
   els['create-agent-id-input'] = makeEl('create-agent-id-input');
   els['create-agent-id-input'].value = opts.formAgentId ?? '1004';
   const doc = { getElementById: (id: string) => els[id] ?? null };
@@ -247,7 +263,8 @@ test('26. Authorize owner button flow challenges owner/1004/Testnet and complete
   eq(auth!.body.agentId, '1004', 'authorize agent bound');
   eq(typeof auth!.body.challengeId, 'string', 'challenge id bound');
   eq(typeof auth!.body.signature, 'object', 'signature present');
-  ok(String(s.els['wallet-owner-auth-status'].innerHTML).length > 0, 'wallet status updated');
+  ok(String(s.els['wallet-owner-auth-action-status'].innerHTML).length > 0, 'wallet status updated');
+  ok(String(s.els['wallet-owner-auth-action-status'].innerHTML).includes('agent #1004'), 'success message names agent 1004');
   eq(s.refreshCount(), 1, 'server state re-read after success');
 });
 
@@ -271,8 +288,8 @@ test('26b. Authorize owner with form id 1005 challenges and authorizes 1005, not
   const auth = s.calls.find((c) => c.path === '/api/owner/authorize');
   ok(auth, 'authorize endpoint called');
   eq(auth!.body.agentId, '1005', 'authorize agent bound to the form id');
-  ok(String(s.els['wallet-owner-auth-status'].innerHTML).includes('agent #1005'), 'success message names agent 1005');
-  ok(!String(s.els['wallet-owner-auth-status'].innerHTML).includes('agent #1004'), 'success message does not claim 1004');
+  ok(String(s.els['wallet-owner-auth-action-status'].innerHTML).includes('agent #1005'), 'success message names agent 1005');
+  ok(!String(s.els['wallet-owner-auth-action-status'].innerHTML).includes('agent #1004'), 'success message does not claim 1004');
 });
 
 test('26c. empty form id stops before any challenge', async () => {
@@ -329,7 +346,8 @@ test('29. wallet page markup + event binding exist and pairOnConnect stays true'
     'id="wallet-owner-authorization"',
     'id="wallet-owner-authorize-btn"',
     'id="wallet-owner-revoke-btn"',
-    'id="wallet-owner-auth-status"',
+    'id="wallet-owner-auth-summary"',
+    'id="wallet-owner-auth-action-status"',
     "walletOwnerAuthorizeBtn.addEventListener('click', () => separateOwnerAuthorization('authorize'))",
     "walletOwnerRevokeBtn.addEventListener('click', () => separateOwnerAuthorization('revoke'))",
     'pairOnConnect: true',

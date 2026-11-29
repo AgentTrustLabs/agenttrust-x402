@@ -146,15 +146,17 @@ test('card B route returns 200 + application/json + body byte-identical to the f
     eq(skills[0].id, 'reverse_text', 'the skill is reverse_text');
     const regs = card.registrations as Array<Record<string, unknown>>;
     eq(regs.length, 1, 'card has one registration');
-    eq(regs[0].agentId, 1492, 'registration names token 1492');
+    // Re-pinned card: Agent B's live token is 1500 (the 1492
+    // registration was superseded by the re-pin).
+    eq(regs[0].agentId, 1500, 'registration names token 1500');
     eq(regs[0].agentRegistry, 'ccd:4221332d34e1694168c2a0c0b3fd0f27:12802.0', 'registration names the Testnet CIS-8004 registry');
     const caps = card.capabilities as Record<string, unknown>;
     const exts = caps.extensions as Array<Record<string, unknown>>;
     const params = exts[0].params as Record<string, unknown>;
     eq(
       params.tokenAddress,
-      `ccd:4221332d34e1694168c2a0c0b3fd0f27/cis-2:${TOKEN1492.tokenAddress}`,
-      'badge token address is the deterministic address for token 1492',
+      'ccd:4221332d34e1694168c2a0c0b3fd0f27/cis-2:JyP9Y3DNsuL1NMnVnq4JE',
+      'badge token address is the deterministic address for token 1500',
     );
     const owner = params.owner as Record<string, unknown>;
     eq(owner.account, `ccd:4221332d34e1694168c2a0c0b3fd0f27:${TOKEN1492.owner}`, 'badge owner is 3o2…');

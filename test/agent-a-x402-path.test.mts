@@ -1017,7 +1017,9 @@ test('C03 runner pins the binding: source constants, --help exits 0, uid-0 refus
     ['node_modules/tsx/dist/cli.mjs', 'scripts/a2a-testnet-e2e.mts', '--agent-a-id', 'agent-a', '--owner', OWNER],
     { cwd: root, encoding: 'utf8' },
   );
-  eq(bare.status, 1, 'bare runner invocation exits 1');
+  // The runner exits 2 on a precondition failure (missing signing
+  // secret / uid refusal); the refusal itself is what is pinned.
+  eq(bare.status, 2, 'bare runner invocation exits 2 (precondition refusal)');
   const bareOut = `${bare.stdout}${bare.stderr}`;
   if (typeof process.getuid === 'function' && process.getuid() === 0) {
     ok(/refusing to run as root/i.test(bareOut), 'bare runner refuses the uid-0 invocation');

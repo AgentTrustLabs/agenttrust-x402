@@ -336,7 +336,7 @@ test('cross-process: Agent A (driver process) â†” Agent B (a2a-server process) â
     let serverStderr = '';
     serverChild = spawn(process.execPath, ['node_modules/tsx/dist/cli.mjs', 'scripts/a2a-server.mts',
       '--port', String(port), '--agent-id', PROVIDER_AGENT_ID,
-      '--state-db', bStateDb, '--facilitator-url', facUrl,
+      '--state-db', bStateDb, '--wallet-db', bStateDb, '--facilitator-url', facUrl,
     ], { cwd: REPO_ROOT, env: { ...process.env }, stdio: ['ignore', 'pipe', 'pipe'] });
     serverChild.stdout?.on('data', (d) => {
       serverStdout += d.toString();

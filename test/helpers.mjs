@@ -58,8 +58,11 @@ export const TOKEN1492 = {
   tokenAddress: 'JyP9XtTXRhLajMtEAWF3L',
   owner: '3o2gp4jwrDA7ctB2pwp4dqXVuxqboEYVPAuyn2RnQUuVi9y2Zf',
   agentUri: 'https://api.sabokun.my.id/agenttrust/.well-known/agent-card-b.json',
-  cardSha256: '31833374a452d230da9f7efadda2d90827be883ce02bb2bc2d0ac3651f28f5ec',
-  cardBytes: 2182,
+  // Re-pinned card: the served file gained the agentWallet extension
+  // (Agent B wallet 4jaNVVej...), so the pinned hash/bytes moved from
+  // 31833374.../2182 to the re-pin manifest's metadataHash below.
+  cardSha256: 'bb79129982f96e0677c9cb030ec383ebbfc32e0480b28e6456a2ec9248fabdf1',
+  cardBytes: 2254,
 };
 
 /** Minimal assertion helpers — keeps the suite dependency-free. */
