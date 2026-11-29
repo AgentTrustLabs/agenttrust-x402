@@ -824,8 +824,14 @@ export function createWalletConnection(opts = {}) {
     if (isBusy()) return false;
     const okWallet = await connectWallet();
     if (!okWallet) return false;
-    if (!pairOnConnect) return true;
-    return verifyAndPair();
+    let paired = true;
+    if (pairOnConnect) paired = await verifyAndPair();
+    // Re-read the server-side Path S record after every connect/pair, so
+    // the identity row shows the stored record without a Verify click or
+    // a reload. A failure here changes nothing: the wallet state stands
+    // and the identity just stays unread until the next refresh.
+    if (wallet) await refreshIdentityStatus({ agentTokenId: Number(wallet.agentId) });
+    return paired;
   }
 
   /**
@@ -1140,6 +1146,10 @@ export function createWalletConnection(opts = {}) {
  *   connected-unverified    in the header popover). A restored wallet
  *                           is connected even without a pairing session,
  *                           so it must never show "Connect Wallet".
+ *                           The view also carries `pairingState`
+ *                           ('paired' / 'not-paired' / null) so the
+ *                           popover can show the pairing state, not just
+ *                           account/network/agent.
  *   revocation pending      'loading'   ('Disconnecting…', disabled)
  *   revocation confirmed    'connect'   (back to Connect Wallet)
  *   revocation unconfirmed  'warning'   (warning pill; the popover offers
@@ -1184,6 +1194,10 @@ export function headerWalletView(state, ctx) {
     account,
     network,
     agentId,
+    // Pairing state for the header popover: 'paired' only while a session
+    // is active; 'not-paired' while the wallet is connected without one.
+    pairingState:
+      state === 'session-active' ? 'paired' : state === 'connected-unverified' ? 'not-paired' : null,
     shortAddress: account ? `${account.slice(0, 4)}…${account.slice(-4)}` : null,
     // The popover shows the warning and the Reconnect button only in the
     // unconfirmed state. The Disconnect button itself is owned by
@@ -1380,12 +1394,12 @@ export function authorizationStatusLabel(auth = {}) {
   const agentText = agentId !== null && agentId !== undefined && agentId !== '' ? `agent #${agentId}` : 'this agent';
   const roleText =
     role === 'operator'
-      ? `Recorded Path S role for this account on ${agentText}: operator (operator, not owner).`
+      ? `role from the verified role table (1004/1500 only) for this account on ${agentText}: operator (operator, not owner).`
       : role === 'token-owner'
-        ? `Recorded Path S role for this account on ${agentText}: token-owner.`
+        ? `role from the verified role table (1004/1500 only) for this account on ${agentText}: token-owner.`
         : role
-          ? `Recorded Path S role for this account on ${agentText}: ${role}.`
-          : `No Path S role recorded for this account on ${agentText}.`;
+          ? `role from the verified role table (1004/1500 only) for this account on ${agentText}: ${role}.`
+          : `No role in the verified role table (1004/1500 only) for this account on ${agentText}.`;
   if (auth.authorized === true) {
     return {
       value: 'AUTHORIZED',

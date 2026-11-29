@@ -4640,7 +4640,7 @@
             <div class="section-title-group">
               <span class="eyebrow-label">SETTLEMENTS</span>
               <span class="card-title">Earlier settlements — 11 November 2026 (Historical archive)</span>
-              <span class="badge-live">LIVE - TESTNET</span>
+              <span class="badge-demo">ARCHIVE — finality not confirmed</span>
             </div>
             <a href="#/transactions" class="btn-sm-ghost">Open Settlement Leaderboard →</a>
           </div>
@@ -4815,8 +4815,8 @@
             <div class="form-grid">
               <div class="form-field" style="grid-column: 1 / -1;">
                 <label for="create-agent-id-input">Agent ID (CIS-8004 token)</label>
-                <input id="create-agent-id-input" class="form-input" type="text" value="1004" maxlength="64" />
-                <div style="font-size:11.5px;color:var(--text-secondary);margin-top:4px;">Default is the registered AgentTrust agent (token #1004). Any other ID must exist in the CIS-8004 registry or pairing is rejected by the server.</div>
+                <input id="create-agent-id-input" class="form-input" type="text" value="" placeholder="e.g. 1004" maxlength="64" />
+                <div style="font-size:11.5px;color:var(--text-secondary);margin-top:4px;">Enter an Agent ID explicitly — the provider agent #1004 is page context / provider agent, not your agent, and is never submitted silently. Any ID must exist in the CIS-8004 registry or pairing is rejected by the server.</div>
               </div>
             </div>
             <div id="create-agent-status" role="status" aria-live="polite" style="font-size:12.5px;color:var(--text-secondary);padding:8px 0;"></div>
@@ -4912,7 +4912,8 @@
             </div>
             <div class="form-field">
               <label for="a2a-caller-agent-input">Caller agent ID</label>
-              <input id="a2a-caller-agent-input" class="form-input" type="text" value="1004" maxlength="64" />
+              <input id="a2a-caller-agent-input" class="form-input" type="text" value="" placeholder="e.g. 1004" maxlength="64" />
+              <div style="font-size:11.5px;color:var(--text-secondary);margin-top:4px;">Caller agent ID — enter explicitly. The provider agent #1004 is page context / provider agent, not your agent, and is never submitted silently.</div>
             </div>
             <div class="form-field" style="grid-column: 1 / -1;">
               <label for="a2a-message-input">Message</label>
@@ -5009,7 +5010,7 @@
                 <div class="wallet-status-expl" id="wallet-four-authorization-expl">Provisioning authorization not confirmed for this agent.</div>
                 <div class="wallet-agent-context">
                   <span id="wallet-agent-context">Identity verification context: no agent connected.</span>
-                  <span>My Agents does multi-agent discovery separately. <a href="#/agents" class="text-link">My Agents →</a></span>
+                  <span>Page context / provider agent, not your agent. My Agents does multi-agent discovery separately. <a href="#/agents" class="text-link">My Agents →</a></span>
                 </div>
               </div>
             </div>
@@ -5118,8 +5119,8 @@
           <div class="card-header">
             <div class="section-title-group">
               <span class="eyebrow-label">ON-CHAIN LEDGER</span>
-              <span class="card-title">Reference Testnet Settlement Overview (Token #1004)</span>
-              <span class="badge-live">LIVE - TESTNET</span>
+              <span class="card-title">Historical archive — earlier settlements (finality not confirmed)</span>
+              <span class="badge-demo">HISTORICAL ARCHIVE</span>
             </div>
           </div>
           <div class="tx-table-wrap" id="wallet-tx-table-mount"></div>
@@ -5276,7 +5277,7 @@
               <span class="badge-pending">PRODUCTION VERIFICATION PENDING</span>
             </div>
 
-            <p class="at-summary-line" style="max-width:56ch;">Registered on Concordium Testnet &middot; Agent Card hash matches &middot; Production verification pending. No trust score exists for token #1004.</p>
+            <p class="at-summary-line" style="max-width:56ch;">Registered on Concordium Testnet &middot; Agent Card hash matches (live check below) &middot; Production verification pending. No trust score exists for token #1004. Token #1004 is the provider agent — page context, not your agent.</p>
           </div>
 
           <div class="vc-main-grid">
@@ -5360,11 +5361,11 @@
               <div class="evidence-nodes-bar" role="tablist" aria-label="Five Verification Dimensions">
                 <button type="button" class="evidence-node active" role="tab" aria-selected="true" data-node-index="0">
                   <span class="evidence-node-title">1. Identity registration</span>
-                  <span class="badge-live">LIVE - TESTNET</span>
+                  <span class="badge-inconclusive">RECORDED REFERENCE</span>
                 </button>
                 <button type="button" class="evidence-node" role="tab" aria-selected="false" data-node-index="1">
                   <span class="evidence-node-title">2. Agent Card integrity</span>
-                  <span class="badge-live">LIVE - TESTNET</span>
+                  <span class="badge-inconclusive">RECORDED REFERENCE</span>
                 </button>
                 <button type="button" class="evidence-node" role="tab" aria-selected="false" data-node-index="2">
                   <span class="evidence-node-title">3. Verification checks</span>
@@ -5376,7 +5377,7 @@
                 </button>
                 <button type="button" class="evidence-node" role="tab" aria-selected="false" data-node-index="4">
                   <span class="evidence-node-title">5. Payment evidence</span>
-                  <span class="badge-live">LIVE - TESTNET</span>
+                  <span class="badge-demo">ARCHIVE — finality not confirmed</span>
                 </button>
               </div>
 
@@ -5410,12 +5411,12 @@
                   <div>
                     <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:6px;">
                       <span class="detail-dim-index" id="detail-dim-index">Dimension 01 / 05</span>
-                      <span id="detail-dim-badge"><span class="badge-live">LIVE - TESTNET</span></span>
+                      <span id="detail-dim-badge"><span class="badge-inconclusive">RECORDED REFERENCE</span></span>
                     </div>
                     <h3 class="detail-dim-title" id="detail-dim-title">Identity registration</h3>
                   </div>
                   <p class="detail-dim-note" id="detail-dim-note">
-                    Token 1004 is minted on Concordium Testnet; owner account matches the registry record.
+                    Token 1004 is minted on Concordium Testnet; owner account matches the registry record. recorded reference, not a live check — Path S verifies account control against the verified role table; it does not re-check the registry.
                   </p>
                   <div class="detail-dim-meta" id="detail-dim-meta">
                     <a href="https://ccdexplorer.io/testnet/contract/12802/0" target="_blank" rel="noopener" class="text-link">Contract 12802 · 0</a> · Owner 4dWn8miA4PB7qE7mQpAPtG71JNWz5BBsNJPuq98znRF5evZg4d
@@ -5449,6 +5450,7 @@
             <span class="card-title">Live Settlements — Facilitator Records</span>
           </div>
           <p id="live-payment-summary" role="status" aria-live="polite">Loading payment records from GET /api/payments… Counts are not yet available. This read-only request does not make a payment.</p>
+          <p style="font-size:12px;color:var(--text-secondary);margin:4px 0 0;">Counts cover the first 100 records returned by GET /api/payments (limit 100), not all-time activity.</p>
           <div class="tx-table-wrap" id="live-tx-table-mount"></div>
         </div>
 
@@ -5477,7 +5479,7 @@
             <h1 class="at-page-h1">Payment analytics</h1>
             <p class="at-summary-line" id="analytics-live-summary" role="status" aria-live="polite">Loading live payment records…</p>
             <p style="font-size:13.5px;color:var(--text-secondary);margin-top:4px;">
-              Daily counts of the returned live payment records. Ranges change the view of returned records, not the API&rsquo;s coverage.
+              Daily counts of the first 100 live payment records returned. Ranges change the view of returned records, not the API&rsquo;s coverage.
             </p>
           </div>
           <a href="#/transactions" class="btn-sm-ghost">View payment records &rarr;</a>
@@ -6533,15 +6535,20 @@
       }
       const finalized = payments.filter(p => p.state === 'finalized').length;
       const unknown = payments.filter(p => p.state === 'outcome_unknown').length;
-      // Stored finality and evidence-backed finality are two different
-      // counts (same predicate as updateLiveTxKpi): a row is
-      // evidence-backed only when it also passes the proof gate.
+      // SHARED FINALIZED PREDICATE (R-H06): stored finality and
+      // evidence-backed finality are two different counts. A row is
+      // evidence-backed only when it also passes the proof gate
+      // (liveProofProgress === 100). Wallet (updateLiveTxKpi),
+      // Dashboard (L4 below), Transactions and Analytics all count
+      // evidence-backed finalized with this same predicate; any
+      // stored-only count is labelled "stored finalized — evidence not
+      // checked", never presented as a finalized settlement.
       const evidenceBackedFinalizedCount = payments.filter(p => p && p.state === 'finalized' && liveProofProgress(p).percent === 100).length;
       const other = payments.length - finalized - unknown;
-      const note = 'Counts describe the returned list (limit 100), not an all-time total.';
+      const note = 'Counts describe the first 100 records returned (limit 100), not an all-time total.';
       const html =
         realStatsCardHTML('Payment Records', payments.length, note, '<span class="badge-live">LIVE</span>', '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3h12v18l-2-1.5-2 1.5-2-1.5-2 1.5-2-1.5L6 21V3Z"/><path d="M9.5 8h5M9.5 12h5" stroke="#60A5FA"/></svg>') +
-        realStatsCardHTML('Stored Finalized', finalized, 'Stored state finalized; see Transactions for evidence.', '<span class="badge-live">LIVE</span>', '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="m8.5 12.2 2.4 2.4 4.6-4.8" stroke="#60A5FA"/></svg>') +
+        realStatsCardHTML('Stored Finalized', finalized, 'Stored state finalized — stored finalized, evidence not checked; see Transactions for evidence.', '<span class="badge-live">LIVE</span>', '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="m8.5 12.2 2.4 2.4 4.6-4.8" stroke="#60A5FA"/></svg>') +
         realStatsCardHTML('Outcome Unknown', unknown, 'Not finalized. ' + other + ' in other states.', unknown > 0 ? '<span class="badge-pending">ATTENTION</span>' : '<span class="badge-live">LIVE</span>', '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 7.5V13" stroke="#60A5FA"/><path d="M12 16.5h.01" stroke="#60A5FA" stroke-width="2.5"/></svg>');
       grids.forEach(g => { g.innerHTML = html });
       // Analytics compact summary (Sol SS5) + dashboard L4 settlement
@@ -6550,13 +6557,13 @@
       const summaryEl = document.getElementById('analytics-live-summary');
       if (summaryEl) summaryEl.textContent = payments.length + ' returned records · ' + evidenceBackedFinalizedCount + ' finalized with evidence · ' + unknown + ' unknown outcomes. Counts apply to the returned list, not all-time activity.';
       const l4Count = document.getElementById('dash-settlement-count');
-      if (l4Count) l4Count.textContent = finalized + ' finalized';
+      if (l4Count) l4Count.textContent = evidenceBackedFinalizedCount + ' finalized';
       const dashBadge = document.getElementById('dash-settlement-badge');
       if (dashBadge) { dashBadge.textContent = 'LIVE'; dashBadge.className = 'badge-live'; }
       const l4Sub = document.getElementById('dash-settlement-sub');
-      if (l4Sub) l4Sub.textContent = finalized + ' finalized 1 µCCD records (live API)';
+      if (l4Sub) l4Sub.textContent = evidenceBackedFinalizedCount + ' finalized with evidence, 1 µCCD each (first 100 records, live API)';
       const verifiedTxs = document.getElementById('dash-verified-txs');
-      if (verifiedTxs) verifiedTxs.textContent = finalized + ' x402 1 µCCD txs';
+      if (verifiedTxs) verifiedTxs.textContent = evidenceBackedFinalizedCount + ' x402 1 µCCD txs with evidence';
     }
 
     loadRealStats();
@@ -6632,7 +6639,7 @@
       <div class="block-pill-card" data-tx-hash="${tx.hash}">
         <div style="display:flex;justify-content:space-between;align-items:center;">
           <span style="font-family:var(--font-mono);font-size:10.5px;color:var(--accent);font-weight:700;">BLOCK #${tx.block}</span>
-          <span class="badge-live">TX #${idx + 1}</span>
+          <span class="badge-demo">TX #${idx + 1}</span>
         </div>
         <div style="font-family:var(--font-mono);font-size:12px;color:var(--text-primary);font-weight:700;">${tx.shortHash}</div>
         <div style="font-size:11px;color:var(--text-secondary);">${tx.amount} · ${tx.timestamp}</div>
@@ -7046,35 +7053,45 @@
       if (!el) throw new Error('required KPI mount live-tx-count is missing');
       el.textContent = String(payments.length);
       // Stored finality and evidence-backed finality are two different
-      // counts: a row is stored-finalized when its stored state is
-      // `finalized`; it is evidence-backed only when it also passes the
-      // proof gate. Stored state alone is never presented as verified
-      // settlement evidence — the summary names both counts separately.
+      // counts (SHARED PREDICATE, R-H06 — same as loadRealStats): a row
+      // is evidence-backed only when its stored state is `finalized`
+      // AND it passes the proof gate (liveProofProgress === 100).
+      // Stored state alone is never presented as a finalized settlement
+      // — the summary names both counts separately, and the stored-only
+      // remainder is labelled "stored finalized — evidence not checked".
       const evidenceBackedFinalizedCount = payments.filter(p => p && p.state === 'finalized' && liveProofProgress(p).percent === 100).length;
       const unknown = payments.filter(p => p && p.state === 'outcome_unknown').length;
       lastLivePaymentSummary = payments.length + ' returned records · ' + evidenceBackedFinalizedCount + ' finalized with evidence · ' + unknown + ' unknown outcomes. Counts apply to the returned list, not all-time activity.';
       /* T1.4: the Wallet header counts are computed from this same fetched
-         list (live finalized + block range) and the archive rows (count +
+         list (evidence-backed finalized + block range) and the archive rows (count +
          block range, labelled finality-not-confirmed) — never hardcoded. */
       const wsEl = document.getElementById('wallet-settlement-summary');
       if (wsEl) {
-        const fin = payments.filter(p => p && p.state === 'finalized');
+        const fin = payments.filter(p => p && p.state === 'finalized' && liveProofProgress(p).percent === 100);
+        const storedFin = payments.filter(p => p && p.state === 'finalized');
         const liveBlocks = fin.map(p => Number(p.blockHeight)).filter(n => Number.isFinite(n));
         const archRows = (typeof realTransactionsData !== 'undefined' && Array.isArray(realTransactionsData)) ? realTransactionsData : [];
         const archBlocks = archRows.map(r => Number(r.block)).filter(n => Number.isFinite(n));
         const liveRange = liveBlocks.length ? ' (Blocks ' + Math.min.apply(null, liveBlocks) + ' – ' + Math.max.apply(null, liveBlocks) + ')' : '';
         const archRange = archBlocks.length ? ' (Blocks ' + Math.min.apply(null, archBlocks) + ' – ' + Math.max.apply(null, archBlocks) + ')' : '';
-        wsEl.textContent = fin.length + ' real 1 µCCD transfer' + (fin.length === 1 ? '' : 's') + ' finalized on Concordium Testnet' + liveRange + ' · ' + archRows.length + ' earlier settlement' + (archRows.length === 1 ? '' : 's') + ', finality not confirmed' + archRange;
+        const storedOnly = storedFin.length - fin.length;
+        wsEl.textContent = fin.length + ' 1 µCCD transfer' + (fin.length === 1 ? '' : 's') + ' finalized with evidence on Concordium Testnet' + liveRange + ' · ' + archRows.length + ' earlier settlement' + (archRows.length === 1 ? '' : 's') + ', finality not confirmed' + archRange + (storedOnly > 0 ? ' · ' + storedOnly + ' stored finalized, evidence not checked' : '') + ' (first 100 records)';
       }
       // Latest finalized settlements (wallet right card): the same fetched
-      // list, newest first — hash links to CCDScan, block when known.
+      // list, newest first — only evidence-backed rows are listed as
+      // finalized settlements; stored-only rows are never listed as
+      // finalized, only counted in the summary above. Hash links to
+      // CCDScan, block when known.
       // Guarded: the test harness returns null for this id, so the
       // extracted updater never calls helpers the harness lacks.
       const wlEl = document.getElementById('wallet-latest-settlements');
       if (wlEl) {
-        const finSettled = payments.filter(p => p && p.state === 'finalized');
+        const finSettled = payments.filter(p => p && p.state === 'finalized' && liveProofProgress(p).percent === 100);
+        const storedSettled = payments.filter(p => p && p.state === 'finalized');
         if (!finSettled.length) {
-          wlEl.textContent = 'No finalized settlements yet.';
+          wlEl.textContent = storedSettled.length
+            ? 'No finalized settlements with evidence yet — ' + storedSettled.length + ' stored finalized, evidence not checked.'
+            : 'No finalized settlements yet.';
         } else {
           wlEl.innerHTML = finSettled.map(p => {
             const h = typeof p.transactionHash === 'string' ? p.transactionHash : '';
@@ -7311,7 +7328,7 @@
             ? '<p style="padding:16px;font-size:13px;color:var(--text-secondary);">Live settlements unavailable — the payment API request timed out. The historical archive below is unaffected.</p>'
             : '<p style="padding:16px;font-size:13px;color:var(--text-secondary);">Live settlements unavailable — the facilitator could not be reached. The historical archive below is unaffected.</p>';
         const wsErrEl = document.getElementById('wallet-settlement-summary');
-        if (wsErrEl) wsErrEl.textContent = 'Settlement counts unavailable — the live payment records could not be loaded.';
+        if (wsErrEl) wsErrEl.textContent = 'Settlement counts unavailable — the live payment records could not be loaded. The rows below are the historical archive (finality not confirmed), not live settlements.';
         const wlErrEl = document.getElementById('wallet-latest-settlements');
         if (wlErrEl) wlErrEl.textContent = 'Latest settlements unavailable — the live payment records could not be loaded.';
         return;
@@ -7323,7 +7340,7 @@
         if (isRefresh) return;
         mount.innerHTML = '<p style="padding:16px;font-size:13px;color:var(--text-secondary);">Live settlements unavailable (HTTP ' + res.status + '). The historical archive below is unaffected.</p>';
         const wsErrEl = document.getElementById('wallet-settlement-summary');
-        if (wsErrEl) wsErrEl.textContent = 'Settlement counts unavailable — the live payment records could not be loaded.';
+        if (wsErrEl) wsErrEl.textContent = 'Settlement counts unavailable — the live payment records could not be loaded. The rows below are the historical archive (finality not confirmed), not live settlements.';
         const wlErrEl = document.getElementById('wallet-latest-settlements');
         if (wlErrEl) wlErrEl.textContent = 'Latest settlements unavailable — the live payment records could not be loaded.';
         return;
@@ -7339,7 +7356,7 @@
         if (isRefresh) return;
         mount.innerHTML = '<p style="padding:16px;font-size:13px;color:var(--text-secondary);">Live settlements unavailable — the facilitator returned an unreadable response. The historical archive below is unaffected.</p>';
         const wsErrEl = document.getElementById('wallet-settlement-summary');
-        if (wsErrEl) wsErrEl.textContent = 'Settlement counts unavailable — the live payment records could not be loaded.';
+        if (wsErrEl) wsErrEl.textContent = 'Settlement counts unavailable — the live payment records could not be loaded. The rows below are the historical archive (finality not confirmed), not live settlements.';
         const wlErrEl = document.getElementById('wallet-latest-settlements');
         if (wlErrEl) wlErrEl.textContent = 'Latest settlements unavailable — the live payment records could not be loaded.';
         return;
@@ -7358,7 +7375,7 @@
         if (isRefresh) return;
         mount.innerHTML = '<p style="padding:16px;font-size:13px;color:var(--text-secondary);">Live settlements unavailable — unexpected response shape. The historical archive below is unaffected.</p>';
         const wsErrEl = document.getElementById('wallet-settlement-summary');
-        if (wsErrEl) wsErrEl.textContent = 'Settlement counts unavailable — the live payment records could not be loaded.';
+        if (wsErrEl) wsErrEl.textContent = 'Settlement counts unavailable — the live payment records could not be loaded. The rows below are the historical archive (finality not confirmed), not live settlements.';
         const wlErrEl = document.getElementById('wallet-latest-settlements');
         if (wlErrEl) wlErrEl.textContent = 'Latest settlements unavailable — the live payment records could not be loaded.';
         return;
@@ -9404,6 +9421,10 @@
       const text = messageInput ? messageInput.value.trim() : '';
       const callerAgentId = callerInput ? callerInput.value.trim() : '';
       if (!text) { statusEl.textContent = 'Enter a message first — nothing was submitted.'; return; }
+      // The provider default (#1004) is page context, not the user's
+      // agent: a caller agent must be entered explicitly, never silently
+      // submitted as 1004.
+      if (!callerAgentId) { statusEl.textContent = 'Select a caller agent first — enter a Caller agent ID explicitly. The provider agent #1004 is page context, not your agent, and is never submitted silently.'; return; }
       if (submitBtn) submitBtn.disabled = true;
       statusEl.textContent = 'Submitting task (skill ' + skillId + ')…';
       resultEl.innerHTML = '';
@@ -9609,6 +9630,18 @@
       const owner = ownerIdentity();
       const statusEl = document.getElementById('create-agent-status');
       const say = (html) => { if (statusEl) statusEl.innerHTML = html; };
+      // The provider default (#1004) is page context, not the user's
+      // agent: this form never submits it silently. Only an Agent ID the
+      // user typed into the form (createAgentIdExplicit) is submitted.
+      const enteredId = String(agentId || '').trim();
+      if (!enteredId) {
+        say('Enter a numeric Agent ID (CIS-8004 token ID) first — nothing was submitted.');
+        return;
+      }
+      if (!createAgentIdExplicit) {
+        say('Select an agent explicitly — type the Agent ID in the form. The provider agent #1004 is page context, not your agent, and is never submitted silently.');
+        return;
+      }
       const eligible = await ownerProvisionEligibility(owner, agentId);
       if (!eligible.ok) {
         if (eligible.reason === 'owner_not_authorized') say('Owner authorization for agent #' + escapeHtml(String(agentId)) + ' is not active on the server — use Authorize owner (separate) to authorize agent #' + escapeHtml(String(agentId)) + ' first.');
@@ -9737,6 +9770,11 @@
       void loadAgentsPage();
     }
 
+    // The Create Agent form is never prefilled with the provider
+    // default: the Agent ID must be typed explicitly by the user (see
+    // createAgentIdExplicit, set on input below). A config default is
+    // page context, not the user's agent, and is never submitted silently.
+    let createAgentIdExplicit = false;
     document.getElementById('create-agent-btn').addEventListener('click', () => {
       createAgentAndProvision(document.getElementById('create-agent-id-input').value.trim());
     });
@@ -9749,6 +9787,7 @@
     // for another id.
     let createAgentIdStatusTimer = null;
     document.getElementById('create-agent-id-input').addEventListener('input', () => {
+      createAgentIdExplicit = true;
       if (createAgentIdStatusTimer) clearTimeout(createAgentIdStatusTimer);
       createAgentIdStatusTimer = setTimeout(() => { void refreshCreateAgentIdStatus(); }, 300);
     });
@@ -9765,13 +9804,9 @@
       const input = document.getElementById('create-agent-id-input');
       if (input) { input.scrollIntoView({ behavior: 'smooth', block: 'center' }); input.focus(); }
     });
-    // Default agent ID comes from the backend config when available.
-    fetchPairingConfig().then(cfg => {
-      if (cfg && cfg.defaultAgentId) {
-        const input = document.getElementById('create-agent-id-input');
-        if (input && !input.value) input.value = String(cfg.defaultAgentId);
-      }
-    }).catch(() => { /* keep the HTML default 1004 */ });
+    // The Agent ID field starts empty and is never prefilled from the
+    // backend config: the provider default is page context, not the
+    // user's agent (see the guard in createAgentAndProvision).
     loadAgentsPage();
 
     /* Wallet page — Agent Wallets panel (#/wallet). Owner identity wallet
@@ -9785,8 +9820,27 @@
       const badgeEl = document.getElementById('agent-wallets-badge');
       if (!mount) return;
       const owner = ownerIdentity();
+      // The gate is the PAIRING SESSION, not the wallet connection: a
+      // connected wallet with no session must be told the missing step is
+      // Verify+Pair (one signature), never told to connect the wallet
+      // that is already connected. Never-paired/restored, failed, expired
+      // and revoked each get their own message; the failed case surfaces
+      // the real pairing code from the four-status panel.
       if (!owner || owner.state !== 'session-active') {
-        if (statusEl) statusEl.textContent = 'No active owner session — connect your Concordium Wallet from the header to see your agent wallets.';
+        const lastError = (typeof latestWalletCtx !== 'undefined' && latestWalletCtx && latestWalletCtx.lastError) || null;
+        if (statusEl) {
+          if (!owner || !owner.account) {
+            statusEl.textContent = 'No wallet connected — connect your Concordium Wallet from the header first.';
+          } else if (owner.state === 'session-expired') {
+            statusEl.textContent = 'Your pairing session expired — click Connect Wallet in the header to verify and pair again (one signature in your wallet), then refresh this panel. Connecting the extension alone does not open a session.';
+          } else if (owner.state === 'session-revoked') {
+            statusEl.textContent = 'Your pairing session was revoked — click Connect Wallet in the header to verify and pair again (one signature in your wallet), then refresh this panel. Connecting the extension alone does not open a session.';
+          } else if (lastError) {
+            statusEl.textContent = 'Wallet connected, but the last pairing attempt failed (code: ' + lastError + '). Click Connect Wallet in the header to verify and pair (one signature in your wallet), then refresh this panel. Connecting the extension alone does not open a session.';
+          } else {
+            statusEl.textContent = 'Wallet connected, but there is no pairing session. Click Connect Wallet in the header to verify and pair (one signature in your wallet), then refresh this panel. Connecting the extension alone does not open a session.';
+          }
+        }
         /* T1.1: no session means no data — the badge must not keep the
            static LIVE text. */
         if (badgeEl) { badgeEl.textContent = 'UNAVAILABLE'; badgeEl.className = 'badge-failed'; }
@@ -10401,10 +10455,11 @@
         'connecting': ['CONNECTING', 'badge-pending'],
         'verifying': ['VERIFYING', 'badge-pending'],
         'pairing': ['PAIRING', 'badge-pending'],
-        // The badge is the WALLET status only (extension connection). A
-        // connected wallet with no pairing session is still CONNECTED;
-        // pairing and identity are separate rows below, never folded in.
-        'connected-unverified': ['CONNECTED', 'badge-pending'],
+        // The badge is the WALLET status plus its pairing state: a
+        // connected wallet with no pairing session reads CONNECTED —
+        // NOT PAIRED, never plain CONNECTED; pairing and identity are
+        // separate rows below, never folded in.
+        'connected-unverified': ['CONNECTED — NOT PAIRED', 'badge-pending'],
         'disconnected': ['DISCONNECTED', 'badge-inconclusive'],
         'unavailable': ['UNAVAILABLE', 'badge-inconclusive'],
         'session-expired': ['SESSION EXPIRED', 'badge-failed'],
@@ -10517,10 +10572,18 @@
         if (addrEl && view.shortAddress) addrEl.textContent = view.shortAddress;
       }
       if (headerWalletWarningBtn) headerWalletWarningBtn.hidden = view.control !== 'warning';
-      // Popover content follows the same view.
+      // Popover content follows the same view: account, network, agent
+      // (page context — provider agent, not your agent) and the pairing
+      // state, so the header never shows a connected wallet without
+      // saying whether a pairing session exists.
       if (infoEl) {
+        const pairingText = view.pairingState === 'paired'
+          ? 'PAIRED (session active)'
+          : view.pairingState === 'not-paired'
+            ? 'NOT PAIRED — no pairing session'
+            : '—';
         infoEl.textContent = view.account
-          ? 'Account: ' + view.account + '\nNetwork: ' + (view.network || '—') + '\nAgent (page context): ' + (view.agentId || '—')
+          ? 'Account: ' + view.account + '\nNetwork: ' + (view.network || '—') + '\nAgent (page context — provider agent, not your agent): ' + (view.agentId || '—') + '\nPairing: ' + pairingText
           : 'No wallet connected.';
       }
       if (warnItem) warnItem.hidden = !view.showWarning;
@@ -10903,6 +10966,13 @@
       }
       if (baseRoute === 'wallet') {
         loadAgentWallets();
+        // Every Wallet-page visit re-reads /identity/status, so the
+        // identity row shows the stored record without a Verify click
+        // or a reload (the re-read is best-effort: a failed fetch leaves
+        // the row as it is).
+        if (walletConnection && latestWalletCtx && latestWalletCtx.wallet) {
+          void walletConnection.refreshIdentityStatus({ agentTokenId: Number(latestWalletCtx.wallet.agentId) });
+        }
       }
       if (baseRoute === 'permissions') {
         loadPermissionsPage();
@@ -11304,20 +11374,20 @@
       {
         indexLabel: 'Dimension 01 / 05',
         title: 'Identity registration',
-        statusText: 'LIVE - TESTNET',
-        badgeHtml: '<span class="badge-live">LIVE - TESTNET</span>',
-        note: 'Token 1004 is minted on Concordium Testnet; owner account matches the registry record.',
+        statusText: 'RECORDED REFERENCE',
+        badgeHtml: '<span class="badge-inconclusive">RECORDED REFERENCE</span>',
+        note: 'Token 1004 is minted on Concordium Testnet; owner account matches the registry record. recorded reference, not a live check — Path S verifies account control against the verified role table; it does not re-check the registry.',
         meta: formatContractAddress(12802, 0) + ' · Owner 4dWn8miA4PB7qE7mQpAPtG71JNWz5BBsNJPuq98znRF5evZg4d',
-        colorHex: 0x16a34a
+        colorHex: 0x6b7280
       },
       {
         indexLabel: 'Dimension 02 / 05',
         title: 'Agent Card integrity',
-        statusText: 'LIVE - TESTNET',
-        badgeHtml: '<span class="badge-live">LIVE - TESTNET</span>',
-        note: 'The Agent Card was retrieved and its SHA-256 matches the recorded hash (2,777 bytes).',
+        statusText: 'RECORDED REFERENCE',
+        badgeHtml: '<span class="badge-inconclusive">RECORDED REFERENCE</span>',
+        note: 'The Agent Card was retrieved and its SHA-256 matches the recorded hash (2,777 bytes). recorded reference, not a live check — this dimension restates the recorded hash; the live fetch is the separate Live Agent Card panel.',
         meta: 'SHA-256: 3f6144046d843b7bae1b071f279e26c4dc0c4711a30b925220c1dbf94aeab564',
-        colorHex: 0x16a34a
+        colorHex: 0x6b7280
       },
       {
         indexLabel: 'Dimension 03 / 05',
@@ -11340,11 +11410,11 @@
       {
         indexLabel: 'Dimension 05 / 05',
         title: 'Payment evidence',
-        statusText: 'LIVE - TESTNET',
-        badgeHtml: '<span class="badge-live">LIVE - TESTNET</span>',
-        note: 'Four sponsored 1 microCCD x402 settlement transactions on Concordium Testnet, explorer-linked below — the historical archive (settlements not in the facilitator records). Three more finalized settlements are in the live facilitator records; see Transactions for all 7.',
-        meta: 'Archive blocks 50652456, 50658601, 50660860, 50665344 · 1 µCCD each · finality not confirmed · 3 finalized in total (blocks 51258594 – 51268084)',
-        colorHex: 0x16a34a
+        statusText: 'ARCHIVE — finality not confirmed',
+        badgeHtml: '<span class="badge-demo">ARCHIVE — finality not confirmed</span>',
+        note: 'Four earlier settlements from 11 November 2026 are the historical archive — finality not confirmed, not counted as finalized. Three finalized settlements with evidence are in the live facilitator records; see Transactions for the live records.',
+        meta: 'Archive blocks 50652456, 50658601, 50660860, 50665344 · 1 µCCD each · finality not confirmed · Live: 3 finalized with evidence (blocks 51258594 – 51268084)',
+        colorHex: 0x6b7280
       }
     ];
 

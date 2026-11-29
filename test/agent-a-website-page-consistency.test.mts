@@ -398,6 +398,68 @@ test('24. dashboard metrics come from the live list only; empty and error states
   notOk(/stat-value">\d/.test(dash), 'no hardcoded stat values in the dashboard markup');
 });
 
+// ═══ E. Trust & Consistency remediation, Phases 1–2 ═══════════════════════
+
+test('25. archive surfaces carry no LIVE badge and never sum archive + live (R-H07)', () => {
+  notOk(html.includes('see Transactions for all 7'), '"all 7" is gone');
+  notOk(html.includes('for all 7'), 'no "all 7" anywhere on the page');
+  const dashArchive = html.slice(html.indexOf('Earlier settlements — 11 November 2026'), html.indexOf('id="dashboard-tx-table-mount"'));
+  ok(dashArchive.includes('ARCHIVE — finality not confirmed'), 'dashboard archive panel is labelled ARCHIVE');
+  notOk(dashArchive.includes('badge-live'), 'no LIVE badge in the dashboard archive panel');
+  const dimsStart = html.indexOf('const verificationDimensions = [');
+  const dimsEnd = html.indexOf('];', dimsStart);
+  const dims = html.slice(dimsStart, dimsEnd);
+  ok(dims.includes('recorded reference, not a live check'), 'dimensions carry the recorded-reference qualifier');
+  ok(dims.includes('ARCHIVE — finality not confirmed'), 'dimension 05 is labelled ARCHIVE');
+  notOk(dims.includes('badge-live'), 'no LIVE badge inside any identity dimension');
+  notOk(dims.includes('LIVE - TESTNET'), 'no LIVE - TESTNET text inside any identity dimension');
+});
+
+test('26. Agent Wallets names Verify+Pair and distinguishes never-paired vs expired/revoked (R-M14)', () => {
+  const src = extractFunctionSource('loadAgentWallets');
+  ok(src.includes('Wallet connected, but there is no pairing session. Click Connect Wallet in the header to verify and pair (one signature in your wallet), then refresh this panel. Connecting the extension alone does not open a session.'), 'never-paired message is the exact required wording');
+  ok(src.includes('Your pairing session expired'), 'expired session has its own message');
+  ok(src.includes('Your pairing session was revoked'), 'revoked session has its own message');
+  ok(src.includes('last pairing attempt failed (code: '), 'failed pairing surfaces its real code');
+  notOk(src.includes('No active owner session — connect your Concordium Wallet from the header to see your agent wallets.'), 'old connect-when-connected message is gone');
+});
+
+test('27. title badge and header popover distinguish pairing (R-M12)', () => {
+  const ui = extractFunctionSource('updateWalletMainUI');
+  ok(ui.includes("'connected-unverified': ['CONNECTED — NOT PAIRED'"), 'title badge reads CONNECTED — NOT PAIRED without a session');
+  const header = extractFunctionSource('updateWalletHeaderUI');
+  ok(header.includes('Pairing: '), 'header popover shows the pairing state');
+  ok(header.includes('NOT PAIRED — no pairing session'), 'header popover names the unpaired state');
+  ok(header.includes('provider agent, not your agent'), 'header popover qualifies the page-context agent');
+});
+
+test('28. every count names the first-100 scope, and stored-only counts are labelled (R-H06/R-M18)', () => {
+  ok((html.match(/first 100 records/g) || []).length >= 3, 'first-100 label appears on the count surfaces');
+  ok(html.includes('Counts cover the first 100 records returned by GET /api/payments (limit 100), not all-time activity.'), 'transactions page states the first-100 scope');
+  ok(html.includes('stored finalized, evidence not checked'), 'stored-only counts carry the honest label');
+  const kpi = extractFunctionSource('updateLiveTxKpi');
+  ok(kpi.includes('liveProofProgress(p).percent === 100'), 'wallet summary uses the evidence-backed predicate');
+  notOk(kpi.includes("fin.length + ' real 1 µCCD transfer"), 'wallet no longer claims "real … finalized" from stored state alone');
+  const stats = extractFunctionSource('loadRealStats');
+  ok(stats.includes("evidenceBackedFinalizedCount + ' finalized'"), 'dashboard L4 counts evidence-backed finalized');
+});
+
+test('29. Create/A2A forms never silently submit 1004 (R-H09)', () => {
+  notOk(html.includes('value="1004"'), 'no form field silently defaults to 1004');
+  ok(html.includes('page context / provider agent, not your agent'), '1004 defaults carry the qualifier in the primary view');
+  const create = extractFunctionSource('createAgentAndProvision');
+  ok(create.includes('createAgentIdExplicit'), 'create requires an explicitly entered agent id');
+  ok(create.includes('never submitted silently'), 'create states the no-silent-submit rule');
+  const a2a = extractFunctionSource('submitA2ATask');
+  ok(a2a.includes('Select a caller agent first'), 'A2A refuses to submit without an explicit caller agent');
+});
+
+test('30. identity is re-read on Wallet-page visits (R-M13)', () => {
+  const router = extractFunctionSource('handleRouteChange');
+  ok(router.includes("refreshIdentityStatus({ agentTokenId: Number(latestWalletCtx.wallet.agentId) })"), 'wallet route re-reads /identity/status on every visit');
+  ok(walletConnectSrc.includes('await refreshIdentityStatus({ agentTokenId: Number(wallet.agentId) })'), 'connect() re-reads /identity/status after connect/pair');
+});
+
 // ═══ runner ═════════════════════════════════════════════════════════════
 
 let failed = 0;

@@ -2330,11 +2330,14 @@ test('55. Analytics summary counts evidence-backed finalized, never stored-only 
   eq(h.summary.textContent, '4 returned records · 2 finalized with evidence · 1 unknown outcomes. Counts apply to the returned list, not all-time activity.', 'Analytics summary counts evidence-backed finalized only');
   notOk(h.summary.textContent.includes('3 finalized with evidence'), 'stored-only finalized is never presented as evidence-backed');
   // The stored count is still shown separately, on the Stored Finalized
-  // KPI card — only the summary's evidence-backed label changed.
+  // KPI card — only the summary's evidence-backed label changed. The
+  // dashboard L4 count now uses the same evidence-backed predicate as
+  // the summary (R-H06): 2 evidenced of 3 stored.
   ok(h.grids.analytics.innerHTML.includes('Stored Finalized'), 'Stored Finalized card still rendered');
   ok(h.grids.analytics.innerHTML.includes('<span class="stat-value">3</span>'), 'Stored Finalized card still counts stored state (3)');
-  // The dashboard L4 count is a plain stored count and is unchanged.
-  eq(h.l4Count.textContent, '3 finalized', 'L4 count still counts stored finalized');
+  eq(h.l4Count.textContent, '2 finalized', 'L4 count counts evidence-backed finalized, never stored-only');
+  ok(h.l4Sub.textContent.includes('2 finalized with evidence'), 'L4 sub names the evidence-backed count');
+  ok(h.grids.analytics.innerHTML.includes('stored finalized, evidence not checked'), 'Stored Finalized card labels the stored-only count honestly');
 });
 
 test('56. Analytics summary never counts outcome_unknown with genuine chain evidence as finalized', async () => {
@@ -2399,6 +2402,110 @@ test('59. loadRealStats enriches rows and counts evidence-backed finalized throu
   ok(src.includes("evidenceBackedFinalizedCount + ' finalized with evidence"), 'summary labels the proof-gated count as finalized with evidence');
   notOk(src.includes("finalized + ' finalized with evidence"), 'summary never labels the stored-state count as evidence-backed');
   ok(src.includes("realStatsCardHTML('Stored Finalized', finalized"), 'Stored Finalized card still counts stored state');
+});
+
+// ── Wallet summary: the updateLiveTxKpi harness ────────────────────────────
+// Runs the REAL updateLiveTxKpi (extracted verbatim) against stubbed DOM
+// elements for the Wallet summary + latest-settlements card, so the Wallet
+// count is exercised through the actual proof-gate path — the same path
+// the Transactions summary uses. R-H06: with detail enrichment disabled
+// (plain facilitator list, no evidence) the Wallet must NOT claim any
+// finalized settlement.
+function makeWalletKpiHarness() {
+  const el = (initial = '') => {
+    let html = initial;
+    let text = initial;
+    return {
+      set innerHTML(v: string) { html = v; },
+      get innerHTML() { return html; },
+      set textContent(v: string) { text = v; },
+      get textContent() { return text; },
+      title: '',
+    };
+  };
+  const kpi = el('—');
+  const summary = el('');
+  const ws = el('');
+  const wl = el('');
+  const mount = el('');
+  const documentStub = {
+    getElementById: (id: string) =>
+      (id === 'live-tx-count' ? kpi
+        : id === 'live-payment-summary' ? summary
+          : id === 'wallet-settlement-summary' ? ws
+            : id === 'wallet-latest-settlements' ? wl
+              : id === 'live-tx-table-mount' ? mount : null),
+    querySelector: () => null,
+    querySelectorAll: () => [] as unknown[],
+  };
+  const archiveRows = [
+    { block: 50652456 }, { block: 50658601 }, { block: 50660860 }, { block: 50665344 },
+  ];
+  const parts = [
+    `const realTransactionsData = ${JSON.stringify(archiveRows)};`,
+    'let lastLivePaymentSummary = \'\';',
+    extractFunctionSource('escapeHtml'),
+    extractFunctionSource('ccdscanTxUrl'),
+    extractFunctionSource('liveProofProgress'),
+    extractFunctionSource('setLivePaymentStatus'),
+    extractFunctionSource('updateLiveTxKpi'),
+    'return { updateLiveTxKpi, get lastLivePaymentSummary() { return lastLivePaymentSummary; } };',
+  ];
+  const harness = new Function('document', parts.join('\n'))(documentStub) as unknown as {
+    updateLiveTxKpi: (payments: unknown[]) => void;
+    readonly lastLivePaymentSummary: string;
+  };
+  return { harness, kpi, summary, ws, wl };
+}
+
+test('60. Wallet summary counts evidence-backed finalized, never stored-only (R-H06)', () => {
+  const h = makeWalletKpiHarness();
+  const rows = [
+    payEv('a'.repeat(64), 'finalized', 1000),
+    payEv('b'.repeat(64), 'finalized', 1001),
+    pay('c'.repeat(64), 'finalized', 1002),
+    pay('d'.repeat(64), 'outcome_unknown', 1003),
+  ];
+  h.harness.updateLiveTxKpi(rows);
+  ok(h.ws.textContent.includes('2 1 µCCD transfers finalized with evidence'), 'wallet summary counts 2 evidence-backed');
+  ok(h.ws.textContent.includes('1 stored finalized, evidence not checked'), 'wallet summary labels the stored-only remainder');
+  ok(h.ws.textContent.includes('4 earlier settlements, finality not confirmed'), 'wallet summary keeps the archive separate');
+  ok(h.ws.textContent.includes('(first 100 records)'), 'wallet summary names the first-100 scope');
+  notOk(h.ws.textContent.includes('3 1 µCCD transfers finalized'), 'wallet never claims all 3 stored rows finalized');
+  ok(h.wl.innerHTML.includes('aaaaaaaa…aaaaaaaa'), 'latest settlements list the first evidenced row');
+  ok(h.wl.innerHTML.includes('bbbbbbbb…bbbbbbbb'), 'latest settlements list the second evidenced row');
+  notOk(h.wl.innerHTML.includes('cccccccc…cccccccc'), 'latest settlements never list the stored-only row as finalized');
+  eq(h.harness.lastLivePaymentSummary, '4 returned records · 2 finalized with evidence · 1 unknown outcomes. Counts apply to the returned list, not all-time activity.', 'wallet and transactions summaries agree');
+});
+
+test('61. Wallet with a plain facilitator list (no evidence) claims zero finalized (R-H06)', () => {
+  const h = makeWalletKpiHarness();
+  const rows = [
+    pay('a'.repeat(64), 'finalized', 1000),
+    pay('b'.repeat(64), 'finalized', 1001),
+    pay('c'.repeat(64), 'finalized', 1002),
+  ];
+  h.harness.updateLiveTxKpi(rows);
+  ok(h.ws.textContent.includes('0 1 µCCD transfers finalized with evidence'), 'no evidence means zero finalized with evidence');
+  ok(h.ws.textContent.includes('3 stored finalized, evidence not checked'), 'all 3 stored rows are labelled stored-only');
+  notOk(h.ws.textContent.includes('3 1 µCCD transfers finalized'), 'stored state is never presented as finalized settlements');
+  eq(h.wl.textContent, 'No finalized settlements with evidence yet — 3 stored finalized, evidence not checked.', 'latest settlements say none with evidence');
+});
+
+test('62. Stored Finalized card labels the stored-only count honestly (R-H06)', async () => {
+  const h = makeLoadRealStatsHarness();
+  const rows = [
+    payEv('a'.repeat(64), 'finalized', 1000),
+    payEv('b'.repeat(64), 'finalized', 1001),
+    pay('c'.repeat(64), 'finalized', 1002),
+  ];
+  h.setList(rows);
+  h.setDetail('a'.repeat(64), detailFor('a'.repeat(64), { ...evidence }));
+  h.setDetail('b'.repeat(64), detailFor('b'.repeat(64), { ...evidence }));
+  h.setDetail('c'.repeat(64), detailFor('c'.repeat(64), null));
+  await h.harness.loadRealStats();
+  ok(h.grids.analytics.innerHTML.includes('stored finalized, evidence not checked'), 'Stored Finalized card carries the honest label');
+  ok(h.grids.analytics.innerHTML.includes('Counts describe the first 100 records returned'), 'stat cards name the first-100 scope');
 });
 
 // ═══ runner ═════════════════════════════════════════════════════════════

@@ -36,6 +36,7 @@ import {
   networkDisplayName,
   walletAgentContextText,
   verifyButtonView,
+  headerWalletView,
   bindWalletUI,
 } from '../web/wallet-connect.mjs';
 import { discoverAgents } from '../web/discovery.mjs';
@@ -238,7 +239,7 @@ function fakeEl() {
   return el;
 }
 
-function setupWorld({ account, challengeStatus = 404, pairOnConnect = false } = {}) {
+function setupWorld({ account, challengeStatus = 404, pairOnConnect = false, identityStatus = null } = {}) {
   const seen = [];
   const fetchFn = async (url, init) => {
     const path = String(url);
@@ -248,6 +249,10 @@ function setupWorld({ account, challengeStatus = 404, pairOnConnect = false } = 
     }
     if (path === '/api/challenge') {
       return { status: challengeStatus, json: async () => null };
+    }
+    if (path.startsWith('/identity/status')) {
+      if (!identityStatus) return { status: 404, json: async () => null };
+      return { status: 200, json: async () => identityStatus };
     }
     return { status: 404, json: async () => null };
   };
@@ -426,7 +431,8 @@ test('19. Wallet page ships ONE main summary, agent context + My Agents link, no
   ok(html.includes('My Agents does multi-agent discovery separately'), 'multi-agent discovery note present');
   notOk(/only agent/i.test(html), 'no "only agent" wording anywhere on the page');
   notOk(html.includes('Agent (page context: defaultAgentId)'), 'old sourced-agent label gone from the main view');
-  ok(html.includes("'connected-unverified': ['CONNECTED', 'badge-pending']"), 'badge is wallet-only CONNECTED');
+  ok(html.includes("'connected-unverified': ['CONNECTED — NOT PAIRED', 'badge-pending']"), 'badge distinguishes pairing: CONNECTED — NOT PAIRED');
+  notOk(html.includes("'connected-unverified': ['CONNECTED', 'badge-pending']"), 'plain CONNECTED badge is gone for the unpaired state');
   notOk(html.includes("'connected-unverified': ['CONNECTED — UNVERIFIED'"), 'folded badge is gone');
   notOk(html.includes('CONNECTED — wallet connected, pairing not verified'), 'folded status text is gone');
   ok(html.includes('Verify account control'), 'verify button relabeled');
@@ -587,6 +593,63 @@ test('29. relocated, not deleted: owner-identity-wallet naming and the session-c
   ok(html.includes('id="wallet-advanced-signing"'), 'signing value element present');
   const ui = html.slice(html.indexOf('function updateWalletMainUI'), html.indexOf('function updateWalletHeaderUI'));
   ok(ui.includes("fSigning.textContent = state === 'session-active' ? 'Enabled (session active)' : 'Disabled (no session)'"), 'signing value only ever reflects the session state');
+});
+
+test('30. headerWalletView carries the pairing state: paired only with a session', () => {
+  const paired = headerWalletView('session-active', ctxFor('session-active', {
+    session: { id: 's1', pairingId: 'p1', status: 'active', expiresAt: 1796000000, remainingSeconds: 3600 },
+  }));
+  eq(paired.control, 'connected', 'session-active shows the connected control');
+  eq(paired.pairingState, 'paired', 'session-active is paired');
+  const unpaired = headerWalletView('connected-unverified', ctxFor('connected-unverified'));
+  eq(unpaired.control, 'connected', 'connected-unverified still shows the connected control');
+  eq(unpaired.pairingState, 'not-paired', 'connected-unverified is not-paired');
+  const off = headerWalletView('disconnected', ctxFor('disconnected', { wallet: null }));
+  eq(off.pairingState, null, 'disconnected carries no pairing state');
+});
+
+test('31. authorization row names the role source as the verified role table (1004/1500 only)', () => {
+  const a = authorizationStatusLabel({ authorized: true, role: 'operator', agentId: '1004', authorizedAt: 1795471072 });
+  ok(a.detail.includes('role from the verified role table (1004/1500 only)'), 'role source is the verified role table');
+  notOk(a.detail.includes('Recorded Path S role'), 'no "Recorded Path S role" wording remains');
+  const none = authorizationStatusLabel({ authorized: false, role: null, agentId: '1500' });
+  ok(none.detail.includes('No role in the verified role table (1004/1500 only)'), 'missing role names the table too');
+});
+
+test('32. connect() re-reads /identity/status after connect, so a stored VERIFIED record renders without a Verify click', async () => {
+  const w = setupWorld({
+    account: OPERATOR_1004,
+    identityStatus: {
+      status: 'VERIFIED', role: 'operator', agentTokenId: 1004,
+      verifiedAt: '2026-11-29T05:02:47.069Z', verificationExpiresAt: '2027-02-27T05:02:47.069Z',
+    },
+  });
+  await w.connectButton.click();
+  eq(w.connection.getState(), 'connected-unverified', 'connected without pairing');
+  ok(w.seen.some((c) => String(c.path).startsWith('/identity/status')), 'identity status was re-read on connect');
+  eq(w.getCtx().identity.status, 'VERIFIED', 'stored VERIFIED record is in the context');
+  ok(String(w.statusEl.textContent).includes('Identity: VERIFIED — Path S identity record'), 'identity row shows VERIFIED without any Verify click');
+});
+
+test('33. Agent Wallets names Verify+Pair, archive carries no LIVE badge, and 1004 is never a silent default', () => {
+  const html = readFileSync(new URL('../web/prototype-v5-6.html', import.meta.url), 'utf8');
+  // Agent Wallets (R-M14): the exact required wording for the
+  // never-paired/restored case, plus distinct expired/revoked messages.
+  ok(html.includes('Wallet connected, but there is no pairing session. Click Connect Wallet in the header to verify and pair (one signature in your wallet), then refresh this panel. Connecting the extension alone does not open a session.'), 'Agent Wallets names Verify+Pair with the exact required wording');
+  ok(html.includes('Your pairing session expired'), 'expired session has its own message');
+  ok(html.includes('Your pairing session was revoked'), 'revoked session has its own message');
+  ok(html.includes('last pairing attempt failed (code: '), 'failed pairing surfaces its real code');
+  notOk(html.includes('No active owner session — connect your Concordium Wallet from the header to see your agent wallets.'), 'old connect-when-connected message is gone');
+  // Archive (R-H07): LIVE badges are gone from every archive surface.
+  const dashArchive = html.slice(html.indexOf('Earlier settlements — 11 November 2026'), html.indexOf('id="dashboard-tx-table-mount"'));
+  ok(dashArchive.includes('ARCHIVE — finality not confirmed'), 'dashboard archive panel is labelled ARCHIVE');
+  notOk(dashArchive.includes('badge-live'), 'no LIVE badge in the dashboard archive panel');
+  notOk(html.includes('see Transactions for all 7'), '"all 7" is gone');
+  notOk(html.includes('for all 7'), 'no "all 7" anywhere');
+  // 1004 defaults (R-H09): no silent default in either form.
+  notOk(html.includes('value="1004"'), 'no form silently defaults to 1004');
+  ok(html.includes('page context / provider agent, not your agent'), '1004 defaults carry the page-context qualifier in the primary view');
+  ok(html.includes('never submitted silently'), 'forms state the no-silent-submit rule');
 });
 
 // ─── runner ──────────────────────────────────────────────────────────────
