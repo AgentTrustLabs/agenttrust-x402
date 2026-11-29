@@ -17,6 +17,7 @@ const CAIP2 = 'ccd:4221332d34e1694168c2a0c0b3fd0f27';
 const TESTNET_GENESIS = '4221332d34e1694168c2a0c0b3fd0f273809612cb13d000d5c2e00e85f50f796';
 const OWNER_1004 = '4dWn8miA4PB7qE7mQpAPtG71JNWz5BBsNJPuq98znRF5evZg4d';
 const OPERATOR_1004 = '3o2gp4jwrDA7ctB2pwp4dqXVuxqboEYVPAuyn2RnQUuVi9y2Zf';
+const OWNER_1500 = '3o2gp4jwrDA7ctB2pwp4dqXVuxqboEYVPAuyn2RnQUuVi9y2Zf'; // also 1500's operator — same account
 const OLD_PAY_TO = '3dX7PEbUkmarXKhPo6HwRK6YWZtmAgJdDRt5UELd7k63AsUwUB';
 const SPONSOR = '3whdieGHx43KKRwQYbC5pAUdmWZ61B7yreNRU9i36MtdCvajR8';
 
@@ -40,9 +41,21 @@ test('03. payTo and sponsor are never bindable', () => {
 });
 
 test('04. unknown agent and unknown account have no role', () => {
-  eq(identityRoleForAccount(1500, OPERATOR_1004), null, 'agent 1500 is not bound on the wallet page');
+  eq(identityRoleForAccount(9999, OWNER_1004), null, 'unknown agent');
   eq(identityRoleForAccount(1004, '3xRV448QMiTDyeAdiS9FfzZLWFUnKqTJZ2bx2aNd44zksrSxUK'), null, 'unknown account');
   eq(identityRoleForAccount(1004, null as any), null, 'null account');
+  eq(identityRoleForAccount(1500, null as any), null, 'null account for 1500');
+});
+
+test('04a. 3o2g… is token-owner for agent 1500 (its operator role is the same account)', () => {
+  eq(identityRoleForAccount(1500, OWNER_1500), 'token-owner', '1500 owner role');
+  eq(identityRoleForAccount('1500', OWNER_1500), 'token-owner', 'string agent id works');
+});
+
+test('04b. other accounts have no role for agent 1500', () => {
+  eq(identityRoleForAccount(1500, OWNER_1004), null, '1004 owner has no 1500 role');
+  eq(identityRoleForAccount(1500, OLD_PAY_TO), null, 'payTo has no 1500 role');
+  eq(identityRoleForAccount(1500, SPONSOR), null, 'sponsor has no 1500 role');
 });
 
 // ── 2. bindWalletUI wiring ───────────────────────────────────────────────────
@@ -66,7 +79,7 @@ function fakeEl(): any {
   return el;
 }
 
-function setupWorld(account: string, verifyBody: any) {
+function setupWorld(account: string, verifyBody: any, agentTokenId = 1004) {
   const seen: Array<{ method: string; path: string; body?: any }> = [];
   const signCalls: Array<[string, string]> = [];
   const fetchFn = async (url: string, init?: { method?: string; body?: string }) => {
@@ -74,14 +87,14 @@ function setupWorld(account: string, verifyBody: any) {
     const body = init?.body ? JSON.parse(init.body) : undefined;
     seen.push({ method: init?.method ?? 'GET', path, body });
     if (path === '/api/config') {
-      return { status: 200, json: async () => ({ network: CAIP2, defaultAgentId: '1004' }) };
+      return { status: 200, json: async () => ({ network: CAIP2, defaultAgentId: String(agentTokenId) }) };
     }
     if (path === '/identity/challenge') {
       return {
         status: 200,
         json: async () => ({
           challengeId: 'c1',
-          challenge: `AgentTrust identity verification\naccount=${account}\nagent=1004\nrole=token-owner\nnetwork=${CAIP2}\nnonce=${'ab'.repeat(16)}\nexpires=1795918000`,
+          challenge: `AgentTrust identity verification\naccount=${account}\nagent=${agentTokenId}\nrole=token-owner\nnetwork=${CAIP2}\nnonce=${'ab'.repeat(16)}\nexpires=1795918000`,
           expiresAt: 1795918000,
         }),
       };
@@ -180,6 +193,37 @@ test('08. rejected signature renders the failure explanation + reasonCode in the
 });
 
 // ── runner ───────────────────────────────────────────────────────────────────
+test('09. agent 1500: button offers token-owner, click runs challenge → sign → verify → VERIFIED', async () => {
+  const w = setupWorld(OWNER_1500, VERIFIED_BODY, 1500);
+  eq(w.verifyButton.disabled, true, 'disabled before connect');
+  await w.connectButton.click();
+  eq(w.connection.getState(), 'connected-unverified', 'connected after connect');
+  eq(w.verifyButton.disabled, false, 'enabled after connect');
+  ok(w.verifyButton.textContent.includes('token-owner (agent 1500)'), 'label names role + agent 1500');
+  await w.verifyButton.click();
+  const challengeCall = w.seen.find((c) => c.path === '/identity/challenge');
+  ok(challengeCall, 'challenge requested');
+  eq(challengeCall.body.account, OWNER_1500, 'challenge account');
+  eq(challengeCall.body.agentTokenId, 1500, 'challenge agent');
+  eq(challengeCall.body.role, 'token-owner', 'challenge role');
+  eq(w.signCalls.length, 1, 'wallet asked to sign once');
+  eq(w.signCalls[0][0], OWNER_1500, 'sign account');
+  ok(w.signCalls[0][1].includes('account=3o2gp4jwrDA7ctB2pwp4dqXVuxqboEYVPAuyn2RnQUuVi9y2Zf'), 'signed the issued challenge');
+  ok(w.signCalls[0][1].includes('agent=1500'), 'signed challenge names agent 1500');
+  ok(w.seen.some((c) => c.path === '/identity/verify-signature'), 'verify submitted');
+  eq(w.getCtx().identity.status, 'VERIFIED', 'identity VERIFIED in context');
+  ok(String(w.statusEl.textContent).includes('Identity: VERIFIED'), 'status block shows VERIFIED');
+});
+
+test('10. agent 1500: 4dWn… has no role — button stays disabled after connect', async () => {
+  const w = setupWorld(OWNER_1004, VERIFIED_BODY, 1500);
+  await w.connectButton.click();
+  eq(w.connection.getState(), 'connected-unverified', 'connected');
+  eq(w.verifyButton.disabled, true, 'disabled for account with no 1500 role');
+  eq(w.verifyButton.title, 'This account has no verifiable role for agent 1500.', 'no-role title');
+  notOk(w.seen.some((c) => c.path === '/identity/challenge'), 'no challenge issued');
+});
+
 let failed = 0;
 for (const [name, fn] of tests) {
   try {

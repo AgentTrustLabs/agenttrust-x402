@@ -34,29 +34,41 @@ export const IDENTITY_STATUSES = Object.freeze([
 ]);
 
 /**
- * Proven owner-role table for the wallet page (agent 1004 only).
+ * Proven owner-role tables for the wallet page (agents 1004 and 1500).
  * Source of truth: COMPATIBILITY-AUDIT.md §2, verified against the live
  * Agent Registry badge-check; mirrored in the facilitator's
- * services/facilitator/src/identity/roleBinding.ts. The old x402 payment
- * recipient (3dX7…) and the sponsor (3whd…) are NEVER bindable — the
- * backend rejects them with `unbindable_account`, and this helper returns
- * null for them too, so the UI never offers them as a role.
+ * services/facilitator/src/identity/roleBinding.ts. Agent 1500's
+ * token-owner and operator are the SAME account (3o2g…); the wallet page
+ * offers the token-owner role for 1500 (the primary binding). The old
+ * x402 payment recipient (3dX7…) and the sponsor (3whd…) are NEVER
+ * bindable — the backend rejects them with `unbindable_account`, and
+ * this helper returns null for them too, so the UI never offers them
+ * as a role.
  */
 export const IDENTITY_ROLE_TABLE_1004 = Object.freeze({
   '4dWn8miA4PB7qE7mQpAPtG71JNWz5BBsNJPuq98znRF5evZg4d': 'token-owner',
   '3o2gp4jwrDA7ctB2pwp4dqXVuxqboEYVPAuyn2RnQUuVi9y2Zf': 'operator',
 });
 
+export const IDENTITY_ROLE_TABLE_1500 = Object.freeze({
+  '3o2gp4jwrDA7ctB2pwp4dqXVuxqboEYVPAuyn2RnQUuVi9y2Zf': 'token-owner',
+});
+
 /**
  * Role the connected account holds for an agent, or null when the account
- * holds no verifiable role for that agent. Only agent 1004 has a proven
- * binding on this page. Returns null (never throws) for unknown agents,
- * unknown accounts, and unbindable accounts (payTo, sponsor).
+ * holds no verifiable role for that agent. Deterministic rule: token-owner
+ * when the account is the token-owner for that agent, else operator when
+ * it is the operator. Agent 1500's token-owner and operator are the same
+ * account, so it maps to token-owner. Returns null (never throws) for
+ * unknown agents, unknown accounts, and unbindable accounts (payTo,
+ * sponsor).
  */
 export function identityRoleForAccount(agentTokenId, account) {
-  if (Number(agentTokenId) !== 1004) return null;
+  const agent = Number(agentTokenId);
   if (typeof account !== 'string') return null;
-  return IDENTITY_ROLE_TABLE_1004[account] ?? null;
+  if (agent === 1004) return IDENTITY_ROLE_TABLE_1004[account] ?? null;
+  if (agent === 1500) return IDENTITY_ROLE_TABLE_1500[account] ?? null;
+  return null;
 }
 
 /**

@@ -951,7 +951,7 @@ export function bindWalletUI(els, opts = {}) {
       } else if (!role) {
         verifyButton.disabled = true;
         verifyButton.textContent = 'Verify owner identity';
-        verifyButton.title = 'This account has no verifiable role for agent 1004.';
+        verifyButton.title = `This account has no verifiable role for agent ${ctx.wallet.agentId}.`;
       } else {
         verifyButton.disabled = false;
         verifyButton.textContent = `Verify owner identity — ${role} (agent ${ctx.wallet.agentId})`;
