@@ -68,9 +68,13 @@ Owner process are five different concepts. The binding is hardcoded in
 - `FACILITATOR_IDENTITY_CHALLENGES_PER_MINUTE` — default `5` (1–60).
 
 No new dependency. `@concordium/web-sdk` 12.0.2 (already pinned) provides
-`signMessage` (browser wallet path) and `verifyMessageSignature`
-(backend), both exercised by the tests below — not assumed from
-`package.json`.
+`verifyMessageSignature` (backend). Its `signMessage` takes a caller-held
+`AccountSigner` (local-key signing, `src/signHelpers.ts`) and is NOT the
+browser-wallet path: the website signs through the extension provider's
+own `signMessage` (`window.concordium`), discovered via the vendored
+`@concordium/browser-wallet-api-helpers` 3.3.0
+`detectConcordiumProvider` (`web/concordiumHelpers.min.js`). The website
+never imports `@concordium/web-sdk`.
 
 ## Storage and audit
 

@@ -17,6 +17,15 @@
  * session is validated through `GET /api/session` before the UI ever shows
  * an authenticated state.
  *
+ * On load, `restoreWallet()` silently re-derives a still-connected wallet
+ * from the provider (`requestAccounts()` → `getMostRecentlySelectedAccount()`
+ * → `getSelectedChain()`, no `provider.connect()` prompt, no re-pairing)
+ * and re-reads the server-side Path S identity record, so a refresh or a
+ * relog shows the wallet as connected again without a new signature. The
+ * pairing session bearer is never persisted, so a restore lands in
+ * `connected-unverified` and one user click re-runs the full flow to
+ * `session-active`.
+ *
  * Path S owner-identity verification (`verifyOwnerIdentity`, after a
  * successful owner connect) is a separate, explicit step on top of the
  * flow above — it is NOT part of connect(): the wallet signs a second,
@@ -93,6 +102,8 @@ export const WalletErrors = Object.freeze({
   SESSION_VALIDATION_FAILED: 'session_validation_failed',
   REVOKE_FAILED: 'revoke_failed',
   IDENTITY_REQUIRES_CONNECTION: 'identity_requires_connection',
+  PROVIDER_TIMEOUT: 'provider_timeout',
+  API_TIMEOUT: 'api_timeout',
 });
 
 function defaultDetectProvider(timeoutMs) {
@@ -115,6 +126,15 @@ function defaultDetectProvider(timeoutMs) {
  * @param {function} [opts.fetchFn] fetch implementation (default: global fetch).
  * @param {function} [opts.detectProvider] provider detector (default: the official helper).
  * @param {number} [opts.timeoutMs=5000] provider-detection timeout.
+ * @param {number} [opts.providerTimeoutMs=15000] timeout for the provider
+ *        calls that need no user interaction (`connect`, `requestAccounts`,
+ *        `getMostRecentlySelectedAccount`, `getSelectedChain`).
+ * @param {number} [opts.signTimeoutMs=120000] timeout for `signMessage`.
+ *        Long on purpose: signing waits on the human approving the prompt
+ *        in the wallet; the bound only stops an unbounded hang.
+ * @param {number} [opts.apiTimeoutMs=10000] timeout for pairing-API fetches
+ *        that carry no caller-supplied signal (same bound `authenticatedJson`
+ *        already applies to its own calls).
  * @param {function} [opts.onStateChange] called with (state, context) on every transition.
  * @param {boolean} [opts.pairOnConnect=true] whether the full connect flow
  *        also pairs the connected account. Owner-only connections set this
@@ -130,6 +150,9 @@ export function createWalletConnection(opts = {}) {
   const detectProvider =
     opts.detectProvider ?? ((timeoutMs) => defaultDetectProvider(timeoutMs));
   const timeoutMs = opts.timeoutMs ?? 5000;
+  const providerTimeoutMs = opts.providerTimeoutMs ?? 15000;
+  const signTimeoutMs = opts.signTimeoutMs ?? 120000;
+  const apiTimeoutMs = opts.apiTimeoutMs ?? 10000;
   const onStateChange = opts.onStateChange ?? (() => {});
 
   // ── In-memory state. The bearer credential lives ONLY here. ──────────────
@@ -188,6 +211,52 @@ export function createWalletConnection(opts = {}) {
     onStateChange(state, context());
   }
 
+  /**
+   * Race a promise against a timeout. The loser is ignored (a late
+   * provider resolution can never overwrite the timeout outcome), and
+   * the timer is always cleared. Rejects with `new Error(code)` so the
+   * caller can map it to a distinct error code.
+   */
+  function withTimeout(promise, ms, code) {
+    let timer;
+    const timeout = new Promise((_, reject) => {
+      timer = setTimeout(() => reject(new Error(code)), ms);
+    });
+    return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
+  }
+
+  function isTimeoutError(err, code) {
+    return err instanceof Error && err.message === code;
+  }
+
+  /**
+   * Abort signal that fires after `ms`, backed by an explicit refed
+   * timer. `AbortSignal.timeout()` is NOT used here on purpose: its
+   * timer does not keep a Node event loop alive, so a hung request in
+   * a test (or any non-browser host) would exit the process before the
+   * timeout fired instead of aborting. In the browser the behaviour is
+   * identical. The caller must call `cancel()` when the request
+   * settles. Same pattern as `identityJson` in identity-verify.mjs.
+   */
+  function abortTimeout(ms) {
+    if (typeof AbortController === 'undefined') return { signal: undefined, cancel: () => {} };
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), ms);
+    return { signal: ctrl.signal, cancel: () => clearTimeout(timer) };
+  }
+
+  /**
+   * State-machine re-entrancy guard: a flow is already in flight while
+   * the state is `connecting` / `verifying` / `pairing`. Every entry
+   * point checks this synchronously before its first await, so a second
+   * concurrent connect / restore / verify call returns false instead of
+   * starting a duplicate handshake. Button-hiding in render() is only
+   * the visual half of this; the guard is the real one.
+   */
+  function isBusy() {
+    return state === 'connecting' || state === 'verifying' || state === 'pairing';
+  }
+
   function clearCredential() {
     credential = null;
     session = null;
@@ -207,20 +276,19 @@ export function createWalletConnection(opts = {}) {
    * Never throws; a hung request is aborted after 10 s.
    */
   async function revokeToken(token) {
+    const bound = abortTimeout(10_000);
     try {
-      const signal =
-        typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function'
-          ? AbortSignal.timeout(10_000)
-          : undefined;
       const { status, body } = await apiJson('/api/session/revoke', {
         method: 'POST',
         headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
         body: JSON.stringify({}),
-        ...(signal ? { signal } : {}),
+        ...(bound.signal ? { signal: bound.signal } : {}),
       });
       return status === 200 && body?.ok === true && body?.revoked === true ? 'confirmed' : 'unconfirmed';
     } catch {
       return 'unconfirmed';
+    } finally {
+      bound.cancel();
     }
   }
 
@@ -240,11 +308,22 @@ export function createWalletConnection(opts = {}) {
 
   async function api(path, init) {
     if (!fetchFn) throw new Error(WalletErrors.API_UNREACHABLE);
+    // Bound every pairing-API fetch the caller did not already bound:
+    // a hung request used to hang `connecting` / `verifying` / `pairing`
+    // forever. A caller-supplied signal (revokeToken, authenticatedJson)
+    // is never overridden. An abort surfaces as the distinct
+    // `api_timeout` code instead of `api_unreachable`.
+    const requestInit = init ?? {};
+    const hasSignal = requestInit.signal !== undefined && requestInit.signal !== null;
+    const bound = hasSignal ? null : abortTimeout(apiTimeoutMs);
     let res;
     try {
-      res = await fetchFn(apiUrl(path), init);
-    } catch {
+      res = await fetchFn(apiUrl(path), bound && bound.signal ? { ...requestInit, signal: bound.signal } : requestInit);
+    } catch (err) {
+      if (err && err.name === 'AbortError') throw new Error(WalletErrors.API_TIMEOUT);
       throw new Error(WalletErrors.API_UNREACHABLE);
+    } finally {
+      bound?.cancel();
     }
     return res;
   }
@@ -275,15 +354,16 @@ export function createWalletConnection(opts = {}) {
    */
   async function authenticatedJson(path, init, timeoutMs = 10000) {
     if (!credential) throw new Error(WalletErrors.SESSION_UNAVAILABLE);
-    const signal =
-      typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function'
-        ? AbortSignal.timeout(timeoutMs)
-        : undefined;
-    return apiJson(path, {
-      ...(init ?? {}),
-      headers: { ...(init?.headers ?? {}), authorization: `Bearer ${credential.token}` },
-      ...(signal ? { signal } : {}),
-    });
+    const bound = abortTimeout(timeoutMs);
+    try {
+      return await apiJson(path, {
+        ...(init ?? {}),
+        headers: { ...(init?.headers ?? {}), authorization: `Bearer ${credential.token}` },
+        ...(bound.signal ? { signal: bound.signal } : {}),
+      });
+    } finally {
+      bound.cancel();
+    }
   }
 
   /** Fetch the server's public config: expected network + default agent id. */
@@ -320,8 +400,13 @@ export function createWalletConnection(opts = {}) {
     if (!provider) return { ok: false, reason: WalletErrors.WALLET_UNAVAILABLE };
     let accounts;
     try {
-      accounts = await provider.requestAccounts();
-    } catch {
+      // A locked wallet may leave requestAccounts() hanging; bound it
+      // like every other provider call instead of hanging `connecting`.
+      accounts = await withTimeout(provider.requestAccounts(), providerTimeoutMs, WalletErrors.PROVIDER_TIMEOUT);
+    } catch (err) {
+      if (isTimeoutError(err, WalletErrors.PROVIDER_TIMEOUT)) {
+        return { ok: false, reason: WalletErrors.PROVIDER_TIMEOUT };
+      }
       return { ok: false, reason: WalletErrors.CONNECTION_REJECTED };
     }
     if (!Array.isArray(accounts) || accounts.length === 0 || typeof accounts[0] !== 'string') {
@@ -330,9 +415,16 @@ export function createWalletConnection(opts = {}) {
     let selected = null;
     if (typeof provider.getMostRecentlySelectedAccount === 'function') {
       try {
-        const s = await provider.getMostRecentlySelectedAccount();
+        const s = await withTimeout(
+          provider.getMostRecentlySelectedAccount(),
+          providerTimeoutMs,
+          WalletErrors.PROVIDER_TIMEOUT,
+        );
         if (typeof s === 'string' && s.length > 0) selected = s;
       } catch {
+        // Selector unavailable (or timed out): fall through to the
+        // fail-closed rules below — a single connected account is still
+        // unambiguous, several are not. Never guess.
         selected = null;
       }
     }
@@ -434,6 +526,9 @@ export function createWalletConnection(opts = {}) {
 
   /** Detect the extension, connect, and validate the Testnet account/chain. */
   async function connectWallet() {
+    // Re-entrancy guard: a second concurrent connect (programmatic, or
+    // the separately-wired header Reconnect button) returns immediately.
+    if (isBusy()) return false;
     setState('connecting');
     let detected;
     try {
@@ -449,9 +544,13 @@ export function createWalletConnection(opts = {}) {
     provider = detected;
     let connected;
     try {
-      connected = await provider.connect();
-    } catch {
-      setState('disconnected', WalletErrors.CONNECTION_REJECTED);
+      connected = await withTimeout(provider.connect(), providerTimeoutMs, WalletErrors.PROVIDER_TIMEOUT);
+    } catch (err) {
+      if (isTimeoutError(err, WalletErrors.PROVIDER_TIMEOUT)) {
+        setState('disconnected', WalletErrors.PROVIDER_TIMEOUT);
+      } else {
+        setState('disconnected', WalletErrors.CONNECTION_REJECTED);
+      }
       return false;
     }
     // `connect()` is deprecated and may return undefined even when
@@ -466,9 +565,13 @@ export function createWalletConnection(opts = {}) {
     const account = resolved.account;
     let chain;
     try {
-      chain = await provider.getSelectedChain();
-    } catch {
-      setState('disconnected', WalletErrors.WALLET_UNAVAILABLE);
+      chain = await withTimeout(provider.getSelectedChain(), providerTimeoutMs, WalletErrors.PROVIDER_TIMEOUT);
+    } catch (err) {
+      if (isTimeoutError(err, WalletErrors.PROVIDER_TIMEOUT)) {
+        setState('disconnected', WalletErrors.PROVIDER_TIMEOUT);
+      } else {
+        setState('disconnected', WalletErrors.WALLET_UNAVAILABLE);
+      }
       return false;
     }
     let config;
@@ -499,6 +602,8 @@ export function createWalletConnection(opts = {}) {
       setState('error', WalletErrors.WALLET_UNAVAILABLE);
       return false;
     }
+    // Re-entrancy guard: pairing is already in flight.
+    if (isBusy()) return false;
     setState('verifying');
     let challengeRes;
     try {
@@ -521,35 +626,66 @@ export function createWalletConnection(opts = {}) {
     setState('verifying');
     let signature;
     try {
-      signature = await provider.signMessage(wallet.account, challengeRes.body.message);
-    } catch {
-      setState('connected-unverified', WalletErrors.SIGNATURE_REJECTED);
+      // Bounded, but long: signing waits on the human approving the
+      // prompt. A timeout is a provider timeout, not a rejection.
+      signature = await withTimeout(
+        provider.signMessage(wallet.account, challengeRes.body.message),
+        signTimeoutMs,
+        WalletErrors.PROVIDER_TIMEOUT,
+      );
+    } catch (err) {
+      if (isTimeoutError(err, WalletErrors.PROVIDER_TIMEOUT)) {
+        setState('connected-unverified', WalletErrors.PROVIDER_TIMEOUT);
+      } else {
+        setState('connected-unverified', WalletErrors.SIGNATURE_REJECTED);
+      }
       return false;
     }
-    const verifyRes = await apiJson('/api/verify', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({
-        challengeId: challengeRes.body.challengeId,
-        walletAddress: wallet.account,
-        signature,
-      }),
-    });
+    let verifyRes;
+    try {
+      verifyRes = await apiJson('/api/verify', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          challengeId: challengeRes.body.challengeId,
+          walletAddress: wallet.account,
+          signature,
+        }),
+      });
+    } catch (err) {
+      // Transport failure (including the api() timeout) used to reject
+      // the whole flow unhandled; surface it as connected-unverified
+      // with the distinct code instead.
+      setState(
+        'connected-unverified',
+        isTimeoutError(err, WalletErrors.API_TIMEOUT) ? WalletErrors.API_TIMEOUT : WalletErrors.OWNERSHIP_FAILED,
+      );
+      return false;
+    }
     if (verifyRes.status !== 200 || !verifyRes.body || verifyRes.body.ok !== true) {
       setState('connected-unverified', WalletErrors.OWNERSHIP_FAILED);
       return false;
     }
     setState('pairing');
-    const pairRes = await apiJson('/api/pair', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({
-        agentId: wallet.agentId,
-        challengeId: challengeRes.body.challengeId,
-        walletAddress: wallet.account,
-        signature,
-      }),
-    });
+    let pairRes;
+    try {
+      pairRes = await apiJson('/api/pair', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          agentId: wallet.agentId,
+          challengeId: challengeRes.body.challengeId,
+          walletAddress: wallet.account,
+          signature,
+        }),
+      });
+    } catch (err) {
+      setState(
+        'connected-unverified',
+        isTimeoutError(err, WalletErrors.API_TIMEOUT) ? WalletErrors.API_TIMEOUT : WalletErrors.PAIRING_FAILED,
+      );
+      return false;
+    }
     if (pairRes.status !== 200 || !pairRes.body || pairRes.body.ok !== true) {
       const reason = pairRes.body?.error;
       if (reason === 'agent_rejected' || reason === 'untrusted_agent') {
@@ -584,10 +720,21 @@ export function createWalletConnection(opts = {}) {
       setState('disconnected', WalletErrors.SESSION_UNAVAILABLE);
       return false;
     }
-    const { status, body } = await apiJson('/api/session', {
-      method: 'GET',
-      headers: { authorization: `Bearer ${credential.token}` },
-    });
+    let status;
+    let body;
+    try {
+      ({ status, body } = await apiJson('/api/session', {
+        method: 'GET',
+        headers: { authorization: `Bearer ${credential.token}` },
+      }));
+    } catch (err) {
+      // Transport failure (including the api() timeout) used to reject
+      // the whole verifyAndPair flow unhandled. The session is not
+      // validated, so clear it and report the transport code.
+      clearCredential();
+      setState('error', err instanceof Error ? err.message : WalletErrors.SESSION_VALIDATION_FAILED);
+      return false;
+    }
     if (status === 401) {
       const err = body?.error;
       clearCredential();
@@ -632,10 +779,108 @@ export function createWalletConnection(opts = {}) {
    * account stays `connected-unverified` and NO pairing endpoint is touched.
    */
   async function connect() {
+    // Re-entrancy guard: a flow is already in flight.
+    if (isBusy()) return false;
     const okWallet = await connectWallet();
     if (!okWallet) return false;
     if (!pairOnConnect) return true;
     return verifyAndPair();
+  }
+
+  /**
+   * Load-time silent restore: re-derive the wallet from the extension
+   * provider after a refresh or relog, WITHOUT `provider.connect()` and
+   * WITHOUT re-pairing.
+   *
+   * Mechanism (the only one that exists — neither @concordium/web-sdk
+   * 12.0.2 nor the vendored @concordium/browser-wallet-api-helpers 3.3.0
+   * exposes a reconnect/session API): `detectConcordiumProvider` →
+   * `requestAccounts()` → `getMostRecentlySelectedAccount()` →
+   * `getSelectedChain()`, then the same `fetchConfig()` + chain-prefix
+   * check `connectWallet()` runs. When the extension is still connected
+   * to this site, `requestAccounts()` returns the authorized accounts
+   * without a prompt; when it is not (never connected, locked, or the
+   * user revoked access) it returns empty / throws, and this fails
+   * gracefully: state stays `disconnected` with the existing honest
+   * code, no prompt loop, no spurious error surfaced beyond the code
+   * in the context. Nothing is read from storage — there is nothing
+   * stored to read; the provider is the only source of truth, and a
+   * stored address alone would never count as proof of connection.
+   *
+   * On success the state is `connected-unverified` (the pairing bearer
+   * is memory-only by design and cannot be restored) and the existing
+   * `refreshIdentityStatus()` re-reads the server-side Path S record
+   * (90-day TTL), so a VERIFIED identity re-renders without a new
+   * signature. One user click on Connect then re-runs the full flow
+   * to `session-active`. Never throws.
+   */
+  async function restoreWallet() {
+    try {
+      if (state !== 'disconnected' && state !== 'unavailable' && state !== 'error') return false;
+      // Claim the busy state synchronously: a click during the restore
+      // hits the connect() guard instead of starting a second handshake.
+      setState('connecting');
+      let detected;
+      try {
+        detected = await detectProvider(timeoutMs);
+      } catch (err) {
+        if (err instanceof Error && err.message === WalletErrors.HELPER_MISSING) {
+          setState('disconnected', WalletErrors.HELPER_MISSING);
+        } else {
+          setState('disconnected', WalletErrors.WALLET_UNAVAILABLE);
+        }
+        return false;
+      }
+      provider = detected;
+      // No provider.connect(): a silent restore must never prompt.
+      const resolved = await resolveSelectedAccount();
+      if (!resolved.ok) {
+        setState('disconnected', resolved.reason);
+        return false;
+      }
+      const account = resolved.account;
+      let chain;
+      try {
+        chain = await withTimeout(provider.getSelectedChain(), providerTimeoutMs, WalletErrors.PROVIDER_TIMEOUT);
+      } catch (err) {
+        if (isTimeoutError(err, WalletErrors.PROVIDER_TIMEOUT)) {
+          setState('disconnected', WalletErrors.PROVIDER_TIMEOUT);
+        } else {
+          setState('disconnected', WalletErrors.WALLET_UNAVAILABLE);
+        }
+        return false;
+      }
+      let config;
+      try {
+        config = await fetchConfig();
+      } catch (err) {
+        setState('disconnected', err instanceof Error ? err.message : WalletErrors.API_UNREACHABLE);
+        return false;
+      }
+      if (!chainMatchesExpected(chain, config.network)) {
+        setState('disconnected', WalletErrors.WRONG_NETWORK);
+        return false;
+      }
+      wallet = {
+        account,
+        chain,
+        agentId: typeof config.defaultAgentId === 'string' ? config.defaultAgentId : '1004',
+        network: config.network,
+      };
+      subscribeEvents();
+      setState('connected-unverified');
+      // Re-read the server-side VERIFIED record (90-day TTL) without a
+      // new signature. A failure here changes nothing: the wallet is
+      // restored, the identity just stays unread until the next refresh.
+      await refreshIdentityStatus({ agentTokenId: Number(wallet.agentId) });
+      return true;
+    } catch {
+      // Final guard: a restore must never reject into the page's load
+      // path (e.g. a provider event-subscription throw). The wallet
+      // simply stays disconnected; the user can still click Connect.
+      if (state === 'connecting') setState('disconnected', WalletErrors.WALLET_UNAVAILABLE);
+      return false;
+    }
   }
 
   /**
@@ -791,6 +1036,7 @@ export function createWalletConnection(opts = {}) {
   return {
     connect,
     connectWallet,
+    restoreWallet,
     verifyAndPair,
     disconnect,
     refreshSession,
@@ -825,6 +1071,12 @@ export function createWalletConnection(opts = {}) {
  * @param {object} [opts]
  * @param {string} [opts.apiBase] API origin; '' means same origin.
  * @param {number} [opts.timeoutMs] provider-detection timeout.
+ * @param {number} [opts.providerTimeoutMs] timeout for provider calls
+ *        that need no user interaction (forwarded).
+ * @param {number} [opts.signTimeoutMs] timeout for `signMessage`
+ *        (forwarded).
+ * @param {number} [opts.apiTimeoutMs] timeout for pairing-API fetches
+ *        without a caller-supplied signal (forwarded).
  * @param {function} [opts.fetchFn] fetch implementation (tests).
  * @param {function} [opts.detectProvider] provider detector (tests).
  * @param {function} [opts.onStateChange] called with (state, context) on every transition.
@@ -1008,6 +1260,9 @@ export function bindWalletUI(els, opts = {}) {
       (typeof globalThis !== 'undefined' ? globalThis.window?.AGENTTRUST_API_BASE_URL ?? '' : ''),
     identityApiBase: opts.identityApiBase,
     timeoutMs: opts.timeoutMs,
+    providerTimeoutMs: opts.providerTimeoutMs,
+    signTimeoutMs: opts.signTimeoutMs,
+    apiTimeoutMs: opts.apiTimeoutMs,
     fetchFn: opts.fetchFn,
     detectProvider: opts.detectProvider,
     pairOnConnect: opts.pairOnConnect,

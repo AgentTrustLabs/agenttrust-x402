@@ -10307,6 +10307,14 @@
       },
     });
 
+    // Load-time silent restore: if the extension is still connected to
+    // this site (e.g. after a refresh or a relog), re-derive the wallet
+    // from the provider without a prompt and without re-pairing.
+    // restoreWallet() never throws and never prompts; on any failure the
+    // page simply stays disconnected and the Connect button re-runs the
+    // full flow. No signature is requested here.
+    void walletConnection.restoreWallet();
+
     // Popover open/close. The menu button (connected) and the warning
     // button (unconfirmed) both toggle it; a click outside or Escape
     // closes it.
