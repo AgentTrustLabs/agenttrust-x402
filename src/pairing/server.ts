@@ -23,6 +23,7 @@ import { PairingStore, verifyOwnership, type AgentIdentityVerification } from '.
 import { createWalletChallenge } from './agenticWallet.js';
 import { WalletSkills } from './walletSkills.js';
 import { WalletSession } from './walletSession.js';
+import { discoverAgentsForOwner, networkNameForCaip2 } from '../discovery/walletDiscovery.js';
 import type { ConcordiumWalletProvider } from './walletConnector.js';
 
 export interface PairingServerConfig {
@@ -63,6 +64,12 @@ export interface PairingServerDeps {
     provider: import('../x402/provider.js').X402Provider;
     client: import('./walletX402Client.js').AgentWalletX402Client;
   };
+  /**
+   * Fetch for the read-only discovery route (GET /api/discovery). Optional;
+   * defaults to the global fetch. Tests inject a mock; production uses the
+   * real registry hosts. Only ever called with public registry/card URLs.
+   */
+  discoveryFetch?: typeof fetch;
   config: PairingServerConfig;
 }
 
@@ -169,6 +176,51 @@ function createApiHandler(deps: PairingServerDeps) {
 
     if (method === 'GET' && url === '/api/status') {
       json(res, 200, { ok: true, session: session.snapshot() });
+      return;
+    }
+
+    // Wallet-centric multi-agent discovery (read-only, no session).
+    // GET /api/discovery?owner=<account>&network=<testnet|mainnet>
+    // Enumerates the owner's agents from the Agent Registry indexer and
+    // verifies each per-token via badge-check (see
+    // src/discovery/walletDiscovery.ts). No pairing session is required:
+    // discovery reads public registry data only and never grants
+    // authorization — every agent reports authorization 'unknown' here
+    // (authorizationEnriched:false); the staging /api/discovery proxy
+    // enriches from the live pairing server instead.
+    // NOTE: this route is implemented in this worktree only. The live
+    // pairing server runs a different tree, so this route is NOT live
+    // until reconciled — see docs/wallet-centric-discovery.md §8.
+    if (method === 'GET' && url === '/api/discovery') {
+      const params = new URL(req.url ?? '/', 'http://x').searchParams;
+      const owner = params.get('owner');
+      if (!owner) {
+        json(res, 400, { ok: false, error: 'owner query param required' });
+        return;
+      }
+      if (!validAddress(owner)) {
+        json(res, 400, { ok: false, error: 'invalid_owner_account' });
+        return;
+      }
+      const requestedNetwork = params.get('network');
+      const network = requestedNetwork ?? networkNameForCaip2(config.network);
+      if (network !== 'testnet' && network !== 'mainnet') {
+        json(res, 400, { ok: false, error: 'invalid_network' });
+        return;
+      }
+      try {
+        const result = await discoverAgentsForOwner(
+          (deps.discoveryFetch ?? fetch) as (url: string, init?: Record<string, unknown>) => Promise<{ status: number; json(): Promise<unknown> }>,
+          {
+            owner,
+            network,
+            caip2: config.network,
+          },
+        );
+        json(res, 200, result);
+      } catch {
+        json(res, 502, { ok: false, error: 'discovery_unavailable' });
+      }
       return;
     }
 
