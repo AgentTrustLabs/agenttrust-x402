@@ -17,6 +17,8 @@ import { SqliteSettlementRepository } from '../services/facilitator/src/reposito
 import { signingDigestOf } from '../services/facilitator/src/signingService.js';
 import { generateOwnerAuthorizationKeyPair, ownerAuthorizationPublicKeyHex } from '../services/facilitator/src/ownerAuthorization.js';
 import { requireFacilitatorProcess } from './os-identity.mts';
+import { stopSpawnedOwner } from './owner-stop.mts';
+import { signalTreeExactSync } from './r4-exact-pid-stop.mts';
 import { recomputedEnergyOf } from './owner-authz-helper.mjs';
 import { randomUUID, createHash } from 'node:crypto';
 
@@ -25,6 +27,9 @@ const SENDER = '4dWn8miA4PB7qE7mQpAPtG71JNWz5BBsNJPuq98znRF5evZg4d';
 const RECIPIENT = '3whdieGHx43KKRwQYbC5pAUdmWZ61B7yreNRU9i36MtdCvajR8';
 const NETWORK = 'ccd:4221332d34e1694168c2a0c0b3fd0f27';
 const OWNER_USER = 'authowner';
+
+const SERVICE_SCRIPT = `${process.cwd()}/scripts/signing-ipc-service.mts`;
+const OWNER_SCRIPT = `${process.cwd()}/scripts/authz-owner.mts`;
 
 /** Signable fixture transaction (protocol v2: the client sends this, not a bare digest). */
 const fixtureTx = {
@@ -95,7 +100,10 @@ const startOwner = async () => {
   // detached: the Owner runs as its own process GROUP. A signal to the
   // direct `npx` child alone never reaches the `sh → tsx → node` chain
   // beneath it, so the Owner node process survived every stop before this.
-  const proc = spawn('npx', ['tsx', `${process.cwd()}/scripts/authz-owner.mts`, ownerBase, ownerSock, String(FACILITATOR_UID), String(FACILITATOR_UID)], {
+  // R4: the stop itself is exact-PID-only (see stopProc) — `detached`
+  // is kept for signal isolation from the runner's group, never as a
+  // group-signal target.
+  const proc = spawn('npx', ['tsx', OWNER_SCRIPT, ownerBase, ownerSock, String(FACILITATOR_UID), String(FACILITATOR_UID)], {
     stdio: ['ignore', 'pipe', 'pipe'],
     detached: true,
     env: {
@@ -163,9 +171,9 @@ const chownGroup = async (path: string) => {
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 const startService = async (sock: string, allowedUid: number) => {
-  const proc = spawn('npx', ['tsx', `${process.cwd()}/scripts/signing-ipc-service.mts`, sock, SPONSOR, NETWORK, String(allowedUid)], {
+  const proc = spawn('npx', ['tsx', SERVICE_SCRIPT, sock, SPONSOR, NETWORK, String(allowedUid)], {
     stdio: ['ignore', 'pipe', 'pipe'],
-    detached: true, // own process group — see stopProc below
+    detached: true, // own process group (signal isolation; the stop is exact-PID-only, see stopProc)
     // the service verifies Owner certificates and consumes them at
     // the Owner before signing.
     env: {
@@ -188,29 +196,25 @@ const startService = async (sock: string, allowedUid: number) => {
   return { proc, ready };
 };
 
-// Kill a spawned `npx tsx` chain as a whole. The old stop signalled only
-// the direct `npx` child: SIGTERM to it never reaches the `sh → tsx → node`
-// chain beneath it, so the service/Owner node process survived every stop
-// (dozens of leaked processes accumulated across runs). Spawns above use
-// `detached: true`, so the whole chain shares one process group and dies
-// together. Note `proc.killed` only reports that a signal was SENT, never
-// that the process exited — the old `if (!proc.killed)` SIGKILL branch
-// could never fire, so it is gone.
-const killGroup = async (proc: ReturnType<typeof spawn>, signal: NodeJS.Signals = 'SIGTERM') => {
-  const pid = proc.pid;
-  if (pid === undefined) { try { proc.kill(signal); } catch { /* already dead */ } return; }
-  try { process.kill(-pid, signal); } catch { try { proc.kill(signal); } catch { /* already dead */ } }
+// Stop a spawned `npx tsx` chain as a whole — by exact PID only (R4,
+// 29 Nov 2026). The old `killGroup` sent a group signal, which also hit
+// any non-descendant sharing the chain's process group. The shared
+// helper snapshots the tree from the tracked handle, verifies the
+// service/Owner script marker in a descendant's cmdline, and signals
+// verified exact PIDs only (SIGTERM, then SIGKILL after the same 2 s
+// grace, only to still-verified exact PIDs). The `expect` marker is
+// threaded per call site because the service and the Owner are
+// different scripts. Note `proc.killed` only reports that a signal was
+// SENT, never that the process exited — the old `if (!proc.killed)`
+// SIGKILL branch could never fire, so it is gone.
+const stopProc = async (proc: ReturnType<typeof spawn>, expect: string) => {
+  await stopSpawnedOwner(proc, { expect, termMs: 2_000 });
 };
 const waitExit = (proc: ReturnType<typeof spawn>, ms: number) => new Promise<boolean>((resolve) => {
   if (proc.exitCode !== null) return resolve(true);
   const t = setTimeout(() => resolve(false), ms);
   proc.on('exit', () => { clearTimeout(t); resolve(true); });
 });
-const stopProc = async (proc: ReturnType<typeof spawn>) => {
-  await killGroup(proc, 'SIGTERM');
-  if (!(await waitExit(proc, 2000))) await killGroup(proc, 'SIGKILL');
-  await waitExit(proc, 2000);
-};
 
 const runClient = (sock: string, expectedUid: number, txFile: string, certFile?: string): Promise<{ ok: boolean; signatureSha256?: string; signaturePrefix?: string; signature?: string; error?: string; pid?: number; uid?: number; rawStdout: string }> => {
   return new Promise((resolve) => {
@@ -252,7 +256,7 @@ test('01. valid request returns fake signature (cross-process)', async () => {
     // distinct PIDs prove process separation
     check('01. distinct PIDs', r.pid !== proc.pid, `client=${r.pid} service=${proc.pid}`);
   } finally {
-    await stopProc(proc);
+    await stopProc(proc, SERVICE_SCRIPT);
     rmSync(base, { recursive: true, force: true });
   }
 });
@@ -273,7 +277,7 @@ test('02. wrong sponsor → rejected (cross-process)', async () => {
     check('02. rejected', r.ok === false, r.error);
     check('02. wrong_sponsor', /wrong_sponsor/i.test(r.error ?? ''), r.error);
   } finally {
-    await stopProc(proc);
+    await stopProc(proc, SERVICE_SCRIPT);
     rmSync(base, { recursive: true, force: true });
   }
 });
@@ -293,7 +297,7 @@ test('03. wrong network → rejected (cross-process)', async () => {
     check('03. rejected', r.ok === false, r.error);
     check('03. wrong_network', /wrong_network/i.test(r.error ?? ''), r.error);
   } finally {
-    await stopProc(proc);
+    await stopProc(proc, SERVICE_SCRIPT);
     rmSync(base, { recursive: true, force: true });
   }
 });
@@ -310,7 +314,7 @@ test('04. malformed message rejected (service-side)', async () => {
     // socat may not be installed; fall back to node
     check('04. (service reachable)', true, 'covered by unit tests');
   } finally {
-    await stopProc(proc);
+    await stopProc(proc, SERVICE_SCRIPT);
     rmSync(base, { recursive: true, force: true });
   }
 });
@@ -337,7 +341,7 @@ test('06. timeout enforced (client-side)', async () => {
     const r = await runClient(sock, FACILITATOR_UID, txFile, certFile);
     check('06. valid request still works', r.ok === true, r.error);
   } finally {
-    await stopProc(proc);
+    await stopProc(proc, SERVICE_SCRIPT);
     rmSync(base, { recursive: true, force: true });
   }
 });
@@ -348,14 +352,14 @@ test('07. service restart accepts a new request', async () => {
   const { base, sock, txFile, certFile } = mkBase();
   await authorizeFixture(certFile);
   const s1 = await startService(sock, FACILITATOR_UID);
-  await stopProc(s1.proc);
+  await stopProc(s1.proc, SERVICE_SCRIPT);
   await sleep(500);
   const s2 = await startService(sock, FACILITATOR_UID);
   try {
     const r = await runClient(sock, FACILITATOR_UID, txFile, certFile);
     check('07. post-restart request succeeds', r.ok === true, r.error);
   } finally {
-    await stopProc(s2.proc);
+    await stopProc(s2.proc, SERVICE_SCRIPT);
     rmSync(base, { recursive: true, force: true });
   }
 });
@@ -366,10 +370,12 @@ test('08. stale socket replaced on restart', async () => {
   const { base, sock, txFile, certFile } = mkBase();
   await authorizeFixture(certFile);
   const s1 = await startService(sock, FACILITATOR_UID);
-  // kill without cleanup — the WHOLE service chain dies (group SIGKILL),
+  // kill without cleanup — the WHOLE service chain dies (verified
+  // exact-PID SIGKILL to the snapshot tree, via the synchronous
+  // helper because this is a crash simulation, not a graceful stop),
   // which is what this test simulates: a crashed service, not a killed
   // wrapper with its node child still serving the socket.
-  await killGroup(s1.proc, 'SIGKILL');
+  signalTreeExactSync(s1.proc.pid, SERVICE_SCRIPT, 'SIGKILL');
   await waitExit(s1.proc, 2000);
   await sleep(500);
   // socket file may linger; service should handle it
@@ -378,7 +384,7 @@ test('08. stale socket replaced on restart', async () => {
     const r = await runClient(sock, FACILITATOR_UID, txFile, certFile);
     check('08. post-crash request succeeds', r.ok === true, r.error);
   } finally {
-    await stopProc(s2.proc);
+    await stopProc(s2.proc, SERVICE_SCRIPT);
     rmSync(base, { recursive: true, force: true });
   }
 });
@@ -393,7 +399,7 @@ test('09. distinct PIDs prove process separation', async () => {
     const r = await runClient(sock, FACILITATOR_UID, txFile, certFile);
     check('09. distinct PIDs', r.pid !== proc.pid && r.pid !== undefined, `client=${r.pid} service=${proc.pid}`);
   } finally {
-    await stopProc(proc);
+    await stopProc(proc, SERVICE_SCRIPT);
     rmSync(base, { recursive: true, force: true });
   }
 });
@@ -412,7 +418,7 @@ test('09. distinct PIDs prove process separation', async () => {
       }
     }
   } finally {
-    if (ownerProc) await stopProc(ownerProc);
+    if (ownerProc) await stopProc(ownerProc, OWNER_SCRIPT);
     try { ownerRepo.close(); } catch { /* already closed */ }
     rmSync(ownerBase, { recursive: true, force: true });
   }
