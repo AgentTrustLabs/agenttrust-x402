@@ -12,13 +12,17 @@
  *   - manual approval flow bound to exact payment parameters
  *
  * Money is always integer microCCD (BigInt). No floating point anywhere.
- * All state is in-memory; a durable adapter can be dropped in without changing
- * the public interface (same pattern as PairingStore).
+ * State lives behind the injected `PermissionBackend` (in-memory by default,
+ * SQLite via `SqlitePermissionBackend`). The public interface is unchanged:
+ * every existing caller and test constructs the manager the same way.
+ * Challenges are held in memory (see below): they are 300-second single-use
+ * nonces, and a restart invalidates them fail-closed.
  */
 
 import { randomBytes, createHash } from 'node:crypto';
-import type { AccountInfo } from '@concordium/web-sdk';
+import { AccountAddress, type AccountInfo } from '@concordium/web-sdk';
 import { verifyOwnership, type OwnershipVerification } from './pairing.js';
+import { isOwnerPrimary, isSponsor } from '../core/walletRoles.js';
 
 // ─── types ──────────────────────────────────────────────────────────────────
 
@@ -48,6 +52,8 @@ export interface AgentPermission {
   /** null = any recipient allowed. */
   recipientAllowlist: string[] | null;
   policy: ApprovalPolicy;
+  /** Unix seconds after which this grant authorizes nothing. null = no expiry. */
+  expiresAt: number | null;
   createdAt: number;
   updatedAt: number;
   // spending accounting (integer microCCD)
@@ -67,6 +73,7 @@ export interface ActivityEvent {
     | 'permission_revoked'
     | 'permission_paused'
     | 'permission_resumed'
+    | 'permission_expiry_set'
     | 'wallet_invalidated'
     | 'approval_requested'
     | 'approval_approved'
@@ -75,6 +82,7 @@ export interface ActivityEvent {
     | 'payment_released'
     | 'payment_retained'
     | 'payment_finalized'
+    | 'payment_reconciled'
     | 'payment_denied';
   walletAddress: string;
   agentId: string;
@@ -144,6 +152,62 @@ function randomHex(n: number): string {
   return Buffer.from(randomBytes(n)).toString('hex');
 }
 
+function isValidAccountAddress(address: string): boolean {
+  try {
+    AccountAddress.fromBase58(address);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * A bounded autonomous policy spec: every bound must be finite. The
+ * nullable fields exist so validation can refuse them (rather than the
+ * type system); a spec that passes validation has a finite per-tx cap, a
+ * finite daily cap, a finite period cap, a non-empty recipient allowlist
+ * of valid Concordium account addresses, and (when given) a future expiry.
+ */
+export interface BoundedAutoPolicySpec {
+  perTxMicroCcd: bigint | null;
+  dailyMicroCcd: bigint | null;
+  periodMicroCcd: bigint | null;
+  periodSeconds: number | null;
+  recipientAllowlist: string[] | null;
+  expiresAt?: number | null;
+}
+
+/**
+ * Validate a bounded autonomous policy spec. Pure function: no state
+ * change. Order is fixed (limits → allowlist → expiry) so the reason is
+ * deterministic when several things are wrong.
+ */
+export function validateBoundedAutoPolicy(
+  spec: BoundedAutoPolicySpec,
+  nowSeconds: number,
+): { ok: true } | { ok: false; reason: string } {
+  if (spec.perTxMicroCcd === null || spec.perTxMicroCcd <= 0n) return { ok: false, reason: 'unbounded_policy' };
+  if (spec.dailyMicroCcd === null || spec.dailyMicroCcd <= 0n) return { ok: false, reason: 'unbounded_policy' };
+  if (spec.dailyMicroCcd < spec.perTxMicroCcd) return { ok: false, reason: 'invalid_limits' };
+  if (spec.periodMicroCcd === null || spec.periodMicroCcd <= 0n) return { ok: false, reason: 'unbounded_policy' };
+  if (spec.periodMicroCcd < spec.dailyMicroCcd) return { ok: false, reason: 'invalid_limits' };
+  if (spec.periodSeconds === null || !Number.isSafeInteger(spec.periodSeconds) || spec.periodSeconds <= 0) {
+    return { ok: false, reason: 'invalid_limits' };
+  }
+  if (!spec.recipientAllowlist || spec.recipientAllowlist.length === 0) {
+    return { ok: false, reason: 'invalid_recipient_allowlist' };
+  }
+  for (const a of spec.recipientAllowlist) {
+    if (typeof a !== 'string' || !isValidAccountAddress(a)) return { ok: false, reason: 'invalid_recipient_allowlist' };
+    // A known wallet is not a verified provider recipient. The owner
+    // primary wallet and the sponsor are never valid payment recipients.
+    if (isOwnerPrimary(a)) return { ok: false, reason: 'recipient_is_owner_wallet' };
+    if (isSponsor(a)) return { ok: false, reason: 'recipient_is_sponsor' };
+  }
+  if (spec.expiresAt != null && spec.expiresAt <= nowSeconds) return { ok: false, reason: 'policy_expired' };
+  return { ok: true };
+}
+
 // ─── permission challenge ───────────────────────────────────────────────────
 
 export interface ChallengeOptions {
@@ -177,23 +241,162 @@ export function challengeStatus(c: Challenge, network: string, nowSeconds: numbe
 
 // ─── permission manager ─────────────────────────────────────────────────────
 
+/**
+ * Durable permission state, behind a narrow interface so the manager logic
+ * never knows whether state lives in memory or in SQLite.
+ *
+ * The backend holds permission grants, daily/period spending, reservations,
+ * approvals, and the activity log. Challenges are NOT part of the backend:
+ * they are 300-second single-use nonces held in memory by the manager.
+ *
+ * Multi-step mutations run inside `transact`, so a read-check-write
+ * (notably `checkAndReserve`) is atomic. `transitionApproval` is the
+ * single-use proof for approval tokens: it moves a status only when the
+ * row is still in the expected status and unexpired, and the affected-row
+ * count says whether this caller won the race.
+ */
+export interface PermissionBackend {
+  getPermission(walletAddress: string, agentId: string, network: string): AgentPermission | undefined;
+  listPermissions(walletAddress?: string): AgentPermission[];
+  /** Full upsert of a permission and its children (upsert-only, no deletes). */
+  savePermission(p: AgentPermission): void;
+  /** Run `fn` in one writer transaction; nested calls join the outer one. */
+  transact<T>(fn: () => T): T;
+  getApproval(id: string): PaymentApproval | undefined;
+  findApprovalByToken(token: string): PaymentApproval | undefined;
+  listApprovals(walletAddress: string, agentId: string, network: string): PaymentApproval[];
+  saveApproval(a: PaymentApproval): void;
+  /**
+   * Atomically move an approval from `expectedStatus` to `toStatus` (and
+   * set its token), only if it has not expired by `now`. True only when
+   * exactly one row moved.
+   */
+  transitionApproval(
+    id: string,
+    expectedStatus: PaymentApproval['status'],
+    toStatus: PaymentApproval['status'],
+    token: string | null,
+    now: number,
+  ): boolean;
+  logActivity(e: ActivityEvent): void;
+  activity(limit: number): ActivityEvent[];
+  close(): void;
+}
+
+/** In-memory backend: the pre-T2 behaviour, preserved exactly. */
+export class InMemoryPermissionBackend implements PermissionBackend {
+  private readonly permissions = new Map<string, AgentPermission>(); // key = wallet|agent|network
+  private readonly approvalsGlobal = new Map<string, PaymentApproval>();
+  private readonly activityLog: ActivityEvent[] = [];
+
+  private key(walletAddress: string, agentId: string, network: string): string {
+    return `${walletAddress}|${agentId}|${network}`;
+  }
+
+  getPermission(walletAddress: string, agentId: string, network: string): AgentPermission | undefined {
+    return this.permissions.get(this.key(walletAddress, agentId, network));
+  }
+
+  listPermissions(walletAddress?: string): AgentPermission[] {
+    return [...this.permissions.values()].filter((p) => (walletAddress === undefined ? true : p.walletAddress === walletAddress));
+  }
+
+  savePermission(p: AgentPermission): void {
+    this.permissions.set(this.key(p.walletAddress, p.agentId, p.network), p);
+  }
+
+  transact<T>(fn: () => T): T {
+    return fn();
+  }
+
+  getApproval(id: string): PaymentApproval | undefined {
+    return this.approvalsGlobal.get(id);
+  }
+
+  findApprovalByToken(token: string): PaymentApproval | undefined {
+    for (const a of this.approvalsGlobal.values()) {
+      if (a.token === token) return a;
+    }
+    return undefined;
+  }
+
+  listApprovals(walletAddress: string, agentId: string, network: string): PaymentApproval[] {
+    return [...this.approvalsGlobal.values()].filter(
+      (a) => a.walletAddress === walletAddress && a.agentId === agentId && a.network === network,
+    );
+  }
+
+  saveApproval(a: PaymentApproval): void {
+    this.approvalsGlobal.set(a.id, a);
+    // Keep the permission's own approvals map in sync (same object), so a
+    // later grant/revoke that iterates it sees this approval too.
+    const p = this.permissions.get(this.key(a.walletAddress, a.agentId, a.network));
+    if (p) p.approvals.set(a.id, a);
+  }
+
+  transitionApproval(
+    id: string,
+    expectedStatus: PaymentApproval['status'],
+    toStatus: PaymentApproval['status'],
+    token: string | null,
+    now: number,
+  ): boolean {
+    const a = this.approvalsGlobal.get(id);
+    if (!a || a.status !== expectedStatus || now > a.expiresAt) return false;
+    a.status = toStatus;
+    a.token = token;
+    return true;
+  }
+
+  logActivity(e: ActivityEvent): void {
+    this.activityLog.push(e);
+  }
+
+  activity(limit = 100): ActivityEvent[] {
+    return this.activityLog.slice(-limit);
+  }
+
+  close(): void {
+    // nothing to release
+  }
+}
+
 export interface PermissionManagerOptions {
   now?: () => number;
   random?: (n: number) => Uint8Array;
+  /** Durable state backend. Defaults to in-memory; pass a `SqlitePermissionBackend` for persistence. */
+  backend?: PermissionBackend;
+  /**
+   * Optional wallet-verification hook, consulted by `grantPermission`
+   * after ownership is verified and before the grant is written. The
+   * caller (launcher) wires it to the wallet store so a policy can only
+   * be activated against a verified agent wallet (on-chain account,
+   * verified recovery credential). No hook = no wallet check (the
+   * readiness gate remains the backstop: a policy alone never makes an
+   * unverified wallet payment-ready).
+   */
+  verifyWallet?: (args: { walletAddress: string; agentId: string; network: string }) => { ok: true } | { ok: false; reason: string };
 }
 
 export class PermissionManager {
   private readonly now: () => number;
   private readonly random: (n: number) => Uint8Array;
-  private readonly permissions = new Map<string, AgentPermission>(); // key = wallet|agent|network
+  private readonly backend: PermissionBackend;
+  private readonly verifyWallet: PermissionManagerOptions['verifyWallet'];
   private readonly challenges = new Map<string, Challenge>();
   private nonceCounter = 0;
   private available = true;
-  private readonly activityLog: ActivityEvent[] = [];
 
   constructor(opts: PermissionManagerOptions = {}) {
     this.now = opts.now ?? (() => Date.now());
     this.random = opts.random ?? ((n) => Uint8Array.from(randomBytes(n)));
+    this.backend = opts.backend ?? new InMemoryPermissionBackend();
+    this.verifyWallet = opts.verifyWallet;
+  }
+
+  /** Release the backend (closes the SQLite connection when durable). */
+  close(): void {
+    this.backend.close();
   }
 
   /** Mark the store unavailable (fail-closed). */
@@ -205,16 +408,12 @@ export class PermissionManager {
   }
 
   private log(kind: ActivityEvent['kind'], walletAddress: string, agentId: string, network: string, detail: string): void {
-    this.activityLog.push({ at: this.nowSec(), kind, walletAddress, agentId, network, detail });
+    this.backend.logActivity({ at: this.nowSec(), kind, walletAddress, agentId, network, detail });
   }
 
   /** Append-only activity log. Secret-free by construction. */
   activity(limit = 100): ActivityEvent[] {
-    return this.activityLog.slice(-limit);
-  }
-
-  private key(walletAddress: string, agentId: string, network: string): string {
-    return `${walletAddress}|${agentId}|${network}`;
+    return this.backend.activity(limit);
   }
 
   private nowSec(): number {
@@ -228,11 +427,7 @@ export class PermissionManager {
 
   /** Approvals for one (wallet, agent) pair, newest last. */
   listApprovals(walletAddress: string, agentId: string, network: string): PaymentApproval[] {
-    const p = this.permissions.get(this.key(walletAddress, agentId, network));
-    if (p) return [...p.approvals.values()];
-    return [...this.approvalsGlobal.values()].filter(
-      (a) => a.walletAddress === walletAddress && a.agentId === agentId && a.network === network,
-    );
+    return this.backend.listApprovals(walletAddress, agentId, network);
   }
 
   // ── challenges ──────────────────────────────────────────────────────────
@@ -268,6 +463,8 @@ export class PermissionManager {
     limits: SpendingLimits;
     recipientAllowlist: string[] | null;
     policy: ApprovalPolicy;
+    /** Unix seconds after which this grant authorizes nothing. null/omitted = no expiry. */
+    expiresAt?: number | null;
     challenge: Challenge;
     signature: unknown;
     accountInfo: Pick<AccountInfo, 'accountThreshold' | 'accountCredentials' | 'accountAddress'> | null;
@@ -277,6 +474,10 @@ export class PermissionManager {
     // verify ownership first
     const status = challengeStatus(args.challenge, args.network, this.nowSec());
     if (!status.ok) return Promise.resolve({ ok: false, reason: status.reason });
+    // A grant with an already-past expiry authorizes nothing.
+    if (args.expiresAt != null && args.expiresAt <= this.nowSec()) {
+      return Promise.resolve({ ok: false, reason: 'policy_expired' });
+    }
     // ownership verification is async
     return (async () => {
       const ownership: OwnershipVerification = await verifyOwnership({
@@ -288,77 +489,159 @@ export class PermissionManager {
         nowSeconds: this.nowSec(),
       });
       if (!ownership.ok) return { ok: false, reason: ownership.reason ?? 'invalid_signature' };
+      // Wallet verification (when the launcher wired a hook): a policy
+      // must not be activated against an unverified wallet. Runs after
+      // ownership so only the verified owner learns the outcome, and
+      // before the challenge is consumed so a refusal burns nothing.
+      if (this.verifyWallet) {
+        const w = this.verifyWallet({ walletAddress: args.walletAddress, agentId: args.agentId, network: args.network });
+        if (!w.ok) return { ok: false, reason: w.reason };
+      }
       if (!this.consumeChallenge(args.challenge.id)) return { ok: false, reason: 'challenge_used' };
 
       const now = this.nowSec();
-      const k = this.key(args.walletAddress, args.agentId, args.network);
-      const existing = this.permissions.get(k);
-      const perm: AgentPermission = {
-        pairingId: args.pairingId,
-        agentId: args.agentId,
-        walletAddress: args.walletAddress,
-        network: args.network,
-        enabled: true,
-        paused: false,
-        revoked: false,
-        limits: args.limits,
-        recipientAllowlist: args.recipientAllowlist,
-        policy: args.policy,
-        createdAt: existing?.createdAt ?? now,
-        updatedAt: now,
-        dailySpent: existing?.dailySpent ?? new Map(),
-        periodStart: existing?.periodStart ?? periodStart(now, args.limits.periodSeconds ?? 86400),
-        periodSpent: existing?.periodSpent ?? 0n,
-        reservations: existing?.reservations ?? new Map(),
-        approvals: existing?.approvals ?? new Map(),
-      };
-      this.permissions.set(k, perm);
-      this.log('permission_granted', args.walletAddress, args.agentId, args.network, `policy=${args.policy} perTx=${args.limits.perTxMicroCcd ?? 'none'} daily=${args.limits.dailyMicroCcd ?? 'none'} period=${args.limits.periodMicroCcd ?? 'none'}/${args.limits.periodSeconds ?? 'none'}s allowlist=${args.recipientAllowlist ? args.recipientAllowlist.length : 'any'}`);
+      // The load + grant + log run in one transaction, so a concurrent grant
+      // cannot interleave between reading the existing accounting and
+      // writing the new grant. Re-granting preserves the existing spending
+      // accounting (daily/period spent, reservations, approvals); only the
+      // grant fields (limits, allowlist, policy, flags, expiry) are replaced.
+      const perm = this.backend.transact(() => {
+        const existing = this.backend.getPermission(args.walletAddress, args.agentId, args.network);
+        const p: AgentPermission = {
+          pairingId: args.pairingId,
+          agentId: args.agentId,
+          walletAddress: args.walletAddress,
+          network: args.network,
+          enabled: true,
+          paused: false,
+          revoked: false,
+          limits: args.limits,
+          recipientAllowlist: args.recipientAllowlist,
+          policy: args.policy,
+          expiresAt: args.expiresAt ?? null,
+          createdAt: existing?.createdAt ?? now,
+          updatedAt: now,
+          dailySpent: existing?.dailySpent ?? new Map(),
+          periodStart: existing?.periodStart ?? periodStart(now, args.limits.periodSeconds ?? 86400),
+          periodSpent: existing?.periodSpent ?? 0n,
+          reservations: existing?.reservations ?? new Map(),
+          approvals: existing?.approvals ?? new Map(),
+        };
+        this.backend.savePermission(p);
+        this.log('permission_granted', args.walletAddress, args.agentId, args.network, `policy=${args.policy} perTx=${args.limits.perTxMicroCcd ?? 'none'} daily=${args.limits.dailyMicroCcd ?? 'none'} period=${args.limits.periodMicroCcd ?? 'none'}/${args.limits.periodSeconds ?? 'none'}s allowlist=${args.recipientAllowlist ? args.recipientAllowlist.length : 'any'}`);
+        return p;
+      });
       return { ok: true, permission: perm };
     })();
   }
 
+  // ── bounded autonomous policy ──────────────────────────────────────────
+
+  /**
+   * The strict creation path for autonomous (`bounded_auto`) activation.
+   * A bounded autonomous policy must carry a finite per-transaction cap, a
+   * finite daily cap, a finite period cap, a non-empty recipient allowlist
+   * of valid Concordium account addresses, and (when given) a future
+   * expiry. Anything less is an unbounded policy and is refused here —
+   * the legacy `grantPermission` stays permissive for manual policies and
+   * test fixtures, so it must never be used to activate autonomous
+   * payments. The spec is validated before any challenge is consumed, so
+   * a refused spec leaves no state behind.
+   */
+  grantBoundedAutoPolicy(args: {
+    walletAddress: string;
+    agentId: string;
+    network: string;
+    pairingId: string;
+    perTxMicroCcd: bigint | null;
+    dailyMicroCcd: bigint | null;
+    periodMicroCcd: bigint | null;
+    periodSeconds: number | null;
+    recipientAllowlist: string[] | null;
+    expiresAt?: number | null;
+    challenge: Challenge;
+    signature: unknown;
+    accountInfo: Pick<AccountInfo, 'accountThreshold' | 'accountCredentials' | 'accountAddress'> | null;
+  }): Promise<PermissionResult & { permission?: AgentPermission }> {
+    const spec = validateBoundedAutoPolicy(
+      {
+        perTxMicroCcd: args.perTxMicroCcd,
+        dailyMicroCcd: args.dailyMicroCcd,
+        periodMicroCcd: args.periodMicroCcd,
+        periodSeconds: args.periodSeconds,
+        recipientAllowlist: args.recipientAllowlist,
+        expiresAt: args.expiresAt ?? null,
+      },
+      this.nowSec(),
+    );
+    if (!spec.ok) return Promise.resolve(spec);
+    return this.grantPermission({
+      walletAddress: args.walletAddress,
+      agentId: args.agentId,
+      network: args.network,
+      pairingId: args.pairingId,
+      limits: {
+        perTxMicroCcd: args.perTxMicroCcd,
+        dailyMicroCcd: args.dailyMicroCcd,
+        periodMicroCcd: args.periodMicroCcd,
+        periodSeconds: args.periodSeconds,
+      },
+      recipientAllowlist: args.recipientAllowlist,
+      policy: 'bounded_auto',
+      expiresAt: args.expiresAt ?? null,
+      challenge: args.challenge,
+      signature: args.signature,
+      accountInfo: args.accountInfo,
+    });
+  }
+
   revokePermission(walletAddress: string, agentId: string, network: string): boolean {
-    const k = this.key(walletAddress, agentId, network);
-    const p = this.permissions.get(k);
-    if (!p) return false;
-    p.revoked = true;
-    p.enabled = false;
-    p.paused = false;
-    p.updatedAt = this.nowSec();
-    // invalidate outstanding approvals
-    for (const a of p.approvals.values()) {
-      if (a.status === 'pending' || a.status === 'approved') a.status = 'expired';
-    }
-    this.log('permission_revoked', p.walletAddress, p.agentId, p.network, 'explicit revocation');
-    return true;
+    return this.backend.transact(() => {
+      const p = this.backend.getPermission(walletAddress, agentId, network);
+      if (!p) return false;
+      p.revoked = true;
+      p.enabled = false;
+      p.paused = false;
+      p.updatedAt = this.nowSec();
+      // invalidate outstanding approvals
+      for (const a of p.approvals.values()) {
+        if (a.status === 'pending' || a.status === 'approved') a.status = 'expired';
+      }
+      this.backend.savePermission(p);
+      this.log('permission_revoked', p.walletAddress, p.agentId, p.network, 'explicit revocation');
+      return true;
+    });
   }
 
   pausePermission(walletAddress: string, agentId: string, network: string): boolean {
-    const k = this.key(walletAddress, agentId, network);
-    const p = this.permissions.get(k);
-    if (!p || p.revoked) return false;
-    p.paused = true;
-    p.updatedAt = this.nowSec();
-    this.log('permission_paused', p.walletAddress, p.agentId, p.network, 'paused');
-    return true;
+    return this.backend.transact(() => {
+      const p = this.backend.getPermission(walletAddress, agentId, network);
+      if (!p || p.revoked) return false;
+      p.paused = true;
+      p.updatedAt = this.nowSec();
+      this.backend.savePermission(p);
+      this.log('permission_paused', p.walletAddress, p.agentId, p.network, 'paused');
+      return true;
+    });
   }
 
   resumePermission(walletAddress: string, agentId: string, network: string): boolean {
-    const k = this.key(walletAddress, agentId, network);
-    const p = this.permissions.get(k);
-    if (!p || p.revoked) return false;
-    p.paused = false;
-    p.updatedAt = this.nowSec();
-    this.log('permission_resumed', p.walletAddress, p.agentId, p.network, 'resumed');
-    return true;
+    return this.backend.transact(() => {
+      const p = this.backend.getPermission(walletAddress, agentId, network);
+      if (!p || p.revoked) return false;
+      p.paused = false;
+      p.updatedAt = this.nowSec();
+      this.backend.savePermission(p);
+      this.log('permission_resumed', p.walletAddress, p.agentId, p.network, 'resumed');
+      return true;
+    });
   }
 
   /** Unlinking a wallet invalidates all its agent permissions. */
   invalidateWallet(walletAddress: string): number {
-    let count = 0;
-    for (const [k, p] of this.permissions) {
-      if (p.walletAddress === walletAddress) {
+    return this.backend.transact(() => {
+      let count = 0;
+      for (const p of this.backend.listPermissions(walletAddress)) {
         p.revoked = true;
         p.enabled = false;
         p.paused = false;
@@ -366,19 +649,20 @@ export class PermissionManager {
         for (const a of p.approvals.values()) {
           if (a.status === 'pending' || a.status === 'approved') a.status = 'expired';
         }
+        this.backend.savePermission(p);
         this.log('wallet_invalidated', p.walletAddress, p.agentId, p.network, 'wallet unlinked');
         count++;
       }
-    }
-    return count;
+      return count;
+    });
   }
 
   getPermission(walletAddress: string, agentId: string, network: string): AgentPermission | undefined {
-    return this.permissions.get(this.key(walletAddress, agentId, network));
+    return this.backend.getPermission(walletAddress, agentId, network);
   }
 
   listPermissions(walletAddress?: string): AgentPermission[] {
-    return [...this.permissions.values()].filter((p) => (walletAddress === undefined ? true : p.walletAddress === walletAddress));
+    return this.backend.listPermissions(walletAddress);
   }
 
   // ── spending check + reservation ────────────────────────────────────────
@@ -386,6 +670,8 @@ export class PermissionManager {
   /**
    * Synchronous check + reserve. Must be called before any await in the payment
    * path so concurrent requests cannot interleave between check and reserve.
+   * The whole read-check-write runs in one transaction, so two concurrent
+   * reservations cannot together exceed a limit.
    */
   checkAndReserve(args: {
     walletAddress: string;
@@ -395,73 +681,83 @@ export class PermissionManager {
     amountMicroCcd: string;
   }): ReserveResult {
     if (!this.available) return { ok: false, reason: 'permission_store_unavailable' };
-    const p = this.permissions.get(this.key(args.walletAddress, args.agentId, args.network));
-    if (!p) return { ok: false, reason: 'no_permission' };
-    if (p.revoked) return { ok: false, reason: 'permission_revoked' };
-    if (!p.enabled) return { ok: false, reason: 'permission_disabled' };
-    if (p.paused) return { ok: false, reason: 'permission_paused' };
-    if (p.network !== args.network) return { ok: false, reason: 'wrong_network' };
+    return this.backend.transact(() => {
+      const p = this.backend.getPermission(args.walletAddress, args.agentId, args.network);
+      if (!p) return { ok: false, reason: 'no_permission' };
+      if (p.revoked) return { ok: false, reason: 'permission_revoked' };
+      if (!p.enabled) return { ok: false, reason: 'permission_disabled' };
+      if (p.paused) return { ok: false, reason: 'permission_paused' };
+      if (p.expiresAt != null && this.nowSec() > p.expiresAt) return { ok: false, reason: 'permission_expired' };
+      if (p.network !== args.network) return { ok: false, reason: 'wrong_network' };
 
-    let amount: bigint;
-    try {
-      amount = microCcd(args.amountMicroCcd);
-    } catch {
-      return { ok: false, reason: 'invalid_amount' };
-    }
-    if (amount <= 0n) return { ok: false, reason: 'invalid_amount' };
-
-    // recipient allowlist
-    if (p.recipientAllowlist && p.recipientAllowlist.length > 0) {
-      if (!p.recipientAllowlist.includes(args.recipient)) return { ok: false, reason: 'recipient_not_allowed' };
-    }
-
-    // per-tx limit
-    if (p.limits.perTxMicroCcd !== null && amount > p.limits.perTxMicroCcd) {
-      return { ok: false, reason: 'per_tx_limit_exceeded' };
-    }
-
-    const now = this.nowSec();
-
-    // daily limit (UTC day)
-    if (p.limits.dailyMicroCcd !== null) {
-      const dayKey = utcDayKey(now);
-      const spent = p.dailySpent.get(dayKey) ?? 0n;
-      const reserved = this.reservedInDay(p, dayKey);
-      if (spent + reserved + amount > p.limits.dailyMicroCcd) {
-        return { ok: false, reason: 'daily_limit_exceeded' };
+      let amount: bigint;
+      try {
+        amount = microCcd(args.amountMicroCcd);
+      } catch {
+        return { ok: false, reason: 'invalid_amount' };
       }
-    }
+      if (amount <= 0n) return { ok: false, reason: 'invalid_amount' };
 
-    // period limit
-    if (p.limits.periodMicroCcd !== null && p.limits.periodSeconds !== null) {
-      const ps = periodStart(now, p.limits.periodSeconds);
-      // reset if new period
-      if (ps !== p.periodStart) {
-        p.periodStart = ps;
-        p.periodSpent = 0n;
+      // recipient allowlist
+      if (p.recipientAllowlist && p.recipientAllowlist.length > 0) {
+        if (!p.recipientAllowlist.includes(args.recipient)) return { ok: false, reason: 'recipient_not_allowed' };
       }
-      const reserved = this.reservedInPeriod(p, p.periodStart, p.limits.periodSeconds);
-      if (p.periodSpent + reserved + amount > p.limits.periodMicroCcd) {
-        return { ok: false, reason: 'period_limit_exceeded' };
+
+      // per-tx limit
+      if (p.limits.perTxMicroCcd !== null && amount > p.limits.perTxMicroCcd) {
+        return { ok: false, reason: 'per_tx_limit_exceeded' };
       }
-    }
 
-    // approval policy
-    if (p.policy === 'manual') {
-      // requires a pre-consumed approval token; checked by caller via consumeApproval.
-      // Here we only record the reservation; approval gating is enforced in authorizePayment.
-    }
+      const now = this.nowSec();
 
-    // reserve
-    const reservationId = randomHex(16);
-    p.reservations.set(reservationId, { amount, createdAt: now, status: 'pending' });
-    this.log('payment_reserved', args.walletAddress, args.agentId, args.network, `amount=${args.amountMicroCcd} reservation=${reservationId}`);
-    return { ok: true, reservationId };
+      // daily limit (UTC day)
+      if (p.limits.dailyMicroCcd !== null) {
+        const dayKey = utcDayKey(now);
+        const spent = p.dailySpent.get(dayKey) ?? 0n;
+        const reserved = this.reservedInDay(p, dayKey);
+        if (spent + reserved + amount > p.limits.dailyMicroCcd) {
+          return { ok: false, reason: 'daily_limit_exceeded' };
+        }
+      }
+
+      // period limit
+      let rolledOver = false;
+      if (p.limits.periodMicroCcd !== null && p.limits.periodSeconds !== null) {
+        const ps = periodStart(now, p.limits.periodSeconds);
+        // reset if new period
+        if (ps !== p.periodStart) {
+          p.periodStart = ps;
+          p.periodSpent = 0n;
+          rolledOver = true;
+        }
+        const reserved = this.reservedInPeriod(p, p.periodStart, p.limits.periodSeconds);
+        if (p.periodSpent + reserved + amount > p.limits.periodMicroCcd) {
+          // The rollover is a state change: persist it even on denial, so the
+          // stored period matches what a reader sees after this call.
+          if (rolledOver) this.backend.savePermission(p);
+          return { ok: false, reason: 'period_limit_exceeded' };
+        }
+      }
+
+      // approval policy
+      if (p.policy === 'manual') {
+        // requires a pre-consumed approval token; checked by caller via consumeApproval.
+        // Here we only record the reservation; approval gating is enforced in authorizePayment.
+      }
+
+      // reserve
+      const reservationId = randomHex(16);
+      p.reservations.set(reservationId, { amount, createdAt: now, status: 'pending' });
+      this.backend.savePermission(p);
+      this.log('payment_reserved', args.walletAddress, args.agentId, args.network, `amount=${args.amountMicroCcd} reservation=${reservationId}`);
+      return { ok: true, reservationId };
+    });
   }
 
-  private reservedInDay(p: AgentPermission, dayKey: string): bigint {
+  private reservedInDay(p: AgentPermission, dayKey: string, excludeReservationId?: string): bigint {
     let total = 0n;
-    for (const r of p.reservations.values()) {
+    for (const [id, r] of p.reservations) {
+      if (excludeReservationId !== undefined && id === excludeReservationId) continue;
       // Only in-flight capacity counts here; finalized amounts live in dailySpent.
       if (r.status !== 'pending' && r.status !== 'retained') continue;
       if (utcDayKey(r.createdAt) === dayKey) total += r.amount;
@@ -469,9 +765,10 @@ export class PermissionManager {
     return total;
   }
 
-  private reservedInPeriod(p: AgentPermission, periodStartSec: number, periodSeconds: number): bigint {
+  private reservedInPeriod(p: AgentPermission, periodStartSec: number, periodSeconds: number, excludeReservationId?: string): bigint {
     let total = 0n;
-    for (const r of p.reservations.values()) {
+    for (const [id, r] of p.reservations) {
+      if (excludeReservationId !== undefined && id === excludeReservationId) continue;
       if (r.status !== 'pending' && r.status !== 'retained') continue;
       if (r.createdAt >= periodStartSec && r.createdAt < periodStartSec + periodSeconds) total += r.amount;
     }
@@ -480,46 +777,121 @@ export class PermissionManager {
 
   finalizeReservation(walletAddress: string, agentId: string, network: string, reservationId: string): boolean {
     if (!this.available) return false;
-    const p = this.permissions.get(this.key(walletAddress, agentId, network));
-    if (!p) return false;
-    const r = p.reservations.get(reservationId);
-    if (!r || r.status === 'released') return false;
-    // record spending
-    // Spend is recorded on the finalization day, so a reservation created late on
-    // one UTC day and finalized the next consumes the next day's budget.
-    const finalDay = utcDayKey(this.nowSec());
-    p.dailySpent.set(finalDay, (p.dailySpent.get(finalDay) ?? 0n) + r.amount);
-    // period
-    const ps = periodStart(this.nowSec(), p.limits.periodSeconds ?? 86400);
-    if (ps !== p.periodStart) { p.periodStart = ps; p.periodSpent = 0n; }
-    p.periodSpent += r.amount;
-    r.status = 'finalized';
-    this.log('payment_finalized', walletAddress, agentId, network, `amount=${r.amount}`);
-    return true;
+    return this.backend.transact(() => {
+      const p = this.backend.getPermission(walletAddress, agentId, network);
+      if (!p) return false;
+      const r = p.reservations.get(reservationId);
+      if (!r || r.status === 'released') return false;
+      // Already finalized: never double-count spending. (Pre-T2 code added the
+      // amount again here; a second finalize is a caller error, not a second
+      // payment.)
+      if (r.status === 'finalized') return false;
+      // record spending
+      // Spend is recorded on the finalization day, so a reservation created late on
+      // one UTC day and finalized the next consumes the next day's budget.
+      const finalDay = utcDayKey(this.nowSec());
+      p.dailySpent.set(finalDay, (p.dailySpent.get(finalDay) ?? 0n) + r.amount);
+      // period
+      const ps = periodStart(this.nowSec(), p.limits.periodSeconds ?? 86400);
+      if (ps !== p.periodStart) { p.periodStart = ps; p.periodSpent = 0n; }
+      p.periodSpent += r.amount;
+      r.status = 'finalized';
+      this.backend.savePermission(p);
+      this.log('payment_finalized', walletAddress, agentId, network, `amount=${r.amount}`);
+      return true;
+    });
   }
 
   releaseReservation(walletAddress: string, agentId: string, network: string, reservationId: string): boolean {
     if (!this.available) return false;
-    const p = this.permissions.get(this.key(walletAddress, agentId, network));
-    if (!p) return false;
-    const r = p.reservations.get(reservationId);
-    if (!r) return false;
-    if (r.status === 'finalized') return false; // never release finalized
-    r.status = 'released';
-    this.log('payment_released', walletAddress, agentId, network, `amount=${r.amount}`);
-    return true;
+    return this.backend.transact(() => {
+      const p = this.backend.getPermission(walletAddress, agentId, network);
+      if (!p) return false;
+      const r = p.reservations.get(reservationId);
+      if (!r) return false;
+      if (r.status === 'finalized') return false; // never release finalized
+      r.status = 'released';
+      this.backend.savePermission(p);
+      this.log('payment_released', walletAddress, agentId, network, `amount=${r.amount}`);
+      return true;
+    });
   }
 
   retainReservation(walletAddress: string, agentId: string, network: string, reservationId: string): boolean {
     if (!this.available) return false;
-    const p = this.permissions.get(this.key(walletAddress, agentId, network));
-    if (!p) return false;
-    const r = p.reservations.get(reservationId);
-    if (!r) return false;
-    if (r.status === 'finalized' || r.status === 'released') return false;
-    r.status = 'retained';
-    this.log('payment_retained', walletAddress, agentId, network, `amount=${r.amount}`);
-    return true;
+    return this.backend.transact(() => {
+      const p = this.backend.getPermission(walletAddress, agentId, network);
+      if (!p) return false;
+      const r = p.reservations.get(reservationId);
+      if (!r) return false;
+      if (r.status === 'finalized' || r.status === 'released') return false;
+      r.status = 'retained';
+      this.backend.savePermission(p);
+      this.log('payment_retained', walletAddress, agentId, network, `amount=${r.amount}`);
+      return true;
+    });
+  }
+
+  /**
+   * Record a payment that already settled on-chain (finalized, verified
+   * independently) but never passed through a reservation — e.g. a payment
+   * made by a path that did not call `checkAndReserve`.
+   *
+   * Thin orchestration over the existing accounting, not a second quota
+   * system: it reserves through `checkAndReserve` (limits enforced) and
+   * immediately finalizes that reservation, so the spend is recorded
+   * exactly once. Idempotent: the payment digest is bound into a
+   * `payment_reconciled` activity event, and a second call with the same
+   * digest returns `already_reconciled` without touching the counters.
+   *
+   * The caller MUST have verified the payment independently (chain +
+   * facilitator record) before calling this. It never broadcasts.
+   */
+  reconcileSettledPayment(args: {
+    walletAddress: string;
+    agentId: string;
+    network: string;
+    recipient: string;
+    amountMicroCcd: string;
+    paymentDigest: string;
+    txHash: string;
+  }): { ok: true; reservationId: string; dailySpent: string; periodSpent: string } | { ok: false; reason: string } {
+    if (!this.available) return { ok: false, reason: 'permission_store_unavailable' };
+    const marker = `digest=${args.paymentDigest}`;
+    const already = this.backend.activity(1000).some(
+      (e) => e.kind === 'payment_reconciled' && e.detail.includes(marker),
+    );
+    if (already) return { ok: false, reason: 'already_reconciled' };
+    const reserved = this.checkAndReserve({
+      walletAddress: args.walletAddress,
+      agentId: args.agentId,
+      network: args.network,
+      recipient: args.recipient,
+      amountMicroCcd: args.amountMicroCcd,
+    });
+    if (!reserved.ok) return { ok: false, reason: reserved.reason };
+    const finalized = this.finalizeReservation(
+      args.walletAddress,
+      args.agentId,
+      args.network,
+      reserved.reservationId,
+    );
+    if (!finalized) return { ok: false, reason: 'finalize_failed' };
+    this.log(
+      'payment_reconciled',
+      args.walletAddress,
+      args.agentId,
+      args.network,
+      `digest=${args.paymentDigest} tx=${args.txHash} amount=${args.amountMicroCcd} reservation=${reserved.reservationId}`,
+    );
+    const perm = this.backend.getPermission(args.walletAddress, args.agentId, args.network);
+    const dayKey = utcDayKey(this.nowSec());
+    return {
+      ok: true,
+      reservationId: reserved.reservationId,
+      dailySpent: (perm?.dailySpent.get(dayKey) ?? 0n).toString(),
+      periodSpent: (perm?.periodSpent ?? 0n).toString(),
+    };
   }
 
   // ── approval flow ───────────────────────────────────────────────────────
@@ -551,18 +923,18 @@ export class PermissionManager {
       token: null,
       paramHash: ph,
     };
-    const p = this.permissions.get(this.key(args.walletAddress, args.agentId, args.network));
-    if (p) p.approvals.set(id, approval);
-    // store even without permission? keep in a global map for lookup
-    this.approvalsGlobal.set(id, approval);
-    this.log('approval_requested', args.walletAddress, args.agentId, args.network, `amount=${args.amountMicroCcd} recipient=${args.recipient}`);
+    // Stored in the approvals table for lookup even when no permission row
+    // exists yet; the permission's own approvals map is assembled from the
+    // same table on load, so both views always agree.
+    this.backend.transact(() => {
+      this.backend.saveApproval(approval);
+      this.log('approval_requested', args.walletAddress, args.agentId, args.network, `amount=${args.amountMicroCcd} recipient=${args.recipient}`);
+    });
     return approval;
   }
 
-  private readonly approvalsGlobal = new Map<string, PaymentApproval>();
-
   getApproval(id: string): PaymentApproval | undefined {
-    return this.approvalsGlobal.get(id);
+    return this.backend.getApproval(id);
   }
 
   approveApproval(args: {
@@ -578,7 +950,7 @@ export class PermissionManager {
     accountInfo: Pick<AccountInfo, 'accountThreshold' | 'accountCredentials' | 'accountAddress'> | null;
   }): Promise<PermissionResult & { token?: string }> {
     if (!this.available) return Promise.resolve({ ok: false, reason: 'permission_store_unavailable' });
-    const approval = this.approvalsGlobal.get(args.approvalId);
+    const approval = this.backend.getApproval(args.approvalId);
     if (!approval) return Promise.resolve({ ok: false, reason: 'unknown_approval' });
     if (approval.walletAddress !== args.walletAddress || approval.agentId !== args.agentId || approval.network !== args.network) {
       return Promise.resolve({ ok: false, reason: 'approval_mismatch' });
@@ -593,6 +965,7 @@ export class PermissionManager {
     const now = this.nowSec();
     if (now > approval.expiresAt) {
       approval.status = 'expired';
+      this.backend.saveApproval(approval);
       return Promise.resolve({ ok: false, reason: 'approval_expired' });
     }
     if (approval.status !== 'pending') {
@@ -614,17 +987,29 @@ export class PermissionManager {
       if (!ownership.ok) return { ok: false, reason: ownership.reason ?? 'invalid_signature' };
       if (!this.consumeChallenge(args.challenge.id)) return { ok: false, reason: 'challenge_used' };
 
-      approval.status = 'approved';
+      // The status move is atomic: if another caller approved, rejected, or
+      // consumed this approval while the signature was verified, the
+      // transition fails here instead of issuing a second token. The clock
+      // is re-read at transition time, so an approval that expired during
+      // verification is rejected, not approved.
       const token = randomHex(32);
-      approval.token = token;
-      this.log('approval_approved', args.walletAddress, args.agentId, args.network, `amount=${args.amountMicroCcd} recipient=${args.recipient}`);
+      const moved = this.backend.transact(() => {
+        const ok = this.backend.transitionApproval(args.approvalId, 'pending', 'approved', token, this.nowSec());
+        if (ok) this.log('approval_approved', args.walletAddress, args.agentId, args.network, `amount=${args.amountMicroCcd} recipient=${args.recipient}`);
+        return ok;
+      });
+      if (!moved) {
+        const current = this.backend.getApproval(args.approvalId);
+        if (current && this.nowSec() > current.expiresAt) return { ok: false, reason: 'approval_expired' };
+        return { ok: false, reason: 'approval_not_pending' };
+      }
       return { ok: true, token };
     })();
   }
 
   rejectApproval(args: { approvalId: string; walletAddress: string; agentId: string; network: string; challenge: Challenge; signature: unknown; accountInfo: Pick<AccountInfo, 'accountThreshold' | 'accountCredentials' | 'accountAddress'> | null }): Promise<PermissionResult> {
     if (!this.available) return Promise.resolve({ ok: false, reason: 'permission_store_unavailable' });
-    const approval = this.approvalsGlobal.get(args.approvalId);
+    const approval = this.backend.getApproval(args.approvalId);
     if (!approval) return Promise.resolve({ ok: false, reason: 'unknown_approval' });
     if (approval.walletAddress !== args.walletAddress || approval.agentId !== args.agentId || approval.network !== args.network) {
       return Promise.resolve({ ok: false, reason: 'approval_mismatch' });
@@ -632,6 +1017,7 @@ export class PermissionManager {
     const now = this.nowSec();
     if (now > approval.expiresAt) {
       approval.status = 'expired';
+      this.backend.saveApproval(approval);
       return Promise.resolve({ ok: false, reason: 'approval_expired' });
     }
     const status = challengeStatus(args.challenge, args.network, now);
@@ -648,9 +1034,21 @@ export class PermissionManager {
       });
       if (!ownership.ok) return { ok: false, reason: ownership.reason ?? 'invalid_signature' };
       if (!this.consumeChallenge(args.challenge.id)) return { ok: false, reason: 'challenge_used' };
-      approval.status = 'rejected';
-      approval.token = null;
-      this.log('approval_rejected', args.walletAddress, args.agentId, args.network, `amount=${approval.amountMicroCcd} recipient=${approval.recipient}`);
+      // A rejection cancels a live approval, whether still pending or
+      // already approved (its token dies with it). A consumed approval is
+      // terminal and cannot be un-consumed by a late rejection.
+      const moved = this.backend.transact(() => {
+        const ok =
+          this.backend.transitionApproval(args.approvalId, 'pending', 'rejected', null, this.nowSec()) ||
+          this.backend.transitionApproval(args.approvalId, 'approved', 'rejected', null, this.nowSec());
+        if (ok) this.log('approval_rejected', args.walletAddress, args.agentId, args.network, `amount=${approval.amountMicroCcd} recipient=${approval.recipient}`);
+        return ok;
+      });
+      if (!moved) {
+        const current = this.backend.getApproval(args.approvalId);
+        if (current && this.nowSec() > current.expiresAt) return { ok: false, reason: 'approval_expired' };
+        return { ok: false, reason: 'approval_not_pending' };
+      }
       return { ok: true };
     })();
   }
@@ -662,15 +1060,13 @@ export class PermissionManager {
   consumeApproval(token: string, params: { walletAddress: string; agentId: string; network: string; recipient: string; amountMicroCcd: string; context: string }): PermissionResult {
     if (!this.available) return { ok: false, reason: 'permission_store_unavailable' };
     // find approval by token
-    let found: PaymentApproval | undefined;
-    for (const a of this.approvalsGlobal.values()) {
-      if (a.token === token) { found = a; break; }
-    }
+    const found = this.backend.findApprovalByToken(token);
     if (!found) return { ok: false, reason: 'unknown_approval_token' };
     if (found.status !== 'approved') return { ok: false, reason: 'approval_not_approved' };
     const now = this.nowSec();
     if (now > found.expiresAt) {
       found.status = 'expired';
+      this.backend.saveApproval(found);
       return { ok: false, reason: 'approval_expired' };
     }
     const ph = paramHash({ walletAddress: params.walletAddress, agentId: params.agentId, network: params.network, recipient: params.recipient, amountMicroCcd: params.amountMicroCcd, context: params.context });
@@ -681,8 +1077,15 @@ export class PermissionManager {
     if (found.recipient !== params.recipient || found.amountMicroCcd !== params.amountMicroCcd || found.context !== params.context) {
       return { ok: false, reason: 'approval_param_mismatch' };
     }
-    // single-use: status moves to consumed, token kept so a replay is detectable.
-    found.status = 'consumed';
+    // Single-use: the status moves to consumed atomically, and the token is
+    // kept so a replay is detectable (it finds a 'consumed' approval, not an
+    // unknown token). A concurrent consume loses the race here, not after.
+    const moved = this.backend.transitionApproval(found.id, 'approved', 'consumed', found.token, now);
+    if (!moved) {
+      const current = this.backend.getApproval(found.id);
+      if (current && this.nowSec() > current.expiresAt) return { ok: false, reason: 'approval_expired' };
+      return { ok: false, reason: 'approval_not_approved' };
+    }
     return { ok: true };
   }
 
@@ -701,13 +1104,21 @@ export class PermissionManager {
     amountMicroCcd: string;
     approvalToken?: string | null;
     context?: string;
+    /**
+     * Reservation already made for this very payment (by the caller's
+     * checkAndReserve). Its amount is excluded from the reserved totals, so
+     * a re-check at signing time does not count this payment's own capacity
+     * twice. Only the signing boundary passes it.
+     */
+    excludeReservationId?: string;
   }): PermissionResult {
     if (!this.available) return { ok: false, reason: 'permission_store_unavailable' };
-    const p = this.permissions.get(this.key(args.walletAddress, args.agentId, args.network));
+    const p = this.backend.getPermission(args.walletAddress, args.agentId, args.network);
     if (!p) return { ok: false, reason: 'no_permission' };
     if (p.revoked) return { ok: false, reason: 'permission_revoked' };
     if (!p.enabled) return { ok: false, reason: 'permission_disabled' };
     if (p.paused) return { ok: false, reason: 'permission_paused' };
+    if (p.expiresAt != null && this.nowSec() > p.expiresAt) return { ok: false, reason: 'permission_expired' };
     if (p.network !== args.network) return { ok: false, reason: 'wrong_network' };
 
     // recipient allowlist
@@ -730,7 +1141,7 @@ export class PermissionManager {
       const now = this.nowSec();
       const dayKey = utcDayKey(now);
       const spent = p.dailySpent.get(dayKey) ?? 0n;
-      const reserved = this.reservedInDay(p, dayKey);
+      const reserved = this.reservedInDay(p, dayKey, args.excludeReservationId);
       if (spent + reserved + amount > p.limits.dailyMicroCcd) {
         return { ok: false, reason: 'daily_limit_exceeded' };
       }
@@ -741,7 +1152,7 @@ export class PermissionManager {
       const now = this.nowSec();
       const ps = periodStart(now, p.limits.periodSeconds);
       const periodSpent = (ps !== p.periodStart) ? 0n : p.periodSpent;
-      const reserved = this.reservedInPeriod(p, ps, p.limits.periodSeconds);
+      const reserved = this.reservedInPeriod(p, ps, p.limits.periodSeconds, args.excludeReservationId);
       if (periodSpent + reserved + amount > p.limits.periodMicroCcd) {
         return { ok: false, reason: 'period_limit_exceeded' };
       }
