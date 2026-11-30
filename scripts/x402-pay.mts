@@ -24,7 +24,9 @@
  *
  * Env:
  *   AGENTTRUST_X402_RESOURCE_URL   required, e.g. http://127.0.0.1:4590/protected
- *   AGENTTRUST_SENDER_EXPORT       required, path to the sender wallet export (0600)
+ *   AGENTTRUST_SENDER_EXPORT       required, path to the sender wallet export
+ *                                  (strict 0600, enforced before any read —
+ *                                  a 0640/0644 export is refused)
  *   AGENTTRUST_SENDER_ADDRESS      required, expected sender account; the export
  *                                  address must match it or the script refuses
  *   AGENTTRUST_NODE_HOST           default grpc.testnet.concordium.com
@@ -47,7 +49,7 @@ import {
   signSenderTransaction,
   SIMPLE_TRANSFER_BASE_COST,
 } from '../src/x402/localSenderSigning.js';
-import { loadWalletExportSigner } from '../services/facilitator/src/walletExportLoader.js';
+import { loadWalletExportSigner, assertWalletExportFile0600 } from '../services/facilitator/src/walletExportLoader.js';
 import { GrpcAccountInfoProvider } from '../services/facilitator/src/grpcAccountInfoProvider.js';
 
 const RESOURCE_URL = process.env.AGENTTRUST_X402_RESOURCE_URL;
@@ -68,6 +70,17 @@ async function main(): Promise<void> {
   if (!RESOURCE_URL) fail('AGENTTRUST_X402_RESOURCE_URL is required');
   if (!EXPORT_PATH) fail('AGENTTRUST_SENDER_EXPORT is required');
   if (!SENDER) fail('AGENTTRUST_SENDER_ADDRESS is required');
+
+  // Strict-0600 gate BEFORE any read of the sender export: the
+  // loader re-checks the same gate before building the signer, but this
+  // direct readFileSync + parseWallet address pre-check must not be the
+  // bypass — a 0640/0644 export, a symlink, or a wrong-owner file is
+  // refused here, before any key material is read.
+  try {
+    assertWalletExportFile0600(EXPORT_PATH);
+  } catch (e) {
+    fail(e instanceof Error ? e.message : 'wallet export file failed the strict-0600 check');
+  }
 
   // The export address is public (it is the account address); only it is
   // read here for the match check. Key material is never logged.

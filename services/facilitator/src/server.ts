@@ -26,6 +26,7 @@ import { GrpcConcordiumTransport } from './grpcConcordiumTransport.js';
 import type { ConcordiumGrpcClientLike } from './grpcConcordiumTransport.js';
 import { probeSigningService } from './signingService.js';
 import { createMockSigner, createLedgerSigner, type MockSubmissionBehaviour, type SponsorSigner } from './signer.js';
+import { inspectWalletExportFile } from './walletExportLoader.js';
 import { IpcAuthorizationClient } from './authorization.js';
 import { FacilitatorCore, type CoreOptions } from './core.js';
 import { buildOperatorAuth, buildSettleAuth } from './auth.js';
@@ -136,40 +137,34 @@ async function withTimeout<T>(p: Promise<T>, ms: number, label: string): Promise
 /**
  * Inspect the sponsor wallet export file for safe deployment properties.
  *
- * Enforced:
+ * Enforced (delegates to the CANONICAL gate
+ * `inspectWalletExportFile` in walletExportLoader.ts — same check the
+ * loader and the sponsor launcher use, so no path can silently skip it):
  *   - the path is absolute and traversal-free (already checked by loadConfig)
- *   - the file exists and is a regular file
- *   - the file is mode 0600 exactly (owner-only; security hardening,
- *     d52042c4 — group-readable was previously accepted here, as in the
- *     sponsor launcher, and is now rejected like the owner-key loader)
- *   - the file is owned by the current process user (or root, in a root-started deploy)
+ *   - the file exists and is a regular file, and is NOT a symlink
+ *   - the file is mode 0600 exactly over the full `& 0o7777` bits
+ *     (owner-only — group-readable was
+ *     previously accepted here, as in the sponsor launcher, and is now
+ *     rejected like the owner-key loader; setuid/setgid/sticky variants
+ *     such as 0o4600 are also rejected)
+ *   - the file is owned by the current process user (strict equality; the
+ *     old root-owner exception is removed — a root-owned file is accepted
+ *     only when the process itself runs as root)
  *
- * Only `stat` is used. Contents are never opened, so nothing here can leak key material.
+ * Only `lstat` is used. Contents are never opened, so nothing here can leak key material.
+ * Reason strings keep the legacy "wallet file ..." wording for existing diagnostics.
  */
 export function inspectWalletFile(path: string): WalletFileInspection {
   if (!path.startsWith('/')) return { ok: false, reason: 'wallet file path must be absolute' };
   if (path.split('/').includes('..')) return { ok: false, reason: 'wallet file path must not traverse' };
 
-  let st: ReturnType<typeof statSync>;
-  try {
-    st = statSync(path);
-  } catch {
-    return { ok: false, reason: 'wallet file does not exist or is not readable' };
-  }
-  if (!st.isFile()) return { ok: false, reason: 'wallet file path is not a regular file' };
-
-  const mode = st.mode & 0o777;
-  const modeStr = `0o${mode.toString(8).padStart(3, '0')}`;
-  if (mode & 0o004) return { ok: false, reason: 'wallet file is world-readable', mode: modeStr };
-  if (mode & 0o020) return { ok: false, reason: 'wallet file is group-writable', mode: modeStr };
-  if (mode & 0o040) return { ok: false, reason: 'wallet file is group-readable — must be 0600', mode: modeStr };
-  if (mode !== 0o600) return { ok: false, reason: `wallet file must be mode 0600 (mode=${modeStr})`, mode: modeStr };
-
-  const uid = typeof process.getuid === 'function' ? process.getuid() : null;
-  if (uid !== null && st.uid !== uid && st.uid !== 0) {
-    return { ok: false, reason: 'wallet file is not owned by the service user', mode: modeStr };
-  }
-  return { ok: true, mode: modeStr };
+  const insp = inspectWalletExportFile(path);
+  if (insp.ok) return { ok: true, mode: insp.mode };
+  const reason = (insp.reason ?? 'wallet file is not deployment-ready').replace(
+    'wallet export file',
+    'wallet file',
+  );
+  return { ok: false, reason, mode: insp.mode };
 }
 
 /**

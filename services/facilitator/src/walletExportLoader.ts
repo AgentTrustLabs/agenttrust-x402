@@ -15,10 +15,28 @@
  *   - `loadSponsorExportSigner` refuses to build a signer when the export's
  *     address does not match the configured sponsor — checked BEFORE the signer
  *     is built, so a mismatched export never yields a usable signer.
+ *   - Strict-0600 file gate: BEFORE any read or
+ *     parse, `assertWalletExportFile0600` (via `inspectWalletExportFile`)
+ *     requires the export to be a regular file, NOT a symlink, mode 0600
+ *     exactly (full permission + setuid/setgid/sticky bits, `& 0o7777` —
+ *     0o4600 does NOT pass as 0600), and owned by the process UID
+ *     (`process.getuid()` where available; on platforms without `getuid`
+ *     the owner check is skipped and that is documented, not silently
+ *     treated as verified). A violation throws a generic
+ *     `WalletExportError` naming the path and the offending mode/owner —
+ *     never key material. This is the CANONICAL check: the sponsor
+ *     launcher (`scripts/sponsor-wallet-service.mts`) and the facilitator
+ *     startup inspector (`services/facilitator/src/server.ts`) both
+ *     delegate to it, so no caller can silently skip the gate.
+ *     Residual, NOT fixed here: TOCTOU — the lstat check and the later
+ *     read are separate syscalls, so a path swapped between them is not
+ *     detected; and only the final path component is lstat-checked, so a
+ *     symlinked parent directory is not rejected. Both are noted, not
+ *     claimed fixed.
  *   - The facilitator / IPC client / gateway are never involved.
  */
 
-import { readFileSync } from 'node:fs';
+import { lstatSync, readFileSync } from 'node:fs';
 import { AccountAddress, parseWallet, buildAccountSigner } from '@concordium/web-sdk';
 import type { AccountSigner, WalletExportFormat } from '@concordium/web-sdk';
 
@@ -38,6 +56,138 @@ export interface WalletExportLoaderDeps {
   buildAccountSigner?: (exported: WalletExportFormat) => AccountSigner;
   /** Override the threshold policy. Defaults to requiring account + credential threshold 1. */
   requireThresholdOne?: boolean;
+}
+
+/** Stable reason a wallet export file failed the strict-0600 gate. */
+export type WalletExportFileProblemCode =
+  | 'path-required'
+  | 'missing'
+  | 'symlink'
+  | 'not-regular'
+  | 'world-readable'
+  | 'group-writable'
+  | 'group-readable'
+  | 'bad-mode'
+  | 'wrong-owner';
+
+/** Result of the strict-0600 file gate. Metadata only — never file contents. */
+export interface WalletExportFileInspection {
+  ok: boolean;
+  /** Stable problem code when `ok` is false. */
+  code?: WalletExportFileProblemCode;
+  /** Human-readable reason; names the rule and the offending mode/owner, never key material. */
+  reason?: string;
+  /** Observed mode, e.g. "0o600" / "0o640" / "0o4600" (full permission + setuid/setgid/sticky bits). */
+  mode?: string;
+  /** Observed owner UID, when the file could be statted. */
+  ownerUid?: number;
+  /** Process UID, or null when `process.getuid()` is unavailable (owner check skipped). */
+  processUid?: number | null;
+}
+
+/**
+ * CANONICAL strict-0600 gate for wallet export files.
+ *
+ * Non-throwing: returns `{ ok: true, mode }` or `{ ok: false, code, reason, mode }`.
+ * Uses `lstatSync` (never follows a symlink) and checks, in order:
+ *   1. path present, file exists and is stattable;
+ *   2. not a symlink (`lstat().isSymbolicLink()` — a symlink to a 0600 file is rejected);
+ *   3. a regular file;
+ *   4. mode 0600 EXACTLY over the full `& 0o7777` bits — 0640, 0610, 0644,
+ *      0666, 0604 are all rejected, as are setuid/setgid/sticky variants
+ *      such as 0o4600 (the old `& 0o777` mask let those pass as 0600);
+ *   5. owner UID equals the process UID (`process.getuid()`). There is NO
+ *      root-owner exception: a root-owned file is accepted only when the
+ *      process itself runs as root (uid 0 == uid 0). When `getuid` is
+ *      unavailable (non-POSIX), the owner check is skipped and
+ *      `processUid` is null — documented here, not treated as verified.
+ *
+ * TOCTOU residual: the lstat and the later read are separate syscalls; a
+ * path replaced between them is not detected. Callers must still read the
+ * same path immediately after this check and must not claim atomicity.
+ */
+export function inspectWalletExportFile(path: string): WalletExportFileInspection {
+  if (typeof path !== 'string' || path.trim() === '') {
+    return { ok: false, code: 'path-required', reason: 'wallet export path is required' };
+  }
+  let st: ReturnType<typeof lstatSync>;
+  try {
+    st = lstatSync(path);
+  } catch {
+    return { ok: false, code: 'missing', reason: 'wallet export file does not exist or is not readable' };
+  }
+  const modeFull = st.mode & 0o7777;
+  const modeStr = `0o${modeFull.toString(8).padStart(3, '0')}`;
+  if (st.isSymbolicLink()) {
+    return {
+      ok: false,
+      code: 'symlink',
+      reason: `wallet export file is a symlink — must be a regular file (mode=${modeStr})`,
+      mode: modeStr,
+      ownerUid: st.uid,
+    };
+  }
+  if (!st.isFile()) {
+    return {
+      ok: false,
+      code: 'not-regular',
+      reason: `wallet export file is not a regular file (mode=${modeStr})`,
+      mode: modeStr,
+      ownerUid: st.uid,
+    };
+  }
+  // Specific reasons first so diagnostics keep naming the offending bits;
+  // the final check rejects anything else that is not exactly 0600
+  // (e.g. group-execute 0610, world-write 0602/0604, setuid 0o4600).
+  if (modeFull & 0o004) {
+    return { ok: false, code: 'world-readable', reason: `wallet export file is world-readable (mode=${modeStr})`, mode: modeStr, ownerUid: st.uid };
+  }
+  if (modeFull & 0o020) {
+    return { ok: false, code: 'group-writable', reason: `wallet export file is group-writable (mode=${modeStr})`, mode: modeStr, ownerUid: st.uid };
+  }
+  if (modeFull & 0o040) {
+    return { ok: false, code: 'group-readable', reason: `wallet export file is group-readable (mode=${modeStr}) — must be 0600`, mode: modeStr, ownerUid: st.uid };
+  }
+  if (modeFull !== 0o600) {
+    return { ok: false, code: 'bad-mode', reason: `wallet export file must be mode 0600 (mode=${modeStr})`, mode: modeStr, ownerUid: st.uid };
+  }
+  const processUid = typeof process.getuid === 'function' ? process.getuid() : null;
+  if (processUid !== null && st.uid !== processUid) {
+    return {
+      ok: false,
+      code: 'wrong-owner',
+      reason: `wallet export file is not owned by the service user (owner uid=${st.uid}, process uid=${processUid})`,
+      mode: modeStr,
+      ownerUid: st.uid,
+      processUid,
+    };
+  }
+  return { ok: true, mode: modeStr, ownerUid: st.uid, processUid };
+}
+
+/**
+ * Throwing form of `inspectWalletExportFile`: throws a generic
+ * `WalletExportError` naming the path and the offending mode/owner, never
+ * key material. The missing-file message keeps the loader's established
+ * wording ("could not be read") so existing fail-closed diagnostics match.
+ */
+export function assertWalletExportFile0600(path: string): void {
+  const insp = inspectWalletExportFile(path);
+  if (insp.ok) return;
+  if (insp.code === 'path-required') {
+    throw new WalletExportError('wallet export path is required');
+  }
+  if (insp.code === 'missing') {
+    throw new WalletExportError(`wallet export file could not be read: ${path}`);
+  }
+  const detail = [
+    `path=${path}`,
+    insp.mode !== undefined ? `mode=${insp.mode}` : null,
+    insp.code === 'wrong-owner' ? `owner uid=${insp.ownerUid}, process uid=${insp.processUid}` : null,
+  ]
+    .filter((p): p is string => p !== null)
+    .join(', ');
+  throw new WalletExportError(`${insp.reason} (${detail})`);
 }
 
 /** Canonical base58 of an address string, or null if malformed. */
@@ -60,6 +210,12 @@ function parseWalletExport(path: string, deps: WalletExportLoaderDeps): WalletEx
   if (typeof path !== 'string' || path.trim() === '') {
     throw new WalletExportError('wallet export path is required');
   }
+
+  // Strict-0600 gate BEFORE any read or parse: a 0640/0644 sender or
+  // sponsor export, a symlink, or a wrong-owner file never reaches the
+  // reader — including when the reader/parser are test doubles, so a stub
+  // cannot bypass the gate. Runs on the real path regardless of `deps`.
+  assertWalletExportFile0600(path);
 
   const readFile = deps.readFile ?? ((p: string) => readFileSync(p, 'utf8'));
   const parse = deps.parseWallet ?? ((raw: string) => parseWallet(raw));

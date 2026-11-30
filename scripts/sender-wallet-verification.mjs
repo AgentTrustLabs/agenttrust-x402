@@ -1,4 +1,4 @@
-import { readFileSync, statSync } from "node:fs";
+import { readFileSync, statSync, lstatSync } from "node:fs";
 import { ConcordiumGRPCNodeClient, credentials } from "@concordium/web-sdk/nodejs";
 import { AccountAddress, parseWallet } from "@concordium/web-sdk";
 
@@ -17,7 +17,22 @@ console.log("file_mode:", "0o" + (st.mode & 0o777).toString(8).padStart(3, "0"))
 console.log("file_uid:", st.uid);
 console.log("file_size:", st.size);
 
-const raw = readFileSync(path, "utf8");
+const raw = (() => {
+  // Strict-0600 gate BEFORE any read. Same rule as the canonical
+  // inspectWalletExportFile() in services/facilitator/src/walletExportLoader.ts,
+  // duplicated here because this is a plain .mjs run under node (not tsx) and
+  // cannot import the TS loader: no symlink, regular file, mode 0600 exactly
+  // (full & 0o7777 bits), owner UID == process UID. Refuses with exit 2.
+  const lst = lstatSync(path);
+  const modeFull = lst.mode & 0o7777;
+  const modeStr = "0o" + modeFull.toString(8);
+  if (lst.isSymbolicLink()) { console.error(`BLOCKED: sender wallet export is a symlink: ${path}`); process.exit(2); }
+  if (!lst.isFile()) { console.error(`BLOCKED: sender wallet export is not a regular file: ${path}`); process.exit(2); }
+  if (modeFull !== 0o600) { console.error(`BLOCKED: sender wallet export must be mode 0600 (path=${path}, mode=${modeStr})`); process.exit(2); }
+  const myUid = typeof process.getuid === "function" ? process.getuid() : null;
+  if (myUid !== null && lst.uid !== myUid) { console.error(`BLOCKED: sender wallet export not owned by the service user (path=${path}, owner uid=${lst.uid}, process uid=${myUid})`); process.exit(2); }
+  return readFileSync(path, "utf8");
+})();
 let wallet;
 try { wallet = parseWallet(raw); } catch (e) { console.error("sdk_parse_failed"); process.exit(1); }
 
