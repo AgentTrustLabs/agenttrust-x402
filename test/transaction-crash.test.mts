@@ -19,6 +19,7 @@ import { spawn } from 'node:child_process';
 import { mkdtempSync, mkdirSync, chmodSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { stopSpawnedOwner } from './owner-stop.mts';
 
 const results: Array<[string, boolean, string]> = [];
 const check = (name: string, pass: boolean, detail = '') => {
@@ -93,7 +94,7 @@ const startOwner = async (crashAt: number): Promise<Owner> => {
     `AUTHZ_CRASH_OWNER_PEERCRED_BIN=${peercredBin}`,
     `CRASH_AT=${crashAt}`,
     'npx', 'tsx', ownerScript, dbDir, sock, String(FACILITATOR_UID),
-  ], { stdio: ['ignore', 'pipe', 'pipe'] });
+  ], { stdio: ['ignore', 'pipe', 'pipe'], detached: true }); // B-1: own process group — stopOwner signals this group only
   let ready = false;
   await new Promise<void>((resolve, reject) => {
     const t = setTimeout(() => reject(new Error('owner start timeout')), 40000);
@@ -108,13 +109,13 @@ const startOwner = async (crashAt: number): Promise<Owner> => {
 };
 
 const stopOwner = async (o: Owner) => {
-  const pg = await run('pgrep', ['-f', 'scripts/sqlite-crash-owner.mts'], 'root');
-  o.proc.kill('SIGTERM');
-  await new Promise((r) => setTimeout(r, 600));
-  for (const pid of pg.stdout.trim().split('\n').filter(Boolean)) {
-    if (Number(pid) !== process.pid) await run('kill', ['-9', pid], 'root');
-  }
-  await new Promise((r) => setTimeout(r, 200));
+  // B-1 v2 (29 Nov 2026): cross-UID delivery — the group signal alone
+  // cannot reach the uid-997 crash-owner chain from a uid-1001 runner
+  // (per-member EPERM, silent). The helper now walks the handle-derived
+  // tree and delivers to verified survivors; `expect` is the identity
+  // marker it verifies (a predicate on handle-derived PIDs, never a
+  // search).
+  await stopSpawnedOwner(o.proc, { expect: ownerScript });
 };
 
 const send = async (request: unknown, as = 'ubuntu') => {

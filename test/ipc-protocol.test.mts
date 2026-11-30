@@ -13,13 +13,14 @@
  */
 
 import { spawn } from 'node:child_process';
-import { mkdtempSync, mkdirSync, chmodSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, chmodSync, writeFileSync, statSync } from 'node:fs';
 import { generateOwnerAuthorizationKeyPair } from '../services/facilitator/src/ownerAuthorization.js';
 import { seedSettlementDb } from './owner-authz-helper.mts';
 import { SqliteSettlementRepository } from '../services/facilitator/src/repository.js';
 
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { stopSpawnedOwner } from './owner-stop.mts';
 
 const results: Array<[string, boolean, string]> = [];
 const check = (name: string, pass: boolean, detail = '') => {
@@ -155,7 +156,7 @@ const startOwner = async (crashAt = 0): Promise<Owner> => {
     `AUTHZ_DB_FILE=${join(dbDir, 'authz.db')}`, `AUTHZ_SETTLEMENT_DB_FILE=${settlementDb}`, // F1: fixtures are opt-in now; these tests authorize the seeded digests a..e.
     `AUTHZ_AUTHORIZATION_KEY_FILE=${ownerKeyFile}`,
     'npx', 'tsx', ownerScript, dbDir, sock, String(FACILITATOR_UID),
-  ], { stdio: ['ignore', 'pipe', 'pipe'] });
+  ], { stdio: ['ignore', 'pipe', 'pipe'], detached: true }); // B-1: own process group — stopOwner signals this group only, never a pattern search
   let ready = false;
   const waitReady = new Promise<void>((resolve, reject) => {
     const t = setTimeout(() => reject(new Error('owner start timeout')), 40000);
@@ -183,15 +184,20 @@ const startOwner = async (crashAt = 0): Promise<Owner> => {
   return { proc, waitReady };
 };
 
+// B-1 (29 Nov 2026): the old stopOwner ran a broad pattern search for the
+// owner script (no tmp-dir qualifier) and force-killed every matching PID
+// as root — which also matched and killed the PRODUCTION Owner (36 kills
+// on 29 Nov, 109 since 18 Nov). The replacement signals ONLY this test's
+// own spawned process group via test/owner-stop.mts. No pattern search,
+// no force-kill over pattern results anywhere in this file.
 const stopOwner = async (o: Owner) => {
-  // Kill by PID only. pkill -f would match this test process's own command line.
-  const pg = await run('pgrep', ['-f', 'scripts/authz-owner.mts'], 'root');
-  o.proc.kill('SIGTERM');
-  await new Promise((r) => setTimeout(r, 800));
-  for (const pid of pg.stdout.trim().split('\n').filter(Boolean)) {
-    if (Number(pid) !== process.pid) await run('kill', ['-9', pid], 'root');
-  }
-  await new Promise((r) => setTimeout(r, 300));
+  // B-1 v2 (29 Nov 2026): cross-UID delivery — the group signal alone
+  // cannot reach the uid-997 Owner chain from a uid-1001 runner
+  // (per-member EPERM, silent). The helper now walks the handle-derived
+  // tree and delivers to verified survivors; `expect` is the identity
+  // marker it verifies (a predicate on handle-derived PIDs, never a
+  // search).
+  await stopSpawnedOwner(o.proc, { expect: ownerScript });
 };
 
 const send = async (request: unknown, as = 'ubuntu', hex = false) => {
@@ -414,7 +420,25 @@ console.log('\n── socket path safety ──');
 {
   await stopOwner(owner);
   // Simulate a stale socket object left behind by a crashed owner.
-  await run('touch', [sock], 'root');
+  // NOTE (B-6, 29 Nov 2026): the old `touch` simulation stopped being
+  // faithful when B-1 changed stopOwner from SIGKILL to a graceful
+  // SIGTERM: the owner's SIGTERM handler runs server.close(), and Node
+  // unlinks the socket file on close — so the path is ABSENT after the
+  // stop and `touch` creates a REGULAR file, which the owner rightly
+  // refuses ("socket path exists and is not a socket", exit 3; see
+  // scripts/authz-owner.mts socket-path safety). A crashed owner
+  // leaves a real stale SOCKET, so bind one with a dummy holder and
+  // SIGKILL only that tracked child (no pattern search): the socket
+  // file survives with no listener behind it.
+  const holder = spawn(process.execPath, ['-e', `require('node:net').createServer().listen(${JSON.stringify(sock)}, () => console.log('bound'))`], { stdio: ['ignore', 'pipe', 'ignore'] });
+  await new Promise<void>((resolve, reject) => {
+    const t = setTimeout(() => reject(new Error('stale-socket holder did not bind in 10s')), 10_000);
+    holder.stdout.on('data', (c) => { if (c.toString().includes('bound')) { clearTimeout(t); resolve(); } });
+    holder.on('exit', () => { clearTimeout(t); reject(new Error('stale-socket holder exited before binding')); });
+  });
+  holder.kill('SIGKILL');
+  await new Promise((resolve) => holder.once('exit', resolve));
+  if (!statSync(sock).isSocket()) throw new Error('stale-socket simulation failed: socket path is not a socket file');
   await run('chown', [`${OWNER_USER}:authclients`, sock], 'root');
   owner = await startOwner();
   const r = await send(req('stale-1', D('a')));
