@@ -150,7 +150,7 @@ The one recorded payment was produced once, with operator approval, as follows. 
 run a second one without a new approval: the spending limit is one payment transaction.
 
 1. Preflight (read-only): sender/sponsor/recipient account info from the live node
-   (`scripts/sponsor-account-verify.mts`, `scripts/sender-wallet-verification.mjs`),
+   (`scripts/sponsor-account-verify.mts`, `scripts/sender-wallet-verification.mts`),
    node connectivity (`scripts/testnet-readonly.mts`, 8/8).
 2. Build the payment envelope (operator machine only): sender loads its export with
    `parseWallet` + `buildAccountSigner`, fetches its live nonce (13), builds a V1

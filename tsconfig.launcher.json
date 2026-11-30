@@ -18,6 +18,6 @@
     // must not apply here.
     "rootDir": "."
   },
-  "include": ["scripts/sponsor-wallet-service.mts", "test/sponsor-wallet-service-owner.test.mts", "scripts/x402-resource-server.mts"],
+  "include": ["scripts/sponsor-wallet-service.mts", "test/sponsor-wallet-service-owner.test.mts", "scripts/x402-resource-server.mts", "scripts/x402-pay.mts", "scripts/sender-wallet-verification.mts"],
   "exclude": ["node_modules", "dist"]
 }

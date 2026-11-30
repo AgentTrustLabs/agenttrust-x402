@@ -460,6 +460,62 @@ export function loadWalletExportSigner(path: string, deps: WalletExportLoaderDep
 }
 
 /**
+ * Read a wallet export from `path` and return the full parsed export
+ * (address, account keys, credentials) as validated by the shared parser.
+ *
+ * The read goes through the descriptor-bound path (`parseWalletExport`):
+ * the bytes returned are the bytes of the file the path names at read
+ * time, so a symlink, a symlinked parent, a wrong-mode file, or a file
+ * swapped in mid-read is refused instead of silently used. Callers that
+ * need more than the address (thresholds, credentials) read it here
+ * instead of reading the path themselves.
+ *
+ * Throws `WalletExportError` on any failure.
+ */
+export function readWalletExport(path: string, deps: WalletExportLoaderDeps = {}): WalletExportFormat {
+  return parseWalletExport(path, deps);
+}
+
+/**
+ * Load a wallet export as the signer for a caller-supplied expected
+ * address, refusing to build a signer when the export's address does
+ * not match.
+ *
+ * The address check runs on the SAME parsed export the signer is built
+ * from, in a single read: there is no second path read between the
+ * check and the build, so the signer cannot belong to a different
+ * address than the one checked. The check runs BEFORE the signer is
+ * built, so a mismatched export never yields a usable signer.
+ * Comparison is canonical (base58 round-trip on both sides). Error
+ * messages are generic and contain no address.
+ *
+ * Throws `WalletExportError` with one of:
+ * - 'expected address is not a valid account address'
+ * - 'wallet export address is not a valid account address'
+ * - 'wallet export address does not match expected address'
+ */
+export function loadWalletExportSignerForAddress(
+  path: string,
+  expectedAddress: string,
+  deps: WalletExportLoaderDeps = {},
+): AccountSigner {
+  const expected = canonicalAddress(expectedAddress);
+  if (expected === null) {
+    throw new WalletExportError('expected address is not a valid account address');
+  }
+  const exported = parseWalletExport(path, deps);
+  const rawAddress = (exported as { value?: { address?: unknown } }).value?.address;
+  const exportAddr = canonicalAddress(rawAddress);
+  if (exportAddr === null) {
+    throw new WalletExportError('wallet export address is not a valid account address');
+  }
+  if (exportAddr !== expected) {
+    throw new WalletExportError('wallet export address does not match expected address');
+  }
+  return buildSigner(exported, deps);
+}
+
+/**
  * Read a wallet export and return its account address.
  *
  * The address is validated for shape (non-empty string) but NOT canonicalized
