@@ -10,7 +10,8 @@
  *      client against the mock IPC service — not duplicated here)
  *   5. TEST_SIGNING_SEED_HEX test-mode gate
  *   6. pinned compiler in build-peercred.sh
- *   8. node:vm sandbox for extracted page code (static guard: no
+ *   8. capability-free execution for extracted page code
+ *      (CapabilityFreeSession: AST gate + JSON-only boundary, no
  *      `new Function` remains in the five affected test files)
  *
  * Synthetic fixtures only. No chain, no broadcast, no real signing,
@@ -32,7 +33,7 @@ import { loadConfig, ConfigurationError } from '../services/facilitator/src/conf
 import { isLoopbackHost, isLoopbackPeerAddress } from '../services/facilitator/src/loopback.js';
 import { buildSettleAuth, hashOperatorToken } from '../services/facilitator/src/auth.js';
 import { startFacilitator, inspectWalletFile } from '../services/facilitator/src/server.js';
-import { vmHarness } from './vm-sandbox.mts';
+import { CapabilityFreeSession } from './vm-sandbox.mts';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const SETTLE_TOKEN = 'test-settle-token-hardening';
@@ -290,15 +291,47 @@ test('13. build-peercred.sh refuses a non-allowlisted $CC and builds with cc', (
 // ═══ 8. vm sandbox for extracted page code ══════════════════════════════
 
 test('14. vm harness: extracted code runs with no Node access and no string codegen', () => {
-  eq(vmHarness(['x'], 'return x + 1;', [41]), 42, 'plain function works');
-  eq(vmHarness(['document'], 'return typeof process;', [{}]), 'undefined', 'no process in the vm context');
-  eq(vmHarness(['document'], 'return typeof require;', [{}]), 'undefined', 'no require in the vm context');
-  eq(vmHarness(['document'], 'return typeof Buffer;', [{}]), 'undefined', 'no Buffer in the vm context');
+  // The old vmHarness passed host-realm objects into
+  // the vm and was proven escapable (`document.constructor.constructor(
+  // 'return process')()` returned the live host process). The
+  // capability-free session replaces it: no host value ever enters the
+  // vm, arguments/results cross as JSON only, and every source is
+  // AST-gated before it runs.
+  const session = new CapabilityFreeSession({
+    sources: [
+      'function plusOne(x) { return x + 1; }',
+      'function probeThis() { return [typeof this.process, typeof this.require, typeof this.Buffer]; }',
+      'function escapeHtml(s) { return String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;"); }',
+    ],
+    exports: ['plusOne', 'probeThis', 'escapeHtml'],
+  });
+  eq(session.callSync('plusOne', [41]).value, 42, 'plain function works');
+  eq(
+    (session.callSync('probeThis', []).value as string[]).join(','),
+    'undefined,undefined,undefined',
+    'no process/require/Buffer reachable via this (null-prototype receiver)',
+  );
+  // Node identifiers are rejected statically at session construction —
+  // the source never runs.
+  for (const id of ['process', 'require', 'Buffer']) {
+    let threw = '';
+    try {
+      new CapabilityFreeSession({ sources: [`function p() { return typeof ${id}; }`], exports: ['p'] });
+    } catch (e) { threw = (e as Error).message; }
+    ok(
+      threw.includes(`free identifier '${id}' is not allowlisted`),
+      `source referencing ${id} is rejected at the gate: "${threw}"`,
+    );
+  }
   let threw = '';
-  try { vmHarness(['x'], 'return eval("1");', [0]); } catch (e) { threw = (e as Error).message; }
-  ok(/Code generation from strings disallowed/.test(threw), `eval inside the sandbox is blocked: "${threw}"`);
-  const fn = vmHarness(['escapeHtml'], 'return function (s) { return escapeHtml(s); };', [(s: unknown) => `[${s}]`]);
-  eq((fn as (s: unknown) => string)('a'), '[a]', 'extracted-function shape works through the harness');
+  try {
+    new CapabilityFreeSession({ sources: ['function p(x) { return eval("1"); }'], exports: ['p'] });
+  } catch (e) { threw = (e as Error).message; }
+  ok(
+    /identifier 'eval' \(dynamic evaluation\) is not allowed/.test(threw),
+    `eval is rejected at the gate: "${threw}"`,
+  );
+  eq(session.callSync('escapeHtml', ['a&b<c']).value, 'a&amp;b&lt;c', 'extracted-function shape works through the harness');
 });
 
 test('15. no `new Function` remains in the five page-extraction test files', () => {

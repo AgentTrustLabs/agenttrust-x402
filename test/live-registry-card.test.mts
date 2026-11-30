@@ -18,7 +18,7 @@ import { readFileSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { eq, ok, notOk } from './helpers.mjs';
-import { vmFunction, vmHarness } from './vm-sandbox.mts';
+import { CapabilityFreeSession } from './vm-sandbox.mts';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const html = readFileSync(join(root, 'web', 'prototype-v5-6.html'), 'utf8');
@@ -40,15 +40,20 @@ function extractFunctionSource(name: string): string {
   throw new Error(`unbalanced function ${name}`);
 }
 
-const escapeHtml = vmFunction(extractFunctionSource('escapeHtml')) as unknown as (s: unknown) => string;
-const getServiceVerificationBadge = vmFunction(
-  extractFunctionSource('getServiceVerificationBadge'),
-) as unknown as (s: unknown) => { badgeHtml: string; labelText: string };
-const buildLiveServiceCardHTML = vmFunction(
-  extractFunctionSource('buildLiveServiceCardHTML'),
-  ['escapeHtml', 'getServiceVerificationBadge'],
-  [escapeHtml, getServiceVerificationBadge],
-) as unknown as (s: unknown) => string;
+// Card/badge probes: the extracted functions run in a capability-free
+// session (test/vm-sandbox.mts) — no host value crosses into the vm;
+// arguments and results cross only as JSON.
+const cardSession = new CapabilityFreeSession({
+  sources: [
+    extractFunctionSource('escapeHtml'),
+    extractFunctionSource('getServiceVerificationBadge'),
+    extractFunctionSource('buildLiveServiceCardHTML'),
+  ],
+  exports: ['escapeHtml', 'getServiceVerificationBadge', 'buildLiveServiceCardHTML'],
+});
+const escapeHtml = (s: unknown) => cardSession.callSync('escapeHtml', [s]).value as string;
+const getServiceVerificationBadge = (s: unknown) => cardSession.callSync('getServiceVerificationBadge', [s]).value as { badgeHtml: string; labelText: string };
+const buildLiveServiceCardHTML = (s: unknown) => cardSession.callSync('buildLiveServiceCardHTML', [s]).value as string;
 
 // The live registered service, shaped like the GET /api/services record.
 const liveService = {
@@ -154,66 +159,96 @@ function makeRegistryLoaderHarness(opts: {
   response?: unknown;
   validator?: 'real' | 'permissive';
 } = {}): RegistryLoaderHarness {
-  const panel = {
-    attrs: {} as Record<string, string>,
-    setAttribute(k: string, v: string) { this.attrs[k] = v; },
-  };
-  const list = {
-    _html: '',
-    set innerHTML(v: string) { this._html = v; },
-    get innerHTML() { return this._html; },
-  };
-  const status = { textContent: '' };
-  const badgeSlot = {
-    _html: '',
-    set innerHTML(v: string) { this._html = v; },
-    get innerHTML() { return this._html; },
-  };
-  const retryBtn = { addEventListener() {} };
-  const documentStub = {
-    getElementById: (id: string) =>
-      id === 'live-registry-panel' ? panel
-      : id === 'live-registry-list' ? list
-      : id === 'live-registry-status' ? status
-      : id === 'live-registry-badge-slot' ? badgeSlot
-      : id === 'retry-live-registry-btn' ? retryBtn
-      : null,
-    querySelectorAll: () => [] as unknown[],
-  };
-  let fetchCalls = 0;
-  const fetchStub = async () => {
-    fetchCalls++;
-    return { ok: true, status: 200, json: async () => opts.response ?? { services: [] } };
-  };
+  // The document/fetch stubs live INSIDE the vm (preamble source): the
+  // loader mutates vm-side stub elements, and the host reads the panel
+  // state, badge, list HTML, and fetch count back from the JSON
+  // snapshot. AbortController / setTimeout / URLSearchParams come from
+  // the session shim (vm-sandbox.mts); no host object ever crosses.
   const validatorSrc = opts.validator === 'permissive'
     ? 'function isValidLiveRegistryResponse(data) { return !!data && typeof data === "object" && Array.isArray(data.services); }'
     : extractFunctionSource('isValidLiveRegistryResponse');
   const loaderSrc = extractFunctionSource('loadLiveRegistry');
   const asyncLoaderSrc = loaderSrc.startsWith('async ') ? loaderSrc : `async ${loaderSrc}`;
-  const parts = [
-    'let liveRegistryAbortController = null;',
-    "let activeCategoryFilter = 'All';",
-    'const categoryApiMap = {};',
-    'let searchInput = null;',
-    "const VALID_SERVICE_CATEGORIES = new Set(['data', 'compute', 'content', 'communication', 'utility', 'other']);",
-    "const VALID_VERIFICATION_STATUSES = new Set(['registered', 'verified', 'rejected', 'unverified']);",
-    extractFunctionSource('escapeHtml'),
-    validatorSrc,
-    extractFunctionSource('getServiceVerificationBadge'),
-    extractFunctionSource('buildLiveServiceCardHTML'),
-    extractFunctionSource('bindPayButtons'),
-    asyncLoaderSrc,
-    'return { loadLiveRegistry };',
-  ];
-  const harness = vmHarness(['document', 'fetch', 'apiUrl'], parts.join('\n'), [documentStub, fetchStub, (p: string) => p], { AbortController, setTimeout, clearTimeout, URLSearchParams }) as unknown as {
-    loadLiveRegistry: () => Promise<void>;
-  };
+  const session = new CapabilityFreeSession({
+    sources: [
+      `
+const __dom = {
+  panel: { attrs: {}, setAttribute: function (k, v) { this.attrs[k] = v; } },
+  list: { _html: '', set innerHTML(v) { this._html = v; }, get innerHTML() { return this._html; } },
+  status: { textContent: '' },
+  badgeSlot: { _html: '', set innerHTML(v) { this._html = v; }, get innerHTML() { return this._html; } },
+  retryBtn: { addEventListener: function () {} },
+};
+const __counters = { fetchCalls: 0 };
+const document = {
+  getElementById: function (id) {
+    if (id === 'live-registry-panel') return __dom.panel;
+    if (id === 'live-registry-list') return __dom.list;
+    if (id === 'live-registry-status') return __dom.status;
+    if (id === 'live-registry-badge-slot') return __dom.badgeSlot;
+    if (id === 'retry-live-registry-btn') return __dom.retryBtn;
+    return null;
+  },
+  querySelectorAll: function () { return []; },
+};
+async function fetch(url) {
+  void url;
+  __counters.fetchCalls++;
+  return { ok: true, status: 200, json: async function () { return __state.response !== undefined ? __state.response : { services: [] }; } };
+}
+function apiUrl(p) { return p; }
+function startAgentPayment() {}
+function __snapshot() {
   return {
-    load: () => harness.loadLiveRegistry(),
-    panelState: () => panel.attrs['data-registry-state'],
-    badgeHtml: () => badgeSlot._html,
-    listHtml: () => list._html,
-    fetchCalls: () => fetchCalls,
+    panelAttrs: __dom.panel.attrs,
+    listHtml: __dom.list._html,
+    statusText: __dom.status.textContent,
+    badgeHtml: __dom.badgeSlot._html,
+    fetchCalls: __counters.fetchCalls,
+  };
+}
+`,
+      'let liveRegistryAbortController = null;',
+      "let activeCategoryFilter = 'All';",
+      'const categoryApiMap = {};',
+      'let searchInput = null;',
+      "const VALID_SERVICE_CATEGORIES = new Set(['data', 'compute', 'content', 'communication', 'utility', 'other']);",
+      "const VALID_VERIFICATION_STATUSES = new Set(['registered', 'verified', 'rejected', 'unverified']);",
+      extractFunctionSource('escapeHtml'),
+      validatorSrc,
+      extractFunctionSource('getServiceVerificationBadge'),
+      extractFunctionSource('buildLiveServiceCardHTML'),
+      extractFunctionSource('bindPayButtons'),
+      asyncLoaderSrc,
+    ],
+    exports: ['loadLiveRegistry'],
+    // Every name a source references that is declared by another source
+    // (module lets, validator consts, card builders) must be listed here:
+    // the gate checks each source on its own.
+    free: [
+      'document', 'fetch', 'apiUrl',
+      'liveRegistryAbortController', 'activeCategoryFilter', 'categoryApiMap',
+      'searchInput', 'VALID_SERVICE_CATEGORIES', 'VALID_VERIFICATION_STATUSES',
+      'escapeHtml', 'isValidLiveRegistryResponse',
+      'getServiceVerificationBadge', 'buildLiveServiceCardHTML', 'bindPayButtons',
+      // startAgentPayment is only invoked from a pay-button click handler
+      // (bindPayButtons); no test clicks a pay button, so the loader's
+      // render/count behaviour does not depend on it. The real function
+      // pulls in half the page (fetchRegistryServices, ownerIdentity,
+      // fetchOwnerWallets, openModalHtml), so it is a no-op stub here.
+      'startAgentPayment',
+    ],
+  });
+  const snap = () => session.snapshot();
+  return {
+    load: async () => {
+      session.setState({ response: opts.response ?? { services: [] } });
+      await session.callAsync('loadLiveRegistry', []);
+    },
+    panelState: () => (snap().panelAttrs as Record<string, string>)['data-registry-state'],
+    badgeHtml: () => String(snap().badgeHtml ?? ''),
+    listHtml: () => String(snap().listHtml ?? ''),
+    fetchCalls: () => Number(snap().fetchCalls ?? 0),
   };
 }
 
