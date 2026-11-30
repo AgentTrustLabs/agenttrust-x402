@@ -301,8 +301,15 @@ async function runRacePhase(
     workerError = String((e as Error)?.message ?? e);
   });
   try {
-    // Let the swapper start interleaving before the first load.
-    await new Promise((r) => setTimeout(r, 50));
+    // Wait until the swapper has actually started interleaving (its
+    // first swap) before the first load — worker-thread startup latency
+    // varies with machine load, and a fixed sleep can expire before the
+    // worker comes online, which would make the race vacuous. If the
+    // worker never starts, the interleaved checks below fail honestly.
+    const start = Date.now();
+    while (Atomics.load(flag, 1) === 0 && Date.now() - start < 10000) {
+      await new Promise((r) => setTimeout(r, 25));
+    }
     const swapsBefore = Atomics.load(flag, 1);
     let okA = 0;
     let threw = 0;
@@ -327,7 +334,12 @@ async function runRacePhase(
     const swapsAfter = Atomics.load(flag, 1);
     check(`${label}: never returns swapped-in content`, bad === 0, bad === 0 ? '' : `returned ${badDetail} ${bad}x`);
     check(`${label}: loads complete (success or fail-closed)`, okA + threw === iterations, `okA=${okA} threw=${threw}`);
-    check(`${label}: good file loads at least once`, okA > 0, `okA=${okA}`);
+    // No assertion on the success count: with roughly one swap per load
+    // the loader fail-closes most loads, and how many slip through
+    // before a swap lands is phase-dependent (observed 0–43 across
+    // runs) — a correct loader can legitimately score 0. Non-vacuity
+    // is carried by the interleaving checks below plus the post-race
+    // load, which proves the loader still returns the good file.
     check(`${label}: swapper interleaved during the loads`, swapsAfter > swapsBefore, `swaps ${swapsBefore} → ${swapsAfter}`);
     check(`${label}: swapper ran a tight loop`, swapsAfter > 200, `total swaps=${swapsAfter}`);
     check(`${label}: swapper reported no error`, workerError === '', workerError);
@@ -351,8 +363,13 @@ console.log('\n── 6. race: wrong-mode file swapped in under the loader ─�
     writeAtMode(w.file, rawFor(ADDR_A), 0o600);
     await runRacePhase('mode-swap', 'mode', w.file, w.dir, join(w.dir, 'unused.json'), 400);
     // Restore the good file and confirm the loader still works after the race.
+    rmSync(w.file, { force: true });
     writeAtMode(w.file, rawFor(ADDR_A), 0o600);
-    eq(getWalletExportAddress(w.file), ADDR_A, 'loader works after the mode-swap race');
+    try {
+      eq(getWalletExportAddress(w.file), ADDR_A, 'loader works after the mode-swap race');
+    } catch (e) {
+      check('loader works after the mode-swap race', false, (e as Error).message);
+    }
   } finally {
     w.rm();
   }
@@ -367,8 +384,16 @@ console.log('\n── 7. race: symlink swapped in under the loader ──');
     writeAtMode(badFile, rawFor(ADDR_B), 0o600);
     writeAtMode(w.file, rawFor(ADDR_A), 0o600);
     await runRacePhase('symlink-swap', 'symlink', w.file, w.dir, badFile, 400);
+    // The race may have stopped with the target as a symlink: remove the
+    // path itself first, so the restore writes a real file instead of
+    // writing through the link into the swap target.
+    rmSync(w.file, { force: true });
     writeAtMode(w.file, rawFor(ADDR_A), 0o600);
-    eq(getWalletExportAddress(w.file), ADDR_A, 'loader works after the symlink-swap race');
+    try {
+      eq(getWalletExportAddress(w.file), ADDR_A, 'loader works after the symlink-swap race');
+    } catch (e) {
+      check('loader works after the symlink-swap race', false, (e as Error).message);
+    }
   } finally {
     w.rm();
   }
