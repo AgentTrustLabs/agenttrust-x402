@@ -68,6 +68,20 @@
  *                                   is rejected fail-closed, before any
  *                                   probe or network I/O.
  *   AGENTTRUST_FACILITATOR_URL      default http://127.0.0.1:8787 (real mode only)
+ *   AGENTTRUST_FACILITATOR_SETTLE_TOKEN
+ *                                   required in real mode: the shared-secret
+ *                                   bearer token the facilitator gates POST
+ *                                   /verify and POST /settle behind (see
+ *                                   src/x402/settleToken.ts). Sourced from
+ *                                   process.env only — delivered via the
+ *                                   service's systemd EnvironmentFile
+ *                                   (resource.env); no env file is ever
+ *                                   read by this process and there is no
+ *                                   *_FILE override. Unset or malformed in
+ *                                   real mode fails startup before any
+ *                                   probe or network I/O. Ignored in mock
+ *                                   mode (no facilitator is contacted).
+ *                                   The value is never logged.
  *   AGENTTRUST_X402_PAY_TO          default 3dX7PEbUkmarXKhPo6HwRK6YWZtmAgJdDRt5UELd7k63AsUwUB
  *                                   (recipient of both verified live payments)
  *   AGENTTRUST_X402_AMOUNT          default 1 (microCCD)
@@ -129,6 +143,7 @@ import type { ConsumerFacilitator } from '../src/payments/x402.js';
 import { ConcordiumChainVerifier } from '../src/x402/concordiumChainVerifier.js';
 import { startX402ResourceServer, resolveResourceUrl, resolveFacilitatorMode, resolveBindHost, createMockChainVerifier } from '../src/x402/resourceServer.js';
 import { assertMockModeAllowed } from '../src/x402/mockModeGuard.js';
+import { resolveSettleToken } from '../src/x402/settleToken.js';
 import { mockFacilitator } from '../src/commerce/simulation.js';
 import type { PaymentRequirements } from '@x402/core/types';
 import { createServiceRegistry, buildServicePaymentRequirements, isDiscoverable } from '../src/discovery/registry.js';
@@ -188,6 +203,15 @@ async function main(): Promise<void> {
     host: HOST,
     nodeEnv: process.env.NODE_ENV,
   });
+  // Settle token, resolved before the discovery registry / probe and
+  // before any network I/O: in real mode an unset or malformed
+  // AGENTTRUST_FACILITATOR_SETTLE_TOKEN fails startup here with the
+  // token error — even against a dead facilitator — instead of failing
+  // later at the probe or at the first payment. In mock mode it
+  // returns null and any set value is ignored (no facilitator is
+  // contacted). The value is never logged; only its presence is.
+  const settleToken = resolveSettleToken(process.env.AGENTTRUST_FACILITATOR_SETTLE_TOKEN, mode);
+  if (mode === 'real') console.log('facilitator settle token: configured (real mode)');
 
   // 0b. Discovery registry (persistent SQLite, same file the operator CLI
   // writes to). Opened before the provider is built so the provider's
@@ -213,7 +237,12 @@ async function main(): Promise<void> {
   let feePayerLog: string;
   if (mode === 'real') {
     // 1. Facilitator capability probe — fail closed when it cannot serve us.
-    const probe = await probeFacilitator({ url: FACILITATOR_URL, timeoutMs: 10_000 });
+    // The settle token is sent here too: the probe hits /supported, a read
+    // route the server leaves unauthenticated by design, so the
+    // Authorization header is accepted and ignored there. Sending the same
+    // headers on every facilitator request keeps one credential path.
+    const settleHeaders = { Authorization: `Bearer ${settleToken}` };
+    const probe = await probeFacilitator({ url: FACILITATOR_URL, timeoutMs: 10_000, headers: settleHeaders });
     if (!probe.ok) {
       console.error(`facilitator probe failed (${probe.kind}): ${probe.error} — ${probe.url}`);
       process.exit(2);
@@ -244,7 +273,7 @@ async function main(): Promise<void> {
           maxTimeoutSeconds: 300,
           feePayer: compat.feePayer,
         });
-    facilitator = createHttpFacilitator({ url: FACILITATOR_URL });
+    facilitator = createHttpFacilitator({ url: FACILITATOR_URL, headers: settleHeaders });
     feePayerLog = compat.feePayer;
   } else {
     // Mock mode. No facilitator probe, no sponsor, no signing service,

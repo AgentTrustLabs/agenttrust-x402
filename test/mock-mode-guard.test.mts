@@ -412,7 +412,12 @@ test('9c. launcher: an unset host defaults to loopback and mock mode starts', as
   }
 });
 
-test('10. launcher: real mode is unaffected by the guard (still exit 2 on a dead facilitator)', async () => {
+test('10. launcher: real mode is unaffected by the guard (token gate first, then exit 2 on a dead facilitator)', async () => {
+  // Real mode now resolves the settle token BEFORE
+  // any probe or network I/O, so the no-token run fails at the token
+  // gate (exit 1) instead of at the probe — the mock-mode guard still
+  // does not fire, and with a (synthetic) token present the probe
+  // failure (exit 2) is unchanged.
   const env = await launcherEnv({
     AGENTTRUST_X402_FACILITATOR_MODE: undefined,
     AGENTTRUST_X402_ALLOW_MOCK: undefined,
@@ -422,13 +427,32 @@ test('10. launcher: real mode is unaffected by the guard (still exit 2 on a dead
   const { child, getStderr } = spawnLauncher(env);
   try {
     const code = await waitForExit(child, 20_000);
-    eq(code, 2, 'exits 2 (facilitator probe failed — real mode, unchanged)');
-    ok(getStderr().includes('facilitator probe failed'), 'the probe ran and failed');
+    eq(code, 1, 'no token → exit 1 at the token gate (before any probe)');
+    ok(getStderr().includes('AGENTTRUST_FACILITATOR_SETTLE_TOKEN is required in real mode'), 'the token gate refused startup');
+    ok(!getStderr().includes('facilitator probe failed'), 'the probe never ran');
     ok(!getStderr().includes('AGENTTRUST_X402_ALLOW_MOCK'), 'the guard did not fire for real mode');
     ok(!getStderr().includes('NODE_ENV=production'), 'no production check for real mode');
   } finally {
     if (child.exitCode === null) child.kill('SIGKILL');
+  }
+  const envWithToken = await launcherEnv({
+    AGENTTRUST_X402_FACILITATOR_MODE: undefined,
+    AGENTTRUST_X402_ALLOW_MOCK: undefined,
+    NODE_ENV: undefined,
+    AGENTTRUST_FACILITATOR_SETTLE_TOKEN: 'synthetic-settle-token-0123456789',
+  });
+  const dir2 = envWithToken['__dir']!;
+  const second = spawnLauncher(envWithToken);
+  try {
+    const code = await waitForExit(second.child, 20_000);
+    eq(code, 2, 'with token → exits 2 (facilitator probe failed — real mode, unchanged)');
+    ok(second.getStderr().includes('facilitator probe failed'), 'the probe ran and failed');
+    ok(!second.getStderr().includes('AGENTTRUST_X402_ALLOW_MOCK'), 'the guard did not fire for real mode');
+    ok(!second.getStderr().includes('NODE_ENV=production'), 'no production check for real mode');
+  } finally {
+    if (second.child.exitCode === null) second.child.kill('SIGKILL');
     rmSync(dir, { recursive: true, force: true });
+    rmSync(dir2, { recursive: true, force: true });
   }
 });
 
