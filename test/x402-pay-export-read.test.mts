@@ -16,9 +16,13 @@
  *
  * The payment script is spawned as a subprocess with a bad export
  * (symlink, wrong mode, wrong address, missing) and must refuse with
- * exit 1 before touching any network. The good-export spawn is not
- * attempted here: the script would block on the node check, which
- * needs live network access.
+ * exit 1 before touching any network. A good export is spawned too,
+ * with the node host pointed at 127.0.0.1 on a port this file first
+ * verifies is closed: the script must pass the export loader and
+ * fail at the node check with a connection-refused error, exit 1,
+ * and no account lookup or payment. Nothing leaves the host — the
+ * refused localhost connection is the only network attempt — and
+ * the resource URL is a dummy that is never reached.
  *
  * SYNTHETIC fixtures only: the export shape below uses obvious placeholder
  * hex ('aa'/'bb'/'cc' repeats) — no real key material — and the signer
@@ -34,6 +38,7 @@ import { chmodSync, mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync, wr
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
+import { createConnection, createServer } from 'node:net';
 import { Worker } from 'node:worker_threads';
 
 import {
@@ -408,9 +413,87 @@ console.log('\n── 6. script spawn: unusable export refuses exit 1 before any
 
 console.log('\n── 7. script spawn: good export ──');
 
-// A good export would carry the script past the loader into the node
-// check, which needs live network access — not attempted here.
-skipped.push('good export spawn: script would block on the node check (live network required) — not tested');
+// A good export carries the script past the loader into the node check.
+// The node host is pointed at 127.0.0.1 on a port this section first
+// verifies is closed (a TCP connect must fail with ECONNREFUSED), so
+// the only network attempt is a refused localhost connection and no
+// packet leaves the host. The observable safe point is the node-check
+// failure itself: the script prints it only after the loader accepted
+// the export and the script reached the node check, and no account
+// lookup runs — the 'sender nonce=' line is printed only after the
+// node check succeeds — so the failure proves the export passed
+// validation. The spawn is repeated to show the refused path fails
+// fast and deterministically.
+async function closedLocalPort(): Promise<number> {
+  for (let attempt = 0; attempt < 5; attempt++) {
+    const candidate = await new Promise<number>((resolve, reject) => {
+      const server = createServer();
+      server.once('error', reject);
+      server.listen(0, '127.0.0.1', () => {
+        const port = (server.address() as { port: number }).port;
+        server.close(() => resolve(port));
+      });
+    });
+    const refused = await new Promise<boolean>((resolve) => {
+      const socket = createConnection({ host: '127.0.0.1', port: candidate });
+      socket.once('connect', () => {
+        socket.destroy();
+        resolve(false);
+      });
+      socket.once('error', (e) => {
+        socket.destroy();
+        resolve((e as { code?: unknown }).code === 'ECONNREFUSED');
+      });
+    });
+    if (refused) return candidate;
+  }
+  throw new Error('no closed localhost port found');
+}
+
+{
+  const w = tmp('spawn-good');
+  try {
+    const good = join(w.dir, 'good.json');
+    writeAtMode(good, rawFor(ADDR_A), 0o600);
+    let port: number | null = null;
+    try {
+      port = await closedLocalPort();
+    } catch (e) {
+      check('good-export spawn: a closed localhost port is available', false, (e as Error).message);
+    }
+    if (port !== null) {
+      check('good-export spawn: localhost port is closed before spawning', true, `127.0.0.1:${port} refused (ECONNREFUSED)`);
+      const refusedPattern = new RegExp(`x402-pay failed: consensus query failed:.*ECONNREFUSED 127\\.0\\.0\\.1:${port}`);
+      const refusalPattern = /symlink|0600|group-readable|does not match|could not be read/i;
+      for (let run = 1; run <= 5; run++) {
+        const start = Date.now();
+        const result = spawnSync('npx', ['tsx', SCRIPT], {
+          cwd: root,
+          env: {
+            ...process.env,
+            AGENTTRUST_X402_RESOURCE_URL: 'http://127.0.0.1:4590/protected',
+            AGENTTRUST_SENDER_ADDRESS: ADDR_A,
+            AGENTTRUST_SENDER_EXPORT: good,
+            AGENTTRUST_NODE_HOST: '127.0.0.1',
+            AGENTTRUST_NODE_PORT: String(port),
+          },
+          encoding: 'utf8',
+          timeout: 30000,
+        });
+        const elapsed = Date.now() - start;
+        const out = `${result.stdout ?? ''}\n${result.stderr ?? ''}`;
+        check(`good-export spawn run ${run}: exits 1`, result.status === 1, `status=${result.status} signal=${result.signal ?? ''} elapsed=${elapsed}ms`);
+        check(`good-export spawn run ${run}: fails fast`, elapsed < 15000, `elapsed=${elapsed}ms`);
+        check(`good-export spawn run ${run}: fails at the node check`, refusedPattern.test(out), `output: ${(out.trim().split('\n').slice(-1).join('') || '(empty)')}`);
+        check(`good-export spawn run ${run}: no export refusal`, !refusalPattern.test(out), 'no loader refusal marker');
+        check(`good-export spawn run ${run}: no account lookup runs`, !/sender nonce=/.test(out), 'node-check marker absent');
+        check(`good-export spawn run ${run}: no payment runs`, !/settlement:|sender signed digest=|x402-pay: status=/.test(out), 'no payment marker');
+      }
+    }
+  } finally {
+    w.rm();
+  }
+}
 
 const failed = results.filter(([, p]) => !p).length;
 for (const s of skipped) console.log(`NOT TESTED ${s}`);
