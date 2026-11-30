@@ -310,12 +310,27 @@ async function runRacePhase(
     while (Atomics.load(flag, 1) === 0 && Date.now() - start < 10000) {
       await new Promise((r) => setTimeout(r, 25));
     }
+    // The swap count is driven to a fixed target instead of being read
+    // off a wall-clock window: the load loop runs until BOTH the
+    // minimum load count is done AND the swapper has performed the
+    // target number of swaps, so the count at the end is set by
+    // coordination, not by how fast this host schedules the worker.
+    // The deadline is only a deadlock guard — if the worker is wedged
+    // the phase fails honestly instead of spinning forever. The
+    // swapper keeps running freely through the whole loop, so swaps
+    // still land at arbitrary points relative to the loads, including
+    // mid-load; only the phase end is coordinated.
+    const TARGET_SWAPS = 200;
+    const SWAP_DEADLINE_MS = 60_000;
     const swapsBefore = Atomics.load(flag, 1);
+    const loadStart = Date.now();
     let okA = 0;
     let threw = 0;
     let bad = 0;
     let badDetail = '';
-    for (let i = 0; i < iterations; i++) {
+    let loads = 0;
+    let deadlineHit = false;
+    while (loads < iterations || Atomics.load(flag, 1) < TARGET_SWAPS) {
       try {
         // The parser here only JSON-parses what the descriptor read, so
         // the address returned is exactly the content the loader read.
@@ -330,10 +345,16 @@ async function runRacePhase(
       } catch {
         threw++;
       }
+      loads++;
+      if (workerError !== '') break;
+      if (Date.now() - loadStart > SWAP_DEADLINE_MS) {
+        deadlineHit = true;
+        break;
+      }
     }
     const swapsAfter = Atomics.load(flag, 1);
     check(`${label}: never returns swapped-in content`, bad === 0, bad === 0 ? '' : `returned ${badDetail} ${bad}x`);
-    check(`${label}: loads complete (success or fail-closed)`, okA + threw === iterations, `okA=${okA} threw=${threw}`);
+    check(`${label}: loads complete (success or fail-closed)`, okA + threw === loads, `okA=${okA} threw=${threw} loads=${loads}`);
     // No assertion on the success count: with roughly one swap per load
     // the loader fail-closes most loads, and how many slip through
     // before a swap lands is phase-dependent (observed 0–43 across
@@ -341,7 +362,7 @@ async function runRacePhase(
     // is carried by the interleaving checks below plus the post-race
     // load, which proves the loader still returns the good file.
     check(`${label}: swapper interleaved during the loads`, swapsAfter > swapsBefore, `swaps ${swapsBefore} → ${swapsAfter}`);
-    check(`${label}: swapper ran a tight loop`, swapsAfter > 200, `total swaps=${swapsAfter}`);
+    check(`${label}: swapper reached the target swap count during the loads`, !deadlineHit && swapsAfter >= TARGET_SWAPS, `total swaps=${swapsAfter} target=${TARGET_SWAPS} loads=${loads}${deadlineHit ? ' (deadline hit: worker starved)' : ''}`);
     check(`${label}: swapper reported no error`, workerError === '', workerError);
   } finally {
     Atomics.store(flag, 0, 1);
