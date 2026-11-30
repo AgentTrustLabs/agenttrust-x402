@@ -7,6 +7,8 @@
  *   - any mode that is not 0600 exactly (0640, 0610, 0644, 0666, 0604,
  *     and setuid/setgid/sticky variants such as 0o4600),
  *   - a symlink (even one pointing at a 0600 file),
+ *   - a symlinked parent directory (even when the file itself is a
+ *     regular 0600 file reached through the symlink),
  *   - a file owned by a UID other than the process UID,
  * and must accept a 0600 file owned by the process user.
  *
@@ -20,7 +22,7 @@
  * environment cannot chown a file to another UID — see case 12).
  */
 
-import { chmodSync, chownSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, chownSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -279,6 +281,44 @@ console.log('\n── 8. canonical inspector codes for the mode cases ──');
     eq(inspectWalletExportFile(w.file).code, 'world-readable', '0644 code=world-readable');
     chmodSync(w.file, 0o600);
     eq(inspectWalletExportFile(w.file).ok, true, '0600 code path ok');
+  } finally {
+    w.rm();
+  }
+}
+
+console.log('\n── 9. symlinked parent directory rejected ──');
+
+{
+  const w = tmp('parent');
+  try {
+    const real = join(w.dir, 'real');
+    mkdirSync(real);
+    const goodInReal = join(real, 'wallet.json');
+    writeFileSync(goodInReal, JSON.stringify(syntheticExport));
+    chmodSync(goodInReal, 0o600);
+    const linkDir = join(w.dir, 'linkdir');
+    symlinkSync(real, linkDir);
+    const viaLink = join(linkDir, 'wallet.json');
+    eq(inspectWalletExportFile(viaLink).code, 'symlink-parent', 'symlinked parent inspect reports code=symlink-parent');
+    eq(inspectWalletExportFile(goodInReal).ok, true, 'same file via its real parent inspect ok');
+    let parsed = 0;
+    let built = 0;
+    let msg = '';
+    try {
+      loadWalletExportSigner(viaLink, {
+        parseWallet: () => { parsed++; return syntheticExport as never; },
+        buildAccountSigner: () => { built++; return doubleSigner() as never; },
+      });
+    } catch (e) {
+      msg = (e as Error).message;
+    }
+    ok(/symlink/i.test(msg), `symlinked parent load refused: "${msg}"`);
+    eq(parsed, 0, 'symlinked parent gate fires BEFORE the parser (parser not called)');
+    eq(built, 0, 'symlinked parent gate fires BEFORE the signer builder (builder not called)');
+    // A non-directory parent is rejected with its own code.
+    const notDir = join(w.dir, 'not-a-dir');
+    writeFileSync(notDir, 'x');
+    eq(inspectWalletExportFile(join(notDir, 'wallet.json')).code, 'parent-not-directory', 'file-as-parent code=parent-not-directory');
   } finally {
     w.rm();
   }

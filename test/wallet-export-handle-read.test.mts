@@ -1,0 +1,380 @@
+/**
+ * Open-by-handle wallet export read regression.
+ *
+ * The loader must read the export through the descriptor it validated
+ * (open with O_RDONLY | O_NOFOLLOW, fstat on the descriptor, read via
+ * the descriptor, device + inode bound back to the resolved path), so:
+ *   - a normal 0600 export loads through the default reader,
+ *   - a symlink on the file itself is refused,
+ *   - a symlinked parent directory is refused (including through a
+ *     path that only reaches the symlink after resolving traversal),
+ *   - a file swapped in while loads are running is never returned and
+ *     never accepted when its mode is wrong (a background worker
+ *     replaces the path in a tight loop while the loader runs),
+ *   - repeated loads, including failing ones, do not leak descriptors.
+ *
+ * SYNTHETIC fixtures only: the export shape below uses obvious placeholder
+ * hex ('aa'/'bb'/'cc' repeats) — no real key material — and the signer
+ * builder is a test double where a signer is needed, so no real signing
+ * ever happens. Every tmp file/dir is removed in a finally block, and
+ * each background worker is stopped before its section ends.
+ *
+ * Run: npx tsx test/wallet-export-handle-read.test.mts
+ */
+
+import { chmodSync, mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { Worker } from 'node:worker_threads';
+
+import {
+  getWalletExportAddress,
+  inspectWalletExportFile,
+  loadWalletExportSigner,
+} from '../services/facilitator/src/walletExportLoader.js';
+
+const results: Array<[string, boolean, string]> = [];
+const skipped: string[] = [];
+const check = (name: string, pass: boolean, detail = '') => {
+  results.push([name, pass, detail]);
+  console.log(`${pass ? 'ok  ' : 'FAIL'} ${name}${detail ? ` — ${detail}` : ''}`);
+};
+const ok = (v: unknown, m: string) => check(m, Boolean(v));
+const eq = (a: unknown, b: unknown, m: string): void => {
+  check(m, JSON.stringify(a) === JSON.stringify(b), `expected ${JSON.stringify(b)}, got ${JSON.stringify(a)}`);
+};
+
+const ADDR_A = '4dWn8miA4PB7qE7mQpAPtG71JNWz5BBsNJPuq98znRF5evZg4d';
+const ADDR_B = '4EfgogKPXiP1PZpEE4YVZkU4KYFMyvtRKCQ8JEJLdhtaPdQuT5';
+
+// Synthetic export matching the SDK's WalletExportFormat shape. No real key material.
+const exportFor = (address: string) => ({
+  type: 'walletExport',
+  v: 1,
+  environment: 'testnet',
+  value: {
+    address,
+    accountKeys: {
+      threshold: 1,
+      keys: {
+        '0': { threshold: 1, keys: { '0': { signKey: 'aa'.repeat(32), verifyKey: 'bb'.repeat(32) } } },
+      },
+    },
+    credentials: { '0': 'cc'.repeat(32) },
+  },
+});
+const rawFor = (address: string) => JSON.stringify(exportFor(address));
+
+function doubleSigner() {
+  return {
+    async sign(_digest: ArrayBuffer) {
+      return { 0: { 0: 'dd'.repeat(64) } } as never;
+    },
+    getSignatureCount() {
+      return 1n;
+    },
+  };
+}
+
+const tmp = (tag: string) => {
+  const dir = mkdtempSync(join(tmpdir(), `handle-read-${tag}-`));
+  return { dir, file: join(dir, 'wallet.json'), rm: () => rmSync(dir, { recursive: true, force: true }) };
+};
+
+const writeAtMode = (file: string, raw: string, mode: number) => {
+  writeFileSync(file, raw);
+  chmodSync(file, mode);
+};
+
+console.log('\n── 1. normal path loads through the default reader ──');
+
+{
+  const w = tmp('normal');
+  try {
+    writeAtMode(w.file, rawFor(ADDR_A), 0o600);
+    // Fully default dependencies: descriptor read + real parser.
+    eq(getWalletExportAddress(w.file), ADDR_A, 'default reader + real parser returns the export address');
+    const signer = loadWalletExportSigner(w.file, {
+      buildAccountSigner: () => doubleSigner() as never,
+    });
+    ok(typeof signer.sign === 'function', 'default reader + real parser builds a signer (stub builder)');
+    const insp = inspectWalletExportFile(w.file);
+    eq(insp.ok, true, 'normal file inspect ok');
+    eq(insp.mode, '0o600', 'normal file inspect reports mode 0o600');
+  } finally {
+    w.rm();
+  }
+}
+
+console.log('\n── 2. symlink on the file itself refused (default reader) ──');
+
+{
+  const w = tmp('symlink-file');
+  const link = join(w.dir, 'link.json');
+  try {
+    writeAtMode(w.file, rawFor(ADDR_A), 0o600);
+    symlinkSync(w.file, link);
+    let msg = '';
+    try {
+      getWalletExportAddress(link);
+    } catch (e) {
+      msg = (e as Error).message;
+    }
+    ok(/symlink/i.test(msg), `symlink file refused as a symlink: "${msg}"`);
+    eq(inspectWalletExportFile(link).code, 'symlink', 'symlink file inspect reports code=symlink');
+  } finally {
+    w.rm();
+  }
+}
+
+console.log('\n── 3. symlinked parent directory refused ──');
+
+{
+  const w = tmp('symlink-parent');
+  try {
+    const real = join(w.dir, 'real');
+    mkdirSync(real);
+    const goodInReal = join(real, 'wallet.json');
+    writeAtMode(goodInReal, rawFor(ADDR_A), 0o600);
+    const linkDir = join(w.dir, 'linkdir');
+    symlinkSync(real, linkDir);
+
+    let msg = '';
+    try {
+      loadWalletExportSigner(join(linkDir, 'wallet.json'), {
+        parseWallet: () => exportFor(ADDR_A) as never,
+        buildAccountSigner: () => doubleSigner() as never,
+      });
+    } catch (e) {
+      msg = (e as Error).message;
+    }
+    ok(/symlink/i.test(msg), `symlinked parent refused: "${msg}"`);
+    eq(inspectWalletExportFile(join(linkDir, 'wallet.json')).code, 'symlink-parent', 'symlinked parent inspect reports code=symlink-parent');
+    eq(getWalletExportAddress(goodInReal), ADDR_A, 'same file via its real parent still loads');
+
+    // Nested: the symlink is a grandparent of the file.
+    const deepReal = join(w.dir, 'deep');
+    mkdirSync(join(deepReal, 'a', 'b'), { recursive: true });
+    const deepFile = join(deepReal, 'a', 'b', 'wallet.json');
+    writeAtMode(deepFile, rawFor(ADDR_A), 0o600);
+    const deepLink = join(w.dir, 'deeplink');
+    symlinkSync(join(deepReal, 'a'), deepLink);
+    eq(
+      inspectWalletExportFile(join(deepLink, 'b', 'wallet.json')).code,
+      'symlink-parent',
+      'symlinked grandparent inspect reports code=symlink-parent',
+    );
+
+    // Traversal is resolved before validation: a '..' that lands under
+    // the symlinked parent is rejected, a '..' that lands under the real
+    // parent loads — neither escapes the resolved directory.
+    eq(
+      inspectWalletExportFile(join(real, '..', 'linkdir', 'wallet.json')).code,
+      'symlink-parent',
+      'traversal resolving under a symlinked parent is rejected',
+    );
+    eq(
+      getWalletExportAddress(join(linkDir, '..', 'real', 'wallet.json')),
+      ADDR_A,
+      'traversal resolving under the real parent loads',
+    );
+  } finally {
+    w.rm();
+  }
+}
+
+console.log('\n── 4. permission rejections still hold on the descriptor path ──');
+
+{
+  const w = tmp('perm');
+  try {
+    writeAtMode(w.file, rawFor(ADDR_A), 0o640);
+    let parsed = 0;
+    let msg = '';
+    try {
+      loadWalletExportSigner(w.file, {
+        parseWallet: () => { parsed++; return exportFor(ADDR_A) as never; },
+        buildAccountSigner: () => doubleSigner() as never,
+      });
+    } catch (e) {
+      msg = (e as Error).message;
+    }
+    ok(/0600|group-readable/.test(msg), `0640 refused on the descriptor path: "${msg}"`);
+    ok(msg.includes('0o640'), '0640 refusal names the offending mode');
+    eq(parsed, 0, '0640 gate fires BEFORE the parser (parser not called)');
+    chmodSync(w.file, 0o666);
+    let msg2 = '';
+    try {
+      getWalletExportAddress(w.file);
+    } catch (e) {
+      msg2 = (e as Error).message;
+    }
+    ok(/world-readable/.test(msg2), `0666 refused on the descriptor path: "${msg2}"`);
+  } finally {
+    w.rm();
+  }
+}
+
+console.log('\n── 5. failure cleanup: repeated loads do not leak descriptors ──');
+
+{
+  const w = tmp('fds');
+  try {
+    const good = join(w.dir, 'good.json');
+    const badMode = join(w.dir, 'badmode.json');
+    const link = join(w.dir, 'link.json');
+    writeAtMode(good, rawFor(ADDR_A), 0o600);
+    writeAtMode(badMode, rawFor(ADDR_A), 0o640);
+    symlinkSync(good, link);
+    const missing = join(w.dir, 'does-not-exist.json');
+    const fdCount = () => readdirSync('/proc/self/fd').length;
+    let before = -1;
+    let after = -1;
+    try {
+      before = fdCount();
+    } catch {
+      skipped.push('descriptor-leak: /proc/self/fd is not readable on this platform');
+    }
+    if (before >= 0) {
+      for (let i = 0; i < 300; i++) {
+        getWalletExportAddress(good);
+        try { getWalletExportAddress(missing); } catch { /* expected */ }
+        try { getWalletExportAddress(badMode); } catch { /* expected */ }
+        try { getWalletExportAddress(link); } catch { /* expected */ }
+      }
+      after = fdCount();
+      check('no descriptor leak over 300 mixed loads', after <= before + 1, `fds ${before} → ${after}`);
+    }
+  } finally {
+    w.rm();
+  }
+}
+
+// Background swapper: runs on a worker thread so it interleaves with the
+// synchronous loader on the main thread. It replaces the target path in a
+// tight loop — either with a wrong-mode file carrying a different address
+// ('mode' phase) or with a symlink to such a file ('symlink' phase) —
+// while the main thread loads the path repeatedly. The loader must never
+// return the swapped-in address and never accept the swapped-in file.
+const SWAPPER_CODE = [
+  "const { workerData } = require('node:worker_threads');",
+  "const fs = require('node:fs');",
+  "const path = require('node:path');",
+  'const flag = new Int32Array(workerData.sab);',
+  'const staging = path.join(workerData.dir, "staging.json");',
+  'let n = 0;',
+  'try {',
+  "  while (Atomics.load(flag, 0) === 0) {",
+  "    if (workerData.phase === 'symlink' && n % 2 === 1) {",
+  '      try { fs.unlinkSync(workerData.target); } catch (e) {}',
+  '      fs.symlinkSync(workerData.badFile, workerData.target);',
+  '    } else {',
+  "      const useBad = workerData.phase === 'mode' && n % 2 === 1;",
+  '      fs.writeFileSync(staging, useBad ? workerData.badRaw : workerData.goodRaw);',
+  '      fs.chmodSync(staging, useBad ? 0o640 : 0o600);',
+  '      fs.renameSync(staging, workerData.target);',
+  '    }',
+  '    n++;',
+  '    Atomics.store(flag, 1, n);',
+  '  }',
+  '} catch (e) {',
+  "  try { fs.writeFileSync(path.join(workerData.dir, 'swapper-error.txt'), String((e && e.message) || e)); } catch (e2) {}",
+  '}',
+].join('\n');
+
+async function runRacePhase(
+  label: string,
+  phase: 'mode' | 'symlink',
+  target: string,
+  dir: string,
+  badFile: string,
+  iterations: number,
+): Promise<void> {
+  const sab = new SharedArrayBuffer(8);
+  const flag = new Int32Array(sab);
+  const worker = new Worker(SWAPPER_CODE, {
+    eval: true,
+    workerData: { dir, target, badFile, goodRaw: rawFor(ADDR_A), badRaw: rawFor(ADDR_B), sab, phase },
+  });
+  let workerError = '';
+  worker.on('error', (e) => {
+    workerError = String((e as Error)?.message ?? e);
+  });
+  try {
+    // Let the swapper start interleaving before the first load.
+    await new Promise((r) => setTimeout(r, 50));
+    const swapsBefore = Atomics.load(flag, 1);
+    let okA = 0;
+    let threw = 0;
+    let bad = 0;
+    let badDetail = '';
+    for (let i = 0; i < iterations; i++) {
+      try {
+        // The parser here only JSON-parses what the descriptor read, so
+        // the address returned is exactly the content the loader read.
+        const addr = getWalletExportAddress(target, {
+          parseWallet: (raw: string) => JSON.parse(raw) as never,
+        });
+        if (addr === ADDR_A) okA++;
+        else {
+          bad++;
+          badDetail = addr;
+        }
+      } catch {
+        threw++;
+      }
+    }
+    const swapsAfter = Atomics.load(flag, 1);
+    check(`${label}: never returns swapped-in content`, bad === 0, bad === 0 ? '' : `returned ${badDetail} ${bad}x`);
+    check(`${label}: loads complete (success or fail-closed)`, okA + threw === iterations, `okA=${okA} threw=${threw}`);
+    check(`${label}: good file loads at least once`, okA > 0, `okA=${okA}`);
+    check(`${label}: swapper interleaved during the loads`, swapsAfter > swapsBefore, `swaps ${swapsBefore} → ${swapsAfter}`);
+    check(`${label}: swapper ran a tight loop`, swapsAfter > 200, `total swaps=${swapsAfter}`);
+    check(`${label}: swapper reported no error`, workerError === '', workerError);
+  } finally {
+    Atomics.store(flag, 0, 1);
+    const exited = await Promise.race([
+      new Promise<boolean>((resolve) => {
+        worker.once('exit', () => resolve(true));
+      }),
+      new Promise<boolean>((resolve) => setTimeout(() => resolve(false), 5000)),
+    ]);
+    if (!exited) await worker.terminate();
+  }
+}
+
+console.log('\n── 6. race: wrong-mode file swapped in under the loader ──');
+
+{
+  const w = tmp('race-mode');
+  try {
+    writeAtMode(w.file, rawFor(ADDR_A), 0o600);
+    await runRacePhase('mode-swap', 'mode', w.file, w.dir, join(w.dir, 'unused.json'), 400);
+    // Restore the good file and confirm the loader still works after the race.
+    writeAtMode(w.file, rawFor(ADDR_A), 0o600);
+    eq(getWalletExportAddress(w.file), ADDR_A, 'loader works after the mode-swap race');
+  } finally {
+    w.rm();
+  }
+}
+
+console.log('\n── 7. race: symlink swapped in under the loader ──');
+
+{
+  const w = tmp('race-symlink');
+  try {
+    const badFile = join(w.dir, 'bad-target.json');
+    writeAtMode(badFile, rawFor(ADDR_B), 0o600);
+    writeAtMode(w.file, rawFor(ADDR_A), 0o600);
+    await runRacePhase('symlink-swap', 'symlink', w.file, w.dir, badFile, 400);
+    writeAtMode(w.file, rawFor(ADDR_A), 0o600);
+    eq(getWalletExportAddress(w.file), ADDR_A, 'loader works after the symlink-swap race');
+  } finally {
+    w.rm();
+  }
+}
+
+const failed = results.filter(([, p]) => !p).length;
+for (const s of skipped) console.log(`NOT TESTED ${s}`);
+console.log(`\nwallet-export-handle-read: ${results.length - failed}/${results.length} passed, ${failed} failed${skipped.length ? `, ${skipped.length} not tested` : ''}`);
+process.exit(failed ? 1 : 0);
