@@ -22,6 +22,7 @@ import { signingDigestOf, transactionEnergyOf } from '../services/facilitator/sr
 import { SIMPLE_TRANSFER_BASE_COST } from '../services/facilitator/src/energy.js';
 import { generateOwnerAuthorizationKeyPair } from '../services/facilitator/src/ownerAuthorization.js';
 import { ReadOnlySettlementStateReader, RepositorySettlementStateReader, SqliteOwnerAuthorizationRepository } from '../services/facilitator/src/ownerAuthorizationRepository.js';
+import { stopSpawnedOwner } from './owner-stop.mts';
 
 const results: Array<[string, boolean, string]> = [];
 const check = (name: string, pass: boolean, detail = '') => {
@@ -110,9 +111,15 @@ async function startProc(env: Record<string, string>, asUser?: string) {
   });
   return { url, child, exited, stop: async () => {
     if (child.exitCode === null) {
-      // A sudo-spawned child must be killed as a GROUP: killing sudo alone
-      // orphans the node server behind it.
-      if (asUser && child.pid !== undefined) { try { process.kill(-child.pid, 'SIGKILL'); } catch { child.kill('SIGKILL'); } }
+      // R4 (29 Nov 2026): exact-PID-only stop via the shared helper.
+      // The old group SIGKILL also hit any non-descendant sharing the
+      // sudo child's process group. The helper snapshots the tree from
+      // the tracked handle, verifies the server-path marker in a
+      // descendant's cmdline, and signals verified exact PIDs only
+      // (SIGTERM, then SIGKILL on escalation). The plain (non-asUser)
+      // branch was already exact-PID — `child.kill` targets the
+      // handle PID only — so it is unchanged.
+      if (asUser && child.pid !== undefined) await stopSpawnedOwner(child, { expect: SERVER, termMs: 5_000 });
       else child.kill('SIGKILL');
     }
     await exited;
@@ -176,6 +183,11 @@ async function startW5Owner(ownerDir: string, sock: string, env: Record<string, 
     proc.on('exit', () => { clearTimeout(t); resolve(); });
   });
   if (!ready) {
+    // F10: a live-but-never-ready chain must not leak with no handle.
+    // Best-effort stop via the shared helper before throwing; it is a
+    // safe no-op if the handle is already dead (returns early with
+    // ambiguous:true and no signal). Log dumps + throw follow as before.
+    try { await stopSpawnedOwner(proc, { expect: OWNER_SCRIPT }); } catch { /* stop is best-effort here; the throw below is the verdict */ }
     writeFileSync('/tmp/w5-owner-stderr.log', stderr);
     writeFileSync('/tmp/w5-owner-stdout.log', stdout);
     try {
@@ -193,22 +205,17 @@ async function startW5Owner(ownerDir: string, sock: string, env: Record<string, 
   sudo('chmod', '666', sock);
   return { proc };
 }
-async function stopW5Owner(o: OwnerProc) {
-  // Kill the whole process GROUP (detached spawn above): SIGTERM to the
-  // npx process alone never reaches the node child through the npx → sh →
-  // node chain, which is why earlier runs leaked Owner processes.
-  const pid = o.proc.pid;
-  if (pid !== undefined) { try { process.kill(-pid, 'SIGTERM'); } catch { o.proc.kill('SIGTERM'); } } else o.proc.kill('SIGTERM');
-  const exited = await new Promise<boolean>((resolve) => {
-    if (o.proc.exitCode !== null) return resolve(true);
-    const t = setTimeout(() => resolve(false), 10000);
-    o.proc.on('exit', () => { clearTimeout(t); resolve(true); });
-  });
-  if (!exited) {
-    if (pid !== undefined) { try { process.kill(-pid, 'SIGKILL'); } catch { o.proc.kill('SIGKILL'); } } else o.proc.kill('SIGKILL');
-    await new Promise((r) => setTimeout(r, 500));
-  }
-}
+// stopW5Owner is DELETED (29 Nov 2026): the old group-kill-only stop
+// silently left the uid-997 Owner alive (group signal from a uid-1001
+// runner is EPERM-skipped per-member; sudo's forwarding stops at sh)
+// while reporting the sudo handle dead. The W5 call site now uses the
+// shared test/owner-stop.mts v3 helper (stopSpawnedOwner,
+// EXACT-PID-ONLY) with the absolute Owner script path as the identity
+// marker — same treatment B-1 gave the old stopOwner. v3 sends NO group
+// signal at all: every target is a verified exact PID (same-UID direct,
+// foreign-UID via `sudo -n kill -<SIGNAL> <pid>`), so an in-group
+// non-descendant decoy survives the stop. The exact-PID delivery to
+// verified snapshot PIDs is what kills the Owner.
 
 // ═══ 1. hash binding ════════════════════════════════════════════════════
 
@@ -548,7 +555,14 @@ console.log('\n── W5. crash immediately after durable hash persistence, befo
     ok(['outcome_unknown', 'prepared', 'submitting'].includes(st?.state ?? ''), `state advanced: ${st?.state}`);
   } finally {
     await proc.stop();
-    if (ownerProc) await stopW5Owner(ownerProc);
+    // The stop result is asserted, not merely awaited: a stop that
+    // killed only sudo (exited=true, treeDead=false) must fail the
+    // suite LOUDLY instead of leaking the Owner silently. The finally
+    // still proceeds to chown-back + w.cleanup() regardless.
+    if (ownerProc) {
+      const stopResult = await stopSpawnedOwner(ownerProc.proc, { expect: OWNER_SCRIPT });
+      check('W5 owner fully stopped (tree dead, verified)', stopResult.treeDead && stopResult.verified, JSON.stringify({ treeDead: stopResult.treeDead, verified: stopResult.verified, ambiguous: stopResult.ambiguous, signaledViaSudo: stopResult.signaledViaSudo }));
+    }
     // The Owner directory is Owner-owned 0700 (chowned after the seed so
     // the Owner can open its own database) and the socket directory is
     // Owner-owned 0755. A non-root test user cannot scandir the first or
