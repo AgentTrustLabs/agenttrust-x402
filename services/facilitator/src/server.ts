@@ -256,6 +256,24 @@ async function checkOwnerDbSeparation(
 }
 
 /**
+ * Parse the previous settle-token window expiry from the environment.
+ *
+ * Unset or empty means no previous token. Anything else must be a
+ * positive integer epoch-ms timestamp; anything else fails startup
+ * closed rather than silently disabling the rotation bound.
+ */
+function parsePreviousTokenExpiry(raw: string | undefined): number | undefined {
+  if (raw === undefined || raw.trim() === '') return undefined;
+  const value = Number(raw);
+  if (!Number.isInteger(value) || value <= 0) {
+    throw new ConfigurationError(
+      'FACILITATOR_SETTLE_TOKEN_PREVIOUS_EXPIRES_AT must be an epoch timestamp in ms',
+    );
+  }
+  return value;
+}
+
+/**
  * Build and start the facilitator. Returns the bound URL so tests can point the gateway's
  * `createHttpFacilitator({ url })` at it.
  */
@@ -483,10 +501,28 @@ export async function startFacilitator(
   // Bearer gate for POST /settle and POST /verify (security hardening,
   // d52042c4; see buildSettleAuth for the design note). Real mode
   // requires the token; mock mode enforces it only when configured.
+  // The previous-token pair comes from the environment directly
+  // (FACILITATOR_SETTLE_TOKEN_PREVIOUS_SHA256 /
+  // FACILITATOR_SETTLE_TOKEN_PREVIOUS_EXPIRES_AT): the previous digest
+  // is accepted only inside its bounded window, then rejected, so a
+  // credential rotation never leaves the old token accepted without
+  // limit. An empty previous digest is unset, like the other digests.
+  const previousTokenRaw = env['FACILITATOR_SETTLE_TOKEN_PREVIOUS_SHA256'];
+  const previousExpiresAt = parsePreviousTokenExpiry(env['FACILITATOR_SETTLE_TOKEN_PREVIOUS_EXPIRES_AT']);
   const settleAuth = buildSettleAuth(
-    { mode: config.mode, tokenSha256: config.settleTokenSha256 ?? undefined },
+    {
+      mode: config.mode,
+      tokenSha256: config.settleTokenSha256 ?? undefined,
+      ...(previousTokenRaw !== undefined && previousTokenRaw !== ''
+        ? { previousTokenSha256: previousTokenRaw }
+        : {}),
+      ...(previousExpiresAt !== undefined ? { previousExpiresAt } : {}),
+    },
     opts.now ? { now: opts.now } : {},
   );
+  if (settleAuth?.rotationWindowActive()) {
+    console.log('settle token rotation window active: the previous token is accepted until its configured expiry, then rejected');
+  }
   const verifier = opts.verifier ?? (await buildVerifier(config));
   const reconciler = new ReconciliationService({ repository: core.store, verifier });
 
@@ -543,11 +579,21 @@ export async function startFacilitator(
             network: config.network,
             canSign: signer.info().canSign,
             ownerReachable: reachable,
+            settleAuthConfigured: settleAuth !== null,
+            rotationWindowActive: settleAuth?.rotationWindowActive() ?? false,
             ...(reachable ? {} : { ownerReason: check.reason ?? 'unreachable' }),
           });
           return;
         }
-        json(res, 200, { ok: true, mode: config.mode, network: config.network, canSign: signer.info().canSign, ownerReachable: true });
+        json(res, 200, {
+          ok: true,
+          mode: config.mode,
+          network: config.network,
+          canSign: signer.info().canSign,
+          ownerReachable: true,
+          settleAuthConfigured: settleAuth !== null,
+          rotationWindowActive: settleAuth?.rotationWindowActive() ?? false,
+        });
         return;
       }
       if (method === 'GET' && url === '/supported') {

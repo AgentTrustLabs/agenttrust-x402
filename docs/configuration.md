@@ -52,7 +52,7 @@ This document covers configuration and environment variables for AgentTrust.
 | `AGENTTRUST_X402_HOST` | `127.0.0.1` | Bind host. An unset, empty, or whitespace-only value is normalized to `127.0.0.1` (loopback). Never expose publicly without an auth layer in front. |
 | `AGENTTRUST_X402_PORT` | `4590` | Bind port. |
 | `AGENTTRUST_FACILITATOR_URL` | `http://127.0.0.1:8787` | Facilitator URL (real mode only). Note: there is no `X402` in this name. |
-| `AGENTTRUST_FACILITATOR_SETTLE_TOKEN` | unset | Required in real mode: the shared-secret bearer token the facilitator gates POST `/verify` and POST `/settle` behind. Sourced from `process.env` only (delivered via the service's systemd `EnvironmentFile`, `resource.env`); no env file is read and there is no `*_FILE` override. Unset (including empty/whitespace-only) or malformed fails startup before any probe or network I/O. Malformed = not matching the facilitator token shape (16–512 chars, letters/digits and `. _ ~ + / = -` only, no surrounding whitespace — a whitespace-padded value is rejected, not trimmed). Ignored in mock mode (no facilitator is contacted). The value is never logged. The code cannot verify `resource.env` is mode 0600 / owned by the service UID — that stays a deployment-time preflight check. |
+| `AGENTTRUST_FACILITATOR_SETTLE_TOKEN` | unset | Required in real mode: the shared-secret bearer token the facilitator gates POST `/verify` and POST `/settle` behind. Sourced from `process.env` only (delivered via the service's systemd `EnvironmentFile`, `resource.env`); no env file is read and there is no `*_FILE` override. Unset (including empty/whitespace-only) or malformed fails startup before any probe or network I/O. Malformed = not matching the facilitator token shape (16–512 chars, letters/digits and `. _ ~ + / = -` only, no surrounding whitespace — a whitespace-padded value is rejected, not trimmed). Ignored in mock mode (no facilitator is contacted). The value is never logged. A well-formed token the facilitator rejects fails startup after the probe, before any payment is attempted (the launcher verifies the token is accepted with an empty-body POST `/verify` — see `src/x402/settleToken.ts`). The code cannot verify `resource.env` is mode 0600 / owned by the service UID — that stays a deployment-time preflight check. |
 | `AGENTTRUST_X402_PAY_TO` | `3dX7PEbUkmarXKhPo6HwRK6YWZtmAgJdDRt5UELd7k63AsUwUB` | Recipient account for x402 payment (the verified test recipient). |
 | `AGENTTRUST_X402_AMOUNT` | `1` | Payment amount in microCCD. Amounts are always microCCD (1 microCCD = 10^-6 CCD); the resource-server default is 1 microCCD per access. |
 | `AGENTTRUST_X402_RESOURCE_PATH` | `/protected` | Protected resource route served by this server. |
@@ -64,6 +64,29 @@ This document covers configuration and environment variables for AgentTrust.
 | `AGENTTRUST_NODE_HOST` | `grpc.testnet.concordium.com` | Concordium gRPC host. |
 | `AGENTTRUST_NODE_PORT` | `20000` | Concordium gRPC port. |
 | `AGENTTRUST_DISCOVERY_DB` | `/home/hatch/agenttrust-state/discovery.db` | Persistent Discovery registry SQLite file (the same file the `agenttrust-discovery` CLI writes to). This default is specific to the reference deployment environment, not a universal path — on other hosts, set a path that fits your environment and ensure the directory exists and is writable. |
+
+### Facilitator (`services/facilitator/src/server.ts`)
+
+| Variable | Default | Description |
+|---|---|---|
+| `FACILITATOR_SETTLE_TOKEN_SHA256` | unset | Required in real mode: the SHA-256 hex digest of the shared-secret bearer token that gates POST `/verify` and POST `/settle`. Configure the digest, never the token itself. Unset in real mode fails startup. Optional in mock mode (unset means no bearer gate). |
+| `FACILITATOR_SETTLE_TOKEN_PREVIOUS_SHA256` | unset | Optional: the SHA-256 hex digest of the previous settle token, accepted only inside its rotation window (see below). Lets a credential be replaced without dropping callers that still hold the old token, for a bounded time. Must differ from the current digest. |
+| `FACILITATOR_SETTLE_TOKEN_PREVIOUS_EXPIRES_AT` | unset | Required whenever `FACILITATOR_SETTLE_TOKEN_PREVIOUS_SHA256` is set: the absolute expiry of the previous-token window, as an epoch timestamp in milliseconds. Once the expiry passes, the previous token is rejected (a digest match past the window reports `expired`, distinct from a wrong token's `invalid`). A previous digest without an expiry, an expiry without a digest, a malformed digest, or a non-numeric expiry all fail facilitator startup. An expiry already in the past is accepted as configuration but the window is closed: the previous token is rejected from the start. |
+
+Readiness (`GET /healthz`) reports the settle-auth configuration state without leaking any secret material: `settleAuthConfigured` (whether a bearer gate is configured) and `rotationWindowActive` (whether a previous token is configured and its window is still open).
+
+### Rotating the settle token (safe deployment order)
+
+The facilitator and the resource server are configured separately, so a rotation done in the wrong order leaves one side holding a credential the other side rejects — and in real mode that breaks payment silently until the first payment fails. Rotate in this order:
+
+1. Generate the new token and its SHA-256 digest (the digest is what the facilitator is configured with; the token itself is what the caller holds).
+2. Configure the facilitator with the new digest as current (`FACILITATOR_SETTLE_TOKEN_SHA256`) and the old digest as previous (`FACILITATOR_SETTLE_TOKEN_PREVIOUS_SHA256`) together with a bounded window expiry (`FACILITATOR_SETTLE_TOKEN_PREVIOUS_EXPIRES_AT`, epoch ms). Pick a window long enough to update and restart the caller — an hour is a reasonable default; the window must have an end, it is never open-ended.
+3. Restart (or reload) the facilitator. Both tokens are accepted from this point: the new one as current, the old one inside its window. Verify with `GET /healthz`: `settleAuthConfigured` is `true` and `rotationWindowActive` is `true`.
+4. Update the caller environment (`AGENTTRUST_FACILITATOR_SETTLE_TOKEN`) to the new token.
+5. Restart the caller. At startup the caller verifies the token is actually accepted by the facilitator (empty-body POST `/verify`) before any payment is attempted: a mismatch fails caller startup with an error naming the mismatch, instead of failing the first payment. Verify the startup log carries `facilitator settle token accepted by the facilitator`.
+6. After the window expires, remove the previous digest and its expiry from the facilitator configuration and restart the facilitator. From then on only the new token is accepted; the old token is rejected. Verify with `GET /healthz`: `rotationWindowActive` is `false`.
+
+Rollback: to go back to the old token, restore the old digest as the current token (`FACILITATOR_SETTLE_TOKEN_SHA256`) and clear the previous slot (unset `FACILITATOR_SETTLE_TOKEN_PREVIOUS_SHA256` and `FACILITATOR_SETTLE_TOKEN_PREVIOUS_EXPIRES_AT`), restart the facilitator, then restore the old token in the caller environment and restart the caller. After a rollback the old token works and the newer token is rejected. Do not "roll back" by re-adding the newer token as the previous token while the old token is current unless that is the rotation you actually intend — the previous slot is for the token being replaced, not a second current token.
 
 ### Registry verification (`scripts/registry-verify.mjs`)
 
