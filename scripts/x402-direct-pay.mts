@@ -39,8 +39,9 @@
  */
 
 import { createInterface } from 'node:readline';
-import { dirname, join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import type { PaymentRequirements } from '@x402/core/types';
 import { createPersistentStores } from '../src/pairing/persistentStores.js';
 import { WalletStore } from '../src/pairing/walletStore.js';
 import { AgenticWalletManager } from '../src/pairing/agenticWallet.js';
@@ -87,6 +88,37 @@ async function promptLine(question: string): Promise<string> {
   } finally {
     rl.close();
   }
+}
+
+/**
+ * Build the X-PAYMENT envelope for a signed payload.
+ *
+ * `agentId` / `walletId` ride top-level on the envelope: the resource
+ * server's provider reads attribution only from top-level envelope keys
+ * and threads it to the facilitator's settle request, so a payment made
+ * through this script is attributable to the paying agent. The values
+ * come from the caller's own agent and wallet records (the agent id and
+ * the wallet id of the record the payload was built from). The provider
+ * validates them (non-empty, at most 128 chars, no control chars);
+ * malformed attribution refuses the payment instead of being dropped.
+ */
+export function buildDirectPayEnvelope(args: {
+  requirements: PaymentRequirements;
+  payload: unknown;
+  resourceUrl: string;
+  requestId: string;
+  agentId: string;
+  walletId: string;
+}): Record<string, unknown> {
+  return {
+    x402Version: 2,
+    accepted: args.requirements,
+    payload: args.payload,
+    resource: { url: args.resourceUrl },
+    requestId: args.requestId,
+    agentId: args.agentId,
+    walletId: args.walletId,
+  };
 }
 
 async function main(): Promise<void> {
@@ -244,13 +276,14 @@ async function main(): Promise<void> {
       if (!built.ok) throw new Error(`payment refused: ${built.reason}`);
       console.log(`signed: sender=${built.sender} nonce=${built.nonce} digest=${built.digest} energy=${built.energy} NRG`);
       signed = true;
-      return {
-        x402Version: 2,
-        accepted: requirements,
+      return buildDirectPayEnvelope({
+        requirements,
         payload: built.payload,
-        resource: { url: resourceUrl },
+        resourceUrl,
         requestId,
-      };
+        agentId: AGENT_ID,
+        walletId: built.walletId,
+      });
     },
   });
 
@@ -305,7 +338,19 @@ async function main(): Promise<void> {
   process.exit(exitCode);
 }
 
-main().catch((e) => {
-  console.error('x402-direct-pay failed:', e instanceof Error ? e.message : e);
-  process.exit(1);
+// Run only when executed directly, not when imported (a test imports this
+// module to check the envelope builder). tsx puts the script path in argv;
+// an importing process (test runner) does not.
+const invokedDirectly = process.argv.slice(1).some((arg) => {
+  try {
+    return resolve(arg) === fileURLToPath(import.meta.url);
+  } catch {
+    return false;
+  }
 });
+if (invokedDirectly) {
+  main().catch((e) => {
+    console.error('x402-direct-pay failed:', e instanceof Error ? e.message : e);
+    process.exit(1);
+  });
+}
