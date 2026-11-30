@@ -26,6 +26,7 @@ import { chmodSync } from 'node:fs';
 import { IpcAuthorizationClient, type AuthorizationRequest } from '../services/facilitator/src/authorization.js';
 import { FacilitatorCore } from '../services/facilitator/src/core.js';
 import { generateOwnerAuthorizationKeyPair } from '../services/facilitator/src/ownerAuthorization.js';
+import { stopSpawnedOwner } from '../test/owner-stop.mts';
 
 const SPONSOR = '3xRV448QMiTDyeAdiS9FfzZLWFUnKqTJZ2bx2aNd44zksrSxUK';
 const SENDER = '4dWn8miA4PB7qE7mQpAPtG71JNWz5BBsNJPuq98znRF5evZg4d';
@@ -102,12 +103,20 @@ const startOwner = (maxEnergy: string, crashAt = 0): Promise<Owner> =>
       reject(new Error(`owner exited early code=${code}: ${stderr.trim().split('\n').slice(-3).join(' | ')}`));
     });
   });
-const stopOwner = async (o: Owner, signal: NodeJS.Signals = 'SIGTERM') => {
+const stopOwner = async (o: Owner) => {
+  // Exact-PID-only stop via the shared helper
+  // (owner-stop.mts v3). The old group SIGTERM/SIGKILL also hit any
+  // non-descendant sharing the `npx` child's process group. The
+  // helper snapshots the tree from the tracked handle, verifies the
+  // Owner script marker, and signals verified exact PIDs only —
+  // SIGTERM first, SIGKILL after a 5 s grace only to still-verified
+  // exact PIDs — which is what reaches the node child the old comment
+  // describes. The old `signal` parameter is gone: every call site
+  // only needs "the Owner is dead" (the crash-window site passed
+  // SIGKILL for emphasis; TERM-then-escalation proves the same
+  // dead state before the restart that follows it).
   if (o.proc.exitCode === null && o.proc.pid !== undefined) {
-    const exited = new Promise<void>((r) => o.proc.once('exit', () => r()));
-    // Kill the whole process group: SIGTERM to `npx` alone leaves the node child alive.
-    try { process.kill(-o.proc.pid, signal); } catch { o.proc.kill(signal); }
-    await Promise.race([exited, new Promise<void>((r) => setTimeout(r, 5_000))]);
+    await stopSpawnedOwner(o.proc, { expect: ownerScript, termMs: 5_000 });
   }
 };
 // Note: the owner does not unlink its socket file on exit; a restart removes the
@@ -298,7 +307,7 @@ const dAuthReq = req(D('d'), {});
 r = await client.authorize(dAuthReq);
 check('17. crash after commit surfaces as owner_unavailable (no false approval)', r.outcome === 'owner_unavailable', `${r.outcome}/${r.reason ?? '-'}`);
 await new Promise((res) => setTimeout(res, 500));
-await stopOwner(owner, 'SIGKILL').catch(() => {});
+await stopOwner(owner).catch(() => {});
 owner = await startOwner('1000');
 r = await client.authorize(dAuthReq);
 check('18. after crash, re-authorize reports authorization_already_recorded', r.outcome === 'rejected' && r.reason === 'authorization_already_recorded', `${r.outcome}/${r.reason ?? '-'}`);

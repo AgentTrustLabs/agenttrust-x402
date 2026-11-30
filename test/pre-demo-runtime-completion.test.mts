@@ -16,6 +16,7 @@ import { spawn } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 
 import { loadConfig, ConfigurationError } from '../services/facilitator/src/config.js';
+import { hashOperatorToken } from '../services/facilitator/src/auth.js';
 import { startFacilitator, inspectWalletFile } from '../services/facilitator/src/server.js';
 import { SqliteSettlementRepository } from '../services/facilitator/src/repository.js';
 import { requirementsKey } from '../services/facilitator/src/store.js';
@@ -84,6 +85,10 @@ const realEnv = (over: Record<string, string> = {}) => ({
   FACILITATOR_SIGNING_SERVICE_SOCKET: '/tmp/t64-sign.sock',
   FACILITATOR_SIGNING_SERVICE_UID: String(SVC_UID),
   FACILITATOR_AUTHZ_SOCKET: '/tmp/t64-authz.sock',
+  // Real-mode facilitators require a settle bearer token (security
+  // hardening); this fixture token stands in for the
+  // operator-configured shared secret.
+  FACILITATOR_SETTLE_TOKEN_SHA256: hashOperatorToken('test-settle-token'),
   FACILITATOR_SIGNING_TIMEOUT_MS: '300',
   FACILITATOR_SENDER_VERIFY_TIMEOUT_MS: '300',
   ...over,

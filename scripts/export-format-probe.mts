@@ -6,7 +6,7 @@
  * No real wallet material is used.
  */
 
-import { writeFileSync, mkdtempSync, rmSync } from 'node:fs';
+import { writeFileSync, mkdtempSync, rmSync, chmodSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { parseWallet } from '@concordium/web-sdk';
@@ -107,6 +107,8 @@ console.log('\n── F. loadWalletExportSigner end-to-end with the documented s
 {
   const { loadWalletExportSigner } = await import('../services/facilitator/src/walletExportLoader.js');
   writeFileSync(file, JSON.stringify(webExport));
+  // Loader enforces strict 0600; a default-mode (0644) fixture would be refused.
+  chmodSync(file, 0o600);
   try {
     const signer = loadWalletExportSigner(file);
     check('F1. loader constructs a signer from the documented export', typeof signer.sign === 'function');
@@ -120,6 +122,7 @@ console.log('\n── G. loader rejects a desktop-backup file ──');
 {
   const { loadWalletExportSigner } = await import('../services/facilitator/src/walletExportLoader.js');
   writeFileSync(file, JSON.stringify({ v: 1, type: 'x', cipherText: 'deadbeef', accounts: [] }));
+  chmodSync(file, 0o600); // strict-0600 fixture so the rejection tested is the parse, not the mode
   let threw = false;
   let message = '';
   try {

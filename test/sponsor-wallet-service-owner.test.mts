@@ -46,6 +46,7 @@ import {
   type OwnerAuthorizationFields,
 } from '../services/facilitator/src/ownerAuthorization.js';
 import { loadSponsorExportSigner } from '../services/facilitator/src/walletExportLoader.js';
+import { signalTreeExactSync } from './exact-pid-stop.mts';
 import {
   createSigningService,
   signingDigestOf,
@@ -143,20 +144,27 @@ function certFieldsForTx(tx: Record<string, unknown>): OwnerAuthorizationFields 
   };
 }
 
-// ── process helpers (detached spawn + process-group kill: SIGTERM to the
-// npx wrapper alone never reaches the node grandchild) ─────────────────────
+// ── process helpers (detached spawn + exact-PID-only stop:
+// SIGTERM to the npx wrapper alone never reaches the node grandchild, so
+// the stop must reach the whole chain — but NEVER by group signal, which
+// would also hit any non-descendant sharing the group. Stops here go
+// through the synchronous exact-PID helper `signalTreeExactSync`
+// (snapshot + marker verification + verified exact PIDs only, deepest
+// first, wrapper last; SIGTERM, then SIGKILL after the same 5 s grace
+// only to still-verified exact PIDs, from the one pre-signal snapshot).
+// NOTE: this file deliberately does NOT import the async shared helper
+// `stopSpawnedOwner` (test/owner-stop.mts): that file has a latent
+// strict error (`process.getuid()` unguarded, owner-stop.mts:421, vs
+// @types/node 26 where `getuid` is optional) which CI's
+// `typecheck:launcher` surfaces the moment it enters that program,
+// and owner-stop.mts must not be touched here (parallel work in
+// progress, read-only). The sync helper is self-contained for exactly
+// this reason — see its header. Re-unify on `stopSpawnedOwner` once
+// owner-stop.mts:421 is guarded.) ────────────────────────────────────────
 interface Spawned {
   proc: ChildProcess;
   text: () => string;
   exited: Promise<number | null>;
-}
-
-function killGroup(proc: ChildProcess, signal: NodeJS.Signals): void {
-  try {
-    if (proc.pid !== undefined) process.kill(-proc.pid, signal);
-  } catch {
-    /* already gone */
-  }
 }
 
 function spawnLauncher(env: Record<string, string | undefined>): Spawned {
@@ -175,7 +183,10 @@ function spawnLauncher(env: Record<string, string | undefined>): Spawned {
   });
   const exited = new Promise<number | null>((resolve) => {
     const t = setTimeout(() => {
-      killGroup(proc, 'SIGKILL');
+      // Watchdog: the launcher did not exit in 30 s. Exact-PID-only
+      // SIGKILL to the verified snapshot tree (synchronous — this
+      // callback cannot await the shared helper).
+      signalTreeExactSync(proc.pid, LAUNCHER, 'SIGKILL');
       resolve(null);
     }, 30_000);
     proc.on('exit', (code) => {
@@ -198,10 +209,15 @@ async function waitListening(s: Spawned, timeoutMs = 30_000): Promise<boolean> {
 
 async function stopLauncher(s: Spawned): Promise<number | null> {
   if (s.proc.exitCode !== null || s.proc.signalCode !== null) return s.proc.exitCode;
-  killGroup(s.proc, 'SIGTERM');
+  // Exact-PID-only stop via the synchronous helper — SIGTERM to the
+  // verified snapshot tree (deepest first, npx wrapper last), SIGKILL
+  // after the same 5 s grace only to still-verified exact PIDs, from
+  // the one pre-signal snapshot (so a wrapper that dies on SIGTERM
+  // cannot hide a surviving service node from the escalation).
+  signalTreeExactSync(s.proc.pid, LAUNCHER, 'SIGTERM', { afterMs: 5_000, signal: 'SIGKILL' });
   const code = await Promise.race([s.exited, sleep(5_000).then(() => null)]);
   if (code !== null) return code;
-  killGroup(s.proc, 'SIGKILL');
+  signalTreeExactSync(s.proc.pid, LAUNCHER, 'SIGKILL');
   return s.exited;
 }
 
@@ -305,7 +321,7 @@ test('1. missing Owner configuration refuses startup (exit 2)', async () => {
     ok(s.text().includes('SIGNING_OWNER_PUBLIC_KEY'), 'refusal names the Owner configuration');
     ok(!s.text().includes('service listening'), 'never reaches listening');
   } finally {
-    if (s.proc.exitCode === null && s.proc.signalCode === null) killGroup(s.proc, 'SIGKILL');
+    if (s.proc.exitCode === null && s.proc.signalCode === null) signalTreeExactSync(s.proc.pid, LAUNCHER, 'SIGKILL');
     w.cleanup();
   }
 });
@@ -322,7 +338,7 @@ test('2. missing Owner public key alone refuses startup (exit 2)', async () => {
     eq(code, 2, `exit 2 (got ${String(code)})`);
     ok(s.text().includes('SIGNING_OWNER_PUBLIC_KEY'), 'refusal names the missing public key');
   } finally {
-    if (s.proc.exitCode === null && s.proc.signalCode === null) killGroup(s.proc, 'SIGKILL');
+    if (s.proc.exitCode === null && s.proc.signalCode === null) signalTreeExactSync(s.proc.pid, LAUNCHER, 'SIGKILL');
     w.cleanup();
   }
 });
@@ -336,7 +352,7 @@ test('3. invalid Owner public key refuses startup before listening', async () =>
     ok(s.text().includes('refusing to start'), 'clean refusal message, not a bare stack trace');
     ok(!s.text().includes('service listening'), 'never reaches listening');
   } finally {
-    if (s.proc.exitCode === null && s.proc.signalCode === null) killGroup(s.proc, 'SIGKILL');
+    if (s.proc.exitCode === null && s.proc.signalCode === null) signalTreeExactSync(s.proc.pid, LAUNCHER, 'SIGKILL');
     w.cleanup();
   }
 });
@@ -350,17 +366,19 @@ test('4. full configuration reaches listening and stops cleanly', async () => {
     ok(existsSync(w.sock), 'signing socket exists');
     ok(await socketAccepts(w.sock), 'socket accepts a connection while running');
     const code = await stopLauncher(s);
-    // The parent only sees the npx wrapper: a group SIGTERM kills the
-    // wrapper by the signal (exit code null, signal SIGTERM), so the
-    // service's own exit code is not observable through it. What IS
+    // The parent only sees the npx wrapper: an exact-PID SIGTERM to
+    // the verified tree kills the wrapper by the signal (exit code
+    // null, signal SIGTERM) — the helper signals descendants first
+    // and the wrapper last, in one synchronous pass, so the wrapper
+    // cannot exit on its own before its own SIGTERM lands. What IS
     // observable — and what this test pins — is that the service stopped
     // and released the socket (a bare SIGTERM to the wrapper alone would
     // leave the service orphaned and still listening).
-    eq(code, null, 'wrapper exits by the group signal');
-    eq(s.proc.signalCode, 'SIGTERM', 'group SIGTERM landed');
+    eq(code, null, 'wrapper exits by the signal');
+    eq(s.proc.signalCode, 'SIGTERM', 'SIGTERM landed on the wrapper');
     ok(!(await socketAccepts(w.sock)), 'socket no longer accepts connections after stop');
   } finally {
-    if (s.proc.exitCode === null && s.proc.signalCode === null) killGroup(s.proc, 'SIGKILL');
+    if (s.proc.exitCode === null && s.proc.signalCode === null) signalTreeExactSync(s.proc.pid, LAUNCHER, 'SIGKILL');
     w.cleanup();
   }
 });

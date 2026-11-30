@@ -68,6 +68,26 @@
  *                                   is rejected fail-closed, before any
  *                                   probe or network I/O.
  *   AGENTTRUST_FACILITATOR_URL      default http://127.0.0.1:8787 (real mode only)
+ *   AGENTTRUST_FACILITATOR_SETTLE_TOKEN
+ *                                   required in real mode: the shared-secret
+ *                                   bearer token the facilitator gates POST
+ *                                   /verify and POST /settle behind (see
+ *                                   src/x402/settleToken.ts). Sourced from
+ *                                   process.env only — delivered via the
+ *                                   service's systemd EnvironmentFile
+ *                                   (resource.env); no env file is ever
+ *                                   read by this process and there is no
+ *                                   *_FILE override. Unset or malformed in
+ *                                   real mode fails startup before any
+ *                                   probe or network I/O. Ignored in mock
+ *                                   mode (no facilitator is contacted).
+ *                                   The value is never logged. A
+ *                                   well-formed token the facilitator
+ *                                   rejects fails startup after the
+ *                                   probe, before any payment is
+ *                                   attempted (empty-body POST /verify —
+ *                                   see src/x402/settleToken.ts
+ *                                   `verifySettleTokenAccepted`).
  *   AGENTTRUST_X402_PAY_TO          default 3dX7PEbUkmarXKhPo6HwRK6YWZtmAgJdDRt5UELd7k63AsUwUB
  *                                   (recipient of both verified live payments)
  *   AGENTTRUST_X402_AMOUNT          default 1 (microCCD)
@@ -129,6 +149,7 @@ import type { ConsumerFacilitator } from '../src/payments/x402.js';
 import { ConcordiumChainVerifier } from '../src/x402/concordiumChainVerifier.js';
 import { startX402ResourceServer, resolveResourceUrl, resolveFacilitatorMode, resolveBindHost, createMockChainVerifier } from '../src/x402/resourceServer.js';
 import { assertMockModeAllowed } from '../src/x402/mockModeGuard.js';
+import { resolveSettleToken, verifySettleTokenAccepted } from '../src/x402/settleToken.js';
 import { mockFacilitator } from '../src/commerce/simulation.js';
 import type { PaymentRequirements } from '@x402/core/types';
 import { createServiceRegistry, buildServicePaymentRequirements, isDiscoverable } from '../src/discovery/registry.js';
@@ -188,6 +209,19 @@ async function main(): Promise<void> {
     host: HOST,
     nodeEnv: process.env.NODE_ENV,
   });
+  // Settle token, resolved before the discovery registry / probe and
+  // before any network I/O: in real mode an unset or malformed
+  // AGENTTRUST_FACILITATOR_SETTLE_TOKEN fails startup here with the
+  // token error — even against a dead facilitator — instead of failing
+  // later at the probe or at the first payment. In mock mode it
+  // returns null and any set value is ignored (no facilitator is
+  // contacted). The value is never logged; only its presence is.
+  // The call is branched on the literal mode so the overloads resolve:
+  // a union-typed mode matches neither overload.
+  const settleToken = mode === 'real'
+    ? resolveSettleToken(process.env.AGENTTRUST_FACILITATOR_SETTLE_TOKEN, 'real')
+    : resolveSettleToken(process.env.AGENTTRUST_FACILITATOR_SETTLE_TOKEN, 'mock');
+  if (mode === 'real') console.log('facilitator settle token: configured (real mode)');
 
   // 0b. Discovery registry (persistent SQLite, same file the operator CLI
   // writes to). Opened before the provider is built so the provider's
@@ -213,11 +247,42 @@ async function main(): Promise<void> {
   let feePayerLog: string;
   if (mode === 'real') {
     // 1. Facilitator capability probe — fail closed when it cannot serve us.
-    const probe = await probeFacilitator({ url: FACILITATOR_URL, timeoutMs: 10_000 });
+    // The settle token is sent here too: the probe hits /supported, a read
+    // route the server leaves unauthenticated by design, so the
+    // Authorization header is accepted and ignored there. Sending the same
+    // headers on every facilitator request keeps one credential path.
+    const settleHeaders = { Authorization: `Bearer ${settleToken}` };
+    const probe = await probeFacilitator({ url: FACILITATOR_URL, timeoutMs: 10_000, headers: settleHeaders });
     if (!probe.ok) {
       console.error(`facilitator probe failed (${probe.kind}): ${probe.error} — ${probe.url}`);
       process.exit(2);
     }
+    // 1b. Settle-token acceptance check — fail closed when the facilitator
+    // rejects our credential. /supported is unauthenticated, so a
+    // successful probe proves nothing about the token: a token that is
+    // well-formed but mismatched (facilitator restarted with a new
+    // digest, caller env not updated, rotation window lapsed) would
+    // otherwise surface only at the first payment. This verifies the
+    // token is accepted before any payment is attempted: an empty-body
+    // POST /verify, where the facilitator's gate runs before the body
+    // is read, so 401/403 means rejection and any other status means
+    // acceptance. A rejection exits here with a clear mismatch error.
+    // In real mode resolveSettleToken throws on an unset token, so
+    // settleToken is a string here; the null check is a defensive guard.
+    if (settleToken === null) {
+      console.error('facilitator settle token is required in real mode: AGENTTRUST_FACILITATOR_SETTLE_TOKEN is unset');
+      process.exit(2);
+    }
+    const tokenCheck = await verifySettleTokenAccepted({ url: FACILITATOR_URL, token: settleToken, timeoutMs: 10_000 });
+    if (!tokenCheck.ok) {
+      console.error(
+        `facilitator settle token rejected (${tokenCheck.reason}): ` +
+          'the token in AGENTTRUST_FACILITATOR_SETTLE_TOKEN does not match the facilitator\'s configured credential ' +
+          '(FACILITATOR_SETTLE_TOKEN_SHA256) — update the caller token or the facilitator digest, restart both sides, and retry; no payment was attempted',
+      );
+      process.exit(2);
+    }
+    console.log('facilitator settle token accepted by the facilitator');
     const compat = classifyCompatibility(probe.body, NETWORK);
     if (!compat.usable || !compat.feePayer) {
       console.error(`facilitator unusable: ${compat.code} — ${compat.reason}`);
@@ -226,8 +291,12 @@ async function main(): Promise<void> {
     console.log(`facilitator ${FACILITATOR_URL} usable: ${compat.reason}`);
 
     // 2. Independent chain verifier — genesis-bound at startup, read-only.
-    chain = new ConcordiumChainVerifier({ host: NODE_HOST, port: NODE_PORT, network: NETWORK, useTls: NODE_HOST_RAW.startsWith('https') });
-    await chain.verifyNode();
+    // `verifyNode` is a method of the concrete verifier, not of the
+    // `ChainVerifier` interface the provider consumes, so it is called
+    // on the concrete instance before the widened assignment.
+    const realChain = new ConcordiumChainVerifier({ host: NODE_HOST, port: NODE_PORT, network: NETWORK, useTls: NODE_HOST_RAW.startsWith('https') });
+    await realChain.verifyNode();
+    chain = realChain;
     console.log(`chain verifier: node ${NODE_HOST}:${NODE_PORT} genesis matches ${NETWORK}`);
 
     // Requirement with the feePayer the facilitator itself announced.
@@ -244,7 +313,7 @@ async function main(): Promise<void> {
           maxTimeoutSeconds: 300,
           feePayer: compat.feePayer,
         });
-    facilitator = createHttpFacilitator({ url: FACILITATOR_URL });
+    facilitator = createHttpFacilitator({ url: FACILITATOR_URL, headers: settleHeaders });
     feePayerLog = compat.feePayer;
   } else {
     // Mock mode. No facilitator probe, no sponsor, no signing service,

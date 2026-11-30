@@ -15,9 +15,14 @@
  *
  * Usage: npx tsx scripts/signing-service.mts <socket-path> <sponsor> <network> <allowed-uid>
  * Env:   TEST_SIGNING_SEED_HEX=<64 hex>   (optional; enables the real Ed25519 signer)
+ *        AGENTTRUST_TEST_MODE=1  (required alongside TEST_SIGNING_SEED_HEX; NODE_ENV=test also works)
  *        SIGNING_OWNER_PUBLIC_KEY=<SPKI DER hex>  (required)
  *        SIGNING_OWNER_SOCKET=<owner socket path> (required)
  *        SIGNING_OWNER_UID=<owner uid>            (required)
+ *
+ * TEST_SIGNING_SEED_HEX without an explicit test-mode marker refuses
+ * startup (exit 2) — the real Ed25519 signer must never activate in a
+ * production run because the variable happened to be set.
  */
 import { createSigningService, createFakeSigner } from '../services/facilitator/src/signingService.js';
 import { IpcOwnerConsumeClient } from '../services/facilitator/src/ownerAuthorization.js';
@@ -31,6 +36,27 @@ if (!socketPath || !sponsor || !network || !allowedUidRaw) {
 }
 const allowedUid = Number(allowedUidRaw);
 
+// TEST_SIGNING_SEED_HEX gate (security hardening): a real
+// Ed25519 seed must never be activated outside an explicitly-marked
+// test mode. The seed is test-fixture key material, but the signer it
+// enables is real — if this launcher ever ran in production with the
+// var set (leaked env, copied shell profile), it would sign with a
+// key the operator never provisioned. Refuse startup unless the
+// process is explicitly marked as a test (`AGENTTRUST_TEST_MODE=1` or
+// `NODE_ENV=test`). The check runs before the Owner configuration so a
+// production run fails on the seed alone, with the seed named and its
+// value never printed.
+const testKey = process.env['TEST_SIGNING_SEED_HEX'];
+const testModeMarked =
+  process.env['AGENTTRUST_TEST_MODE'] === '1' || process.env['NODE_ENV'] === 'test';
+if (testKey && !testModeMarked) {
+  console.error(
+    'refusing to start: TEST_SIGNING_SEED_HEX is set but this is not an explicitly-marked test run — ' +
+      'set AGENTTRUST_TEST_MODE=1 (or NODE_ENV=test) to enable the real Ed25519 test signer',
+  );
+  process.exit(2);
+}
+
 // Owner authorization verification is required, not optional.
 const ownerPublicKey = process.env['SIGNING_OWNER_PUBLIC_KEY'];
 const ownerSocket = process.env['SIGNING_OWNER_SOCKET'];
@@ -41,7 +67,6 @@ if (!ownerPublicKey || !ownerSocket || !ownerUidRaw) {
 }
 const ownerConsume = new IpcOwnerConsumeClient({ socketPath: ownerSocket, ownerUid: Number(ownerUidRaw) });
 
-const testKey = process.env['TEST_SIGNING_SEED_HEX'];
 let accountSigner: any;
 let mode = 'fake';
 if (testKey && /^[0-9a-fA-F]{64}$/.test(testKey)) {

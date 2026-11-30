@@ -23,12 +23,14 @@ import { createIpcSponsorSigner } from '../services/facilitator/src/ipcSponsorSi
 import { IpcAccountSigner, probeSigningService, signingDigestOf } from '../services/facilitator/src/signingService.js';
 import { digestHexToArrayBuffer } from '../src/ipc/digest.js';
 import { startFacilitator } from '../services/facilitator/src/server.js';
+import { hashOperatorToken } from '../services/facilitator/src/auth.js';
 import { FacilitatorCore } from '../services/facilitator/src/core.js';
 import { SqliteSettlementRepository } from '../services/facilitator/src/repository.js';
 import { LocalAuthorizationClient, IpcAuthorizationClient } from '../services/facilitator/src/authorization.js';
 import type { SponsorSigner, AddSponsorSignatureOptions } from '../services/facilitator/src/signer.js';
 import { makeTestOwnerKey, issueTestCertificate, certFieldsForTx, ownerRepoFor } from './owner-authz-helper.mjs';
 import { facilitatorUid, authclientsGid } from './os-identity.mts';
+import { stopSpawnedOwner } from './owner-stop.mts';
 
 const SPONSOR = '4EfgogKPXiP1PZpEE4YVZkU4KYFMyvtRKCQ8JEJLdhtaPdQuT5';
 const RECIPIENT = '4dWn8miA4PB7qE7mQpAPtG71JNWz5BBsNJPuq98znRF5evZg4d';
@@ -65,6 +67,10 @@ const realEnv = (over: Record<string, string> = {}) => ({
   FACILITATOR_SIGNING_SERVICE_SOCKET: '/tmp/t46-sign.sock',
   FACILITATOR_SIGNING_SERVICE_UID: String(SVC_UID),
   FACILITATOR_AUTHZ_SOCKET: '/tmp/t46-authz.sock',
+  // Real-mode facilitators require a settle bearer token (security
+  // hardening); this fixture token stands in for the
+  // operator-configured shared secret.
+  FACILITATOR_SETTLE_TOKEN_SHA256: hashOperatorToken('test-settle-token'),
   ...over,
 });
 
@@ -542,7 +548,7 @@ if (!hasIpc) {
   const startService = async (allowedUid: number) => {
     const proc = spawn('npx', ['tsx', serviceScript, sock, SPONSOR, NETWORK, String(allowedUid)], {
       stdio: ['ignore', 'pipe', 'pipe'],
-      detached: true, // own process group — stop() kills the whole chain
+      detached: true, // own process group (signal isolation from the runner's group; the stop is exact-PID-only, never a group signal)
       env: {
         ...process.env,
         SIGNING_OWNER_PUBLIC_KEY: ownerKey.publicKeyHex,
@@ -568,16 +574,18 @@ if (!hasIpc) {
     return proc;
   };
 
-  /** SIGTERM the whole process group, then wait for a real exit so the next service can bind the same path.
-   * Signalling only the direct `npx` child left the `sh → tsx → node` chain alive behind it (the
-   * wrapper exits on SIGTERM; the service node does not), leaking one service per E test. Same
-   * group-kill shape as stopOwner above. */
+  /** Exact-PID-only stop via the shared helper.
+   * The old group SIGTERM/SIGKILL also hit any non-descendant sharing
+   * the service's process group. The helper snapshots the tree from
+   * the tracked handle, verifies the service script marker, and
+   * signals verified exact PIDs only (SIGTERM, then SIGKILL after
+   * the same 5 s grace, only to still-verified exact PIDs) — which
+   * is what reaches the `sh → tsx → node` chain the old comment
+   * describes: signalling only the direct `npx` child left the
+   * service node alive behind it. */
   const stop = async (proc: ReturnType<typeof spawn>) => {
     if (proc.exitCode === null && proc.signalCode === null && proc.pid !== undefined) {
-      const exited = new Promise<void>((resolve) => proc.once('exit', () => resolve()));
-      try { process.kill(-proc.pid, 'SIGTERM'); } catch { proc.kill('SIGTERM'); }
-      const dead = await Promise.race([exited.then(() => true), new Promise<boolean>((r) => setTimeout(() => r(false), 5_000))]);
-      if (!dead) { try { process.kill(-proc.pid, 'SIGKILL'); } catch { proc.kill('SIGKILL'); } }
+      await stopSpawnedOwner(proc, { expect: serviceScript, termMs: 5_000 });
     }
     // Remove the socket path so the next service binds a fresh one and no client can reach a
     // service left over from an earlier test.
@@ -660,10 +668,13 @@ if (!hasIpc) {
     return proc;
   };
   const stopOwner = async (proc: ReturnType<typeof spawn>) => {
+    // Exact-PID-only stop via the shared helper
+    // (was group SIGTERM with no SIGKILL escalation). The helper
+    // verifies the Owner script marker and signals verified exact
+    // PIDs only, escalating to SIGKILL after the same 5 s grace when
+    // the tree does not die on SIGTERM.
     if (proc.exitCode === null && proc.pid !== undefined) {
-      const exited = new Promise<void>((r) => proc.once('exit', () => r()));
-      try { process.kill(-proc.pid, 'SIGTERM'); } catch { proc.kill('SIGTERM'); }
-      await Promise.race([exited, new Promise<void>((r) => setTimeout(r, 5_000))]);
+      await stopSpawnedOwner(proc, { expect: ownerScript, termMs: 5_000 });
     }
   };
 

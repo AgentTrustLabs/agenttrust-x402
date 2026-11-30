@@ -22,6 +22,7 @@ import { signingDigestOf, transactionEnergyOf } from '../services/facilitator/sr
 import { SIMPLE_TRANSFER_BASE_COST } from '../services/facilitator/src/energy.js';
 import { generateOwnerAuthorizationKeyPair } from '../services/facilitator/src/ownerAuthorization.js';
 import { ReadOnlySettlementStateReader, RepositorySettlementStateReader, SqliteOwnerAuthorizationRepository } from '../services/facilitator/src/ownerAuthorizationRepository.js';
+import { stopSpawnedOwner } from './owner-stop.mts';
 
 const results: Array<[string, boolean, string]> = [];
 const check = (name: string, pass: boolean, detail = '') => {
@@ -34,13 +35,13 @@ const ok = (v: unknown, m: string) => check(m, Boolean(v));
 const CAIP2 = 'ccd:4221332d34e1694168c2a0c0b3fd0f27';
 const PAY_TO = '3whdieGHx43KKRwQYbC5pAUdmWZ61B7yreNRU9i36MtdCvajR8';
 const SENDER = '4dWn8miA4PB7qE7mQpAPtG71JNWz5BBsNJPuq98znRF5evZg4d';
-// W5's sponsor: the real sponsor testnet account (public address only —
+// The prebroadcast sponsor: the real sponsor testnet account (public address only —
 // no key, no signing, no broadcast; mock mode only simulates). It must be
 // a VALID Concordium account (the Owner launcher validates it with
 // AccountAddress.fromBase58) and DISTINCT from both sender and recipient
 // (the wire converter refuses sponsor == recipient, and the Owner refuses
 // sponsor == sender). PAY_TO cannot serve: it is the transfer recipient.
-const W5_SPONSOR = '3xRV448QMiTDyeAdiS9FfzZLWFUnKqTJZ2bx2aNd44zksrSxUK';
+const PREBROADCAST_SPONSOR = '3xRV448QMiTDyeAdiS9FfzZLWFUnKqTJZ2bx2aNd44zksrSxUK';
 // The fixture's sponsor must match the mock signer's policy sponsor, or the wire
 // converter refuses with `wrong_sponsor` before the signer is ever reached.
 const SPONSOR = '3mockSponsorPlaceholderNotARealAccountAddress0000';
@@ -85,7 +86,7 @@ function readLedger(path: string) {
 const attempts = (path: string) => readLedger(path).filter(e => e.event === 'submit_attempt').length;
 
 async function startProc(env: Record<string, string>, asUser?: string) {
-  // asUser: run the facilitator as another OS user (W5's recovery process
+  // asUser: run the facilitator as another OS user (the prebroadcast recovery process
   // runs as ubuntu so the Owner's SO_PEERCRED gate sees a non-root peer —
   // the Owner refuses uid 0 outright). sudo strips the environment, so the
   // full env is passed explicitly via `env`, the same shape the isolation
@@ -110,9 +111,15 @@ async function startProc(env: Record<string, string>, asUser?: string) {
   });
   return { url, child, exited, stop: async () => {
     if (child.exitCode === null) {
-      // A sudo-spawned child must be killed as a GROUP: killing sudo alone
-      // orphans the node server behind it.
-      if (asUser && child.pid !== undefined) { try { process.kill(-child.pid, 'SIGKILL'); } catch { child.kill('SIGKILL'); } }
+      // Exact-PID-only stop via the shared helper.
+      // The old group SIGKILL also hit any non-descendant sharing the
+      // sudo child's process group. The helper snapshots the tree from
+      // the tracked handle, verifies the server-path marker in a
+      // descendant's cmdline, and signals verified exact PIDs only
+      // (SIGTERM, then SIGKILL on escalation). The plain (non-asUser)
+      // branch was already exact-PID — `child.kill` targets the
+      // handle PID only — so it is unchanged.
+      if (asUser && child.pid !== undefined) await stopSpawnedOwner(child, { expect: SERVER, termMs: 5_000 });
       else child.kill('SIGKILL');
     }
     await exited;
@@ -134,7 +141,7 @@ const baseEnv = (w: ReturnType<typeof ws>) => ({
 
 const repoAt = (db: string) => new SqliteSettlementRepository(db);
 
-// ── W5 Owner harness  ────────────────────────────────────────────
+// ── Prebroadcast Owner harness  ────────────────────────────────────────────
 // The recovery process recovers the durable approval through a REAL Owner
 // over IPC. The Owner runs as authowner (not the test UID): its launcher's
 // settlement-writable guard is active for a non-root Owner, so the
@@ -154,8 +161,8 @@ const sudo = (...args: string[]) => {
 };
 
 type OwnerProc = { proc: ReturnType<typeof spawn> };
-async function startW5Owner(ownerDir: string, sock: string, env: Record<string, string>): Promise<OwnerProc> {
-  // No signing-service UID is passed (argv[5] omitted): W5 has no signing
+async function startPrebroadcastOwner(ownerDir: string, sock: string, env: Record<string, string>): Promise<OwnerProc> {
+  // No signing-service UID is passed (argv[5] omitted): the prebroadcast setup has no signing
   // service — the seed authorized in-process and the recovery uses
   // `recover`, never `consume` — so consume is refused outright. Passing
   // the facilitator UID as the signing-service UID would also trip the
@@ -176,39 +183,39 @@ async function startW5Owner(ownerDir: string, sock: string, env: Record<string, 
     proc.on('exit', () => { clearTimeout(t); resolve(); });
   });
   if (!ready) {
-    writeFileSync('/tmp/w5-owner-stderr.log', stderr);
-    writeFileSync('/tmp/w5-owner-stdout.log', stdout);
+    // A live-but-never-ready chain must not leak with no handle.
+    // Best-effort stop via the shared helper before throwing; it is a
+    // safe no-op if the handle is already dead (returns early with
+    // ambiguous:true and no signal). Log dumps + throw follow as before.
+    try { await stopSpawnedOwner(proc, { expect: OWNER_SCRIPT }); } catch { /* stop is best-effort here; the throw below is the verdict */ }
+    writeFileSync('/tmp/prebroadcast-owner-stderr.log', stderr);
+    writeFileSync('/tmp/prebroadcast-owner-stdout.log', stdout);
     try {
       const ownerLog = join(ownerDir, 'owner.log');
-      if (existsSync(ownerLog)) writeFileSync('/tmp/w5-owner-log-copy.log', readFileSync(ownerLog, 'utf8'));
+      if (existsSync(ownerLog)) writeFileSync('/tmp/prebroadcast-owner-log-copy.log', readFileSync(ownerLog, 'utf8'));
     } catch { /* owner.log may not exist yet */ }
-    throw new Error(`W5 owner failed to start: ${stderr.trim().split('\n').slice(-25).join(' | ')}`);
+    throw new Error(`Prebroadcast owner failed to start: ${stderr.trim().split('\n').slice(-25).join(' | ')}`);
   }
   // The socket is created authowner-owned; the facilitator (ubuntu) connects
   // through it — the SO_PEERCRED gate, not the file mode, is the boundary.
   // The chmod must go through sudo: the test user is not the socket's
   // owner (the Owner created it), so a direct chmod is EPERM. This was
-  // the real W5 failure in the previous run; the cleanup EACCES it
+  // the real prebroadcast failure in the previous run; the cleanup EACCES it
   // reported was the secondary error from the finally masking it.
   sudo('chmod', '666', sock);
   return { proc };
 }
-async function stopW5Owner(o: OwnerProc) {
-  // Kill the whole process GROUP (detached spawn above): SIGTERM to the
-  // npx process alone never reaches the node child through the npx → sh →
-  // node chain, which is why earlier runs leaked Owner processes.
-  const pid = o.proc.pid;
-  if (pid !== undefined) { try { process.kill(-pid, 'SIGTERM'); } catch { o.proc.kill('SIGTERM'); } } else o.proc.kill('SIGTERM');
-  const exited = await new Promise<boolean>((resolve) => {
-    if (o.proc.exitCode !== null) return resolve(true);
-    const t = setTimeout(() => resolve(false), 10000);
-    o.proc.on('exit', () => { clearTimeout(t); resolve(true); });
-  });
-  if (!exited) {
-    if (pid !== undefined) { try { process.kill(-pid, 'SIGKILL'); } catch { o.proc.kill('SIGKILL'); } } else o.proc.kill('SIGKILL');
-    await new Promise((r) => setTimeout(r, 500));
-  }
-}
+// The old prebroadcast owner stop is deleted: the old group-kill-only stop
+// silently left the uid-997 Owner alive (group signal from a uid-1001
+// runner is EPERM-skipped per-member; sudo's forwarding stops at sh)
+// while reporting the sudo handle dead. The prebroadcast call site now uses the
+// shared test/owner-stop.mts v3 helper (stopSpawnedOwner,
+// EXACT-PID-ONLY) with the absolute Owner script path as the identity
+// marker — same treatment the owner-stop helper gave the old stopOwner. v3 sends NO group
+// signal at all: every target is a verified exact PID (same-UID direct,
+// foreign-UID via `sudo -n kill -<SIGNAL> <pid>`), so an in-group
+// non-descendant decoy survives the stop. The exact-PID delivery to
+// verified snapshot PIDs is what kills the Owner.
 
 // ═══ 1. hash binding ════════════════════════════════════════════════════
 
@@ -366,27 +373,27 @@ console.log('\n── W2/W3/W4. crash before the hash is durably committed ─�
   }
 }
 
-console.log('\n── W5. crash immediately after durable hash persistence, before submission ──');
+console.log('\n── Prebroadcast crash immediately after durable hash persistence, before submission ──');
 {
   const w = ws();
   const repo = repoAt(w.db);
   const p = fixture();
-  // W5 sponsors with W5_SPONSOR, not the mock placeholder. The
+  // Prebroadcast sponsors with PREBROADCAST_SPONSOR, not the mock placeholder. The
   // real Owner validates EVERY request's sponsor against its policy
   // sponsor (validateRequest: wrong_sponsor) and the launcher refuses a
   // policy sponsor that is not a valid Concordium account — the placeholder
   // is not one (it contains '0', outside the base58 alphabet). So the
   // seed, the envelope, and the recovery facilitator's mock signer must all
-  // present the same valid sponsor (W5_SPONSOR); the recovery process gets
+  // present the same valid sponsor (PREBROADCAST_SPONSOR); the recovery process gets
   // it via FACILITATOR_MOCK_SPONSOR_ADDRESS below.
   const p5 = JSON.parse(JSON.stringify(p)) as typeof p;
-  p5.payload.signedTransaction.header.sponsor.address = W5_SPONSOR;
+  p5.payload.signedTransaction.header.sponsor.address = PREBROADCAST_SPONSOR;
   // The core sources the authorization request's sponsor from
   // requirements.extra.feePayer (not from the transaction header), so the
   // feePayer must agree with the sponsor everywhere else, or the Owner
   // rejects the recovery with wrong_sponsor. Both overrides land before
-  // the digest is computed, so the digest binds the W5 variant.
-  p5.accepted.extra.feePayer = W5_SPONSOR;
+  // the digest is computed, so the digest binds the prebroadcast variant.
+  p5.accepted.extra.feePayer = PREBROADCAST_SPONSOR;
   const d = paymentDigest(p5);
   const k = requirementsKey(p5.accepted, p5.resource.url);
   let txHash = '';
@@ -431,13 +438,13 @@ console.log('\n── W5. crash immediately after durable hash persistence, befo
       };
       const conversion = convertV2ToSdkV1(withPolicyEnergy, {
         network: CAIP2,
-        sponsorAddress: W5_SPONSOR,
+        sponsorAddress: PREBROADCAST_SPONSOR,
         maxExecutionEnergy: 1_000,
       });
-      if (!conversion.ok) throw new Error(`W5 seed conversion failed: ${conversion.message}`);
+      if (!conversion.ok) throw new Error(`Prebroadcast seed conversion failed: ${conversion.message}`);
       const wire = conversion.wire;
       const energy = transactionEnergyOf(wire);
-      if (energy === null) throw new Error('W5 seed: no recomputed energy');
+      if (energy === null) throw new Error('Prebroadcast seed: no recomputed energy');
       // the approval lives in the Owner-private database, not
       // the settlement database: the settlement repository no longer has
       // (or creates) the authorization tables.
@@ -446,7 +453,7 @@ console.log('\n── W5. crash immediately after durable hash persistence, befo
         const owner = new LocalAuthorizationClient({
           policy: {
             network: CAIP2,
-            sponsor: W5_SPONSOR,
+            sponsor: PREBROADCAST_SPONSOR,
             maxEnergy: 1_000n,
             maxExpiryOffsetSeconds: 600,
             allowedAssets: ['CCD'],
@@ -460,7 +467,7 @@ console.log('\n── W5. crash immediately after durable hash persistence, befo
           network: CAIP2,
           version: 1,
           sender: SENDER,
-          sponsor: W5_SPONSOR,
+          sponsor: PREBROADCAST_SPONSOR,
           recipient: PAY_TO,
           asset: 'CCD',
           amount: '250000',
@@ -470,7 +477,7 @@ console.log('\n── W5. crash immediately after durable hash persistence, befo
           transactionType: 'transfer',
           maxFeeMicroCcd: '10000000',
         });
-        if (auth.outcome !== 'approved') throw new Error(`W5 seed authorization failed: ${auth.outcome}/${auth.reason}`);
+        if (auth.outcome !== 'approved') throw new Error(`Prebroadcast seed authorization failed: ${auth.outcome}/${auth.reason}`);
       } finally {
         ownerRepo.close();
       }
@@ -514,19 +521,19 @@ console.log('\n── W5. crash immediately after durable hash persistence, befo
   // Recovery process: the hash is there, the payment is prepared, and a settle must NOT
   // submit again — it reports pending with the durable identifier.
   // the mock signer must present the same valid sponsor the
-  // Owner's policy holds (W5_SPONSOR): without FACILITATOR_MOCK_SPONSOR_ADDRESS
+  // Owner's policy holds (PREBROADCAST_SPONSOR): without FACILITATOR_MOCK_SPONSOR_ADDRESS
   // it would sponsor with the placeholder and the Owner would reject the
   // recovery with wrong_sponsor.
-  const proc = await startProc({ ...baseEnv(w), FACILITATOR_PROCESS_LABEL: 'recovery', FACILITATOR_AUTHZ_SOCKET: sock, FACILITATOR_MOCK_SPONSOR_ADDRESS: W5_SPONSOR, FACILITATOR_DB_FILE_MODE: '0644' }, 'ubuntu');
+  const proc = await startProc({ ...baseEnv(w), FACILITATOR_PROCESS_LABEL: 'recovery', FACILITATOR_AUTHZ_SOCKET: sock, FACILITATOR_MOCK_SPONSOR_ADDRESS: PREBROADCAST_SPONSOR, FACILITATOR_DB_FILE_MODE: '0644' }, 'ubuntu');
   try {
     // the recovery process recovers the durable approval
-    // through the real Owner. The Owner's policy sponsor is W5_SPONSOR (a
+    // through the real Owner. The Owner's policy sponsor is PREBROADCAST_SPONSOR (a
     // valid Concordium account); the seed approval binds the same sponsor,
     // and only policyVersion must match the seed ('local-v1').
-    ownerProc = await startW5Owner(ownerDir, sock, {
+    ownerProc = await startPrebroadcastOwner(ownerDir, sock, {
       AUTHZ_OWNER_LOG: join(ownerDir, 'owner.log'),
       AUTHZ_OWNER_PEERCRED_BIN: PEERCRED_BIN,
-      AUTHZ_SPONSOR_ADDRESS: W5_SPONSOR,
+      AUTHZ_SPONSOR_ADDRESS: PREBROADCAST_SPONSOR,
       AUTHZ_NETWORK: CAIP2,
       AUTHZ_POLICY_VERSION: 'local-v1',
       AUTHZ_DB_FILE: ownerDb,
@@ -548,7 +555,14 @@ console.log('\n── W5. crash immediately after durable hash persistence, befo
     ok(['outcome_unknown', 'prepared', 'submitting'].includes(st?.state ?? ''), `state advanced: ${st?.state}`);
   } finally {
     await proc.stop();
-    if (ownerProc) await stopW5Owner(ownerProc);
+    // The stop result is asserted, not merely awaited: a stop that
+    // killed only sudo (exited=true, treeDead=false) must fail the
+    // suite LOUDLY instead of leaking the Owner silently. The finally
+    // still proceeds to chown-back + w.cleanup() regardless.
+    if (ownerProc) {
+      const stopResult = await stopSpawnedOwner(ownerProc.proc, { expect: OWNER_SCRIPT });
+      check('prebroadcast owner fully stopped (tree dead, verified)', stopResult.treeDead && stopResult.verified, JSON.stringify({ treeDead: stopResult.treeDead, verified: stopResult.verified, ambiguous: stopResult.ambiguous, signaledViaSudo: stopResult.signaledViaSudo }));
+    }
     // The Owner directory is Owner-owned 0700 (chowned after the seed so
     // the Owner can open its own database) and the socket directory is
     // Owner-owned 0755. A non-root test user cannot scandir the first or

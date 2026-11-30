@@ -6,7 +6,7 @@
  * a real-ish shape is needed.
  */
 
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -28,6 +28,15 @@ const eq = (a: unknown, b: unknown, m: string): void => {
 };
 
 const CAIP2 = 'ccd:4221332d34e1694168c2a0c0b3fd0f27';
+
+
+// Write a fixture export at strict 0600: the loader enforces the mode
+// gate before any read/parse, so fixtures must pass it to reach the case
+// under test. Never used for real key material (synthetic fixtures only).
+const writeExport = (p: string, c: string): void => {
+  writeFileSync(p, c);
+  chmodSync(p, 0o600);
+};
 
 const tmp = (tag: string) => {
   const dir = mkdtempSync(join(tmpdir(), `t57-${tag}-`));
@@ -69,7 +78,7 @@ console.log('\n── 1. valid synthetic export reaches the injected parser/buil
   const w = tmp('valid');
   const path = w.file;
   const raw = JSON.stringify(syntheticExport);
-  writeFileSync(path, raw);
+  writeExport(path, raw);
 
   let parsedCalled = 0;
   let builtCalled = 0;
@@ -103,7 +112,7 @@ console.log('\n── 2. SDK signer construction succeeds with a test double ─
 
 {
   const w = tmp('sdk');
-  writeFileSync(w.file, JSON.stringify(syntheticExport));
+  writeExport(w.file, JSON.stringify(syntheticExport));
   const signer = loadWalletExportSigner(w.file, {
     parseWallet: () => syntheticExport as never,
     buildAccountSigner: () => doubleSigner() as never,
@@ -143,13 +152,13 @@ console.log('\n── 5. malformed export fails closed ──');
 {
   const w = tmp('malformed');
   // Not JSON at all
-  writeFileSync(w.file, '{ this is not json');
+  writeExport(w.file, '{ this is not json');
   let msg = '';
   try { loadWalletExportSigner(w.file, { parseWallet: () => { throw new Error('parse failed'); } }); } catch (e) { msg = (e as Error).message; }
   ok(/could not be parsed/i.test(msg), `13. malformed JSON rejected: "${msg}"`);
 
   // Valid JSON but wrong shape
-  writeFileSync(w.file, JSON.stringify({ foo: 'bar' }));
+  writeExport(w.file, JSON.stringify({ foo: 'bar' }));
   let msg2 = '';
   try { loadWalletExportSigner(w.file); } catch (e) { msg2 = (e as Error).message; }
   ok(msg2.length > 0, `14. wrong shape rejected: "${msg2}"`);
@@ -168,7 +177,7 @@ console.log('\n── 6. unsupported credential / threshold fails closed ──'
 
   // account threshold 2 (unsupported for the sponsor account)
   const bad1 = exportWith({ threshold: 2, keys: syntheticExport.value.accountKeys.keys });
-  writeFileSync(w.file, JSON.stringify(bad1));
+  writeExport(w.file, JSON.stringify(bad1));
   let msg = '';
   try { loadWalletExportSigner(w.file); } catch (e) { msg = (e as Error).message; }
   ok(/account threshold must be 1/i.test(msg), `15. account threshold 2 rejected: "${msg}"`);
@@ -176,20 +185,20 @@ console.log('\n── 6. unsupported credential / threshold fails closed ──'
   // credential threshold 2
   const credTwo = { threshold: 2, keys: { '0': { signKey: 'aa'.repeat(32), verifyKey: 'bb'.repeat(32) } } };
   const bad2 = exportWith({ threshold: 1, keys: { '0': credTwo } });
-  writeFileSync(w.file, JSON.stringify(bad2));
+  writeExport(w.file, JSON.stringify(bad2));
   let msg2 = '';
   try { loadWalletExportSigner(w.file); } catch (e) { msg2 = (e as Error).message; }
   ok(/credential threshold must be 1/i.test(msg2), `16. credential threshold 2 rejected: "${msg2}"`);
 
   // no credentials
   const bad3 = { ...syntheticExport, value: { ...syntheticExport.value, accountKeys: { threshold: 1, keys: {} } } };
-  writeFileSync(w.file, JSON.stringify(bad3));
+  writeExport(w.file, JSON.stringify(bad3));
   let msg3 = '';
   try { loadWalletExportSigner(w.file); } catch (e) { msg3 = (e as Error).message; }
   ok(/no credentials/i.test(msg3), `17. empty credentials rejected: "${msg3}"`);
 
   // signer construction throws
-  writeFileSync(w.file, JSON.stringify(syntheticExport));
+  writeExport(w.file, JSON.stringify(syntheticExport));
   let msg4 = '';
   try {
     loadWalletExportSigner(w.file, {
@@ -212,7 +221,7 @@ console.log('\n── 7. secret isolation ──');
     ...syntheticExport,
     value: { ...syntheticExport.value, accountKeys: { threshold: 1, keys: { '0': secretCred } } },
   };
-  writeFileSync(w.file, JSON.stringify(exportWithSecret));
+  writeExport(w.file, JSON.stringify(exportWithSecret));
   let msg = '';
   try {
     loadWalletExportSigner(w.file, {
@@ -236,7 +245,7 @@ console.log('\n── 8. integration with the signing service (test double) ─�
 
 {
   const w = tmp('integ');
-  writeFileSync(w.file, JSON.stringify(syntheticExport));
+  writeExport(w.file, JSON.stringify(syntheticExport));
   const signer = loadWalletExportSigner(w.file, {
     parseWallet: () => syntheticExport as never,
     buildAccountSigner: () => doubleSigner() as never,
@@ -309,7 +318,7 @@ console.log('\n── 10. sponsor cross-check: export address must match configu
 
 {
   const w = tmp('xcheck');
-  writeFileSync(w.file, JSON.stringify(syntheticExport));
+  writeExport(w.file, JSON.stringify(syntheticExport));
   const stubs = {
     parseWallet: () => syntheticExport as never,
     buildAccountSigner: () => doubleSigner() as never,

@@ -5,6 +5,8 @@
  * fallback and no default that quietly enables settlement.
  */
 
+import { isLoopbackHost } from './loopback.js';
+
 export type FacilitatorMode = 'mock' | 'real';
 
 export interface FacilitatorConfig {
@@ -23,7 +25,7 @@ export interface FacilitatorConfig {
    * launcher validates its policy sponsor with AccountAddress.fromBase58
    * and every request must match it. Without this knob no mock-mode
    * facilitator can ever talk to a real Owner, so the cross-process
-   * recovery path (prebroadcast W5) would be untestable. Validated as a
+   * recovery path (prebroadcast) would be untestable. Validated as a
    * Concordium account; rejected outright in real mode. Never a secret.
    */
   mockSponsorAddress: string | null;
@@ -48,6 +50,14 @@ export interface FacilitatorConfig {
   reconcileEnabled: boolean;
   /** SHA-256 digest of the operator token. Never the token itself. */
   operatorTokenSha256: string | null;
+  /**
+   * SHA-256 digest of the shared-secret bearer token that gates POST
+   * /settle and POST /verify (see `auth.ts` `buildSettleAuth`).
+   * Required in real mode; optional in mock mode, where an unset token
+   * means no bearer gate (mock mode is test-only and loopback-only).
+   * The digest — never the token — is what is configured.
+   */
+  settleTokenSha256: string | null;
   /** Optional absolute expiry for the operator credential, epoch ms. */
   operatorTokenExpiresAt: number | null;
   /** Optional append-only ledger path for instrumented submission counting (tests). */
@@ -209,9 +219,14 @@ export function loadConfig(env: Record<string, string | undefined>): Facilitator
   }
 
   const host = env['FACILITATOR_HOST'] ?? '127.0.0.1';
-  if (mode === 'mock' && host !== '127.0.0.1' && host !== '::1' && host !== 'localhost') {
+  // Loopback enforcement in ALL modes (security hardening):
+  // previously only mock mode rejected a non-loopback host, so a real
+  // facilitator could be exposed on the network by one env var. The
+  // facilitator is a single-user local service; a non-loopback bind is
+  // a startup error in every mode.
+  if (!isLoopbackHost(host)) {
     throw new ConfigurationError(
-      'mock mode must bind to loopback: a mock facilitator must never be reachable from another host',
+      `FACILITATOR_HOST must be a loopback address (127.0.0.1, ::1, or localhost) — got '${host}'`,
     );
   }
 
@@ -314,6 +329,15 @@ export function loadConfig(env: Record<string, string | undefined>): Facilitator
   }
   if (operatorTokenSha256 !== null && !/^[0-9a-f]{64}$/i.test(operatorTokenSha256)) {
     throw new ConfigurationError('FACILITATOR_OPERATOR_TOKEN_SHA256 must be a 64-character hex SHA-256 digest');
+  }
+
+  // Shared-secret bearer token gating POST /settle and POST /verify.
+  // Parsed here, enforced in server.ts: real mode requires it at startup
+  // (fail-closed when unset), mock mode allows it to be unset.
+  const settleTokenRaw = env['FACILITATOR_SETTLE_TOKEN_SHA256'];
+  const settleTokenSha256 = settleTokenRaw === undefined || settleTokenRaw === '' ? null : settleTokenRaw;
+  if (settleTokenSha256 !== null && !/^[0-9a-f]{64}$/i.test(settleTokenSha256)) {
+    throw new ConfigurationError('FACILITATOR_SETTLE_TOKEN_SHA256 must be a 64-character hex SHA-256 digest');
   }
 
   const expiresRaw = env['FACILITATOR_OPERATOR_TOKEN_EXPIRES_AT'];
@@ -518,6 +542,7 @@ export function loadConfig(env: Record<string, string | undefined>): Facilitator
     dbFileMode,
     reconcileEnabled,
     operatorTokenSha256,
+    settleTokenSha256,
     operatorTokenExpiresAt,
     submitLedgerPath,
     processLabel,

@@ -41,6 +41,7 @@ import { readFileSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { eq, ok, notOk } from './helpers.mjs';
+import { CapabilityFreeSession, staticConstObject } from './vm-sandbox.mts';
 import { generateKeyPairSync, sign } from 'node:crypto';
 import { AccountAddress, signMessage } from '@concordium/web-sdk';
 import { makeFakeAccountInfo } from '../services/facilitator/src/senderVerifier.js';
@@ -86,85 +87,149 @@ function extractConstObject(name: string): unknown {
     if (html[j] === '{') depth++;
     else if (html[j] === '}') {
       depth--;
-      if (depth === 0) return new Function(`return ${html.slice(brace, j + 1)}`)();
+      if (depth === 0) return staticConstObject(html.slice(brace, j + 1));
     }
   }
   throw new Error(`unbalanced const ${name}`);
 }
 
-const escapeHtml = new Function(`return ${extractFunctionSource('escapeHtml')}`)() as unknown as (s: unknown) => string;
 const READINESS_MISSING_PLAIN = extractConstObject('READINESS_MISSING_PLAIN') as Record<string, string>;
 const TESTNET_NETWORK_LABELS = extractConstObject('TESTNET_NETWORK_LABELS') as Record<string, string>;
 
 // Detail-fetch stub for the enrichment tests: maps a paymentDigest to the
 // { status, body } apiJsonTimeout would return, or an Error to throw.
+// The stub itself lives INSIDE the capability-free session (see
+// PAGE_PREAMBLE): it reads the table from the JSON state the host syncs
+// before each call, and counts calls in vm-side counters the host reads
+// back as a snapshot. No host function or object ever crosses into the vm.
 const detailStub = new Map<string, { status: number; body: unknown } | Error>();
 const detailFetchCalls = new Map<string, number>();
-async function stubApiJsonTimeout(path: string): Promise<{ status: number; body: unknown }> {
+
+// One capability-free session for the whole live-list + readiness block,
+// so the enrichment cache (liveTxDetailCache) persists across calls
+// exactly as it does on the page. The extracted functions run inside the
+// vm from source strings; the host syncs the detail table as JSON before
+// each call and reads the fetch-call counters back from the snapshot.
+const PAGE_PREAMBLE = `
+const __counters = { apiJsonTimeout: {} };
+async function apiJsonTimeout(path) {
   const id = decodeURIComponent(String(path).split('/').pop() || '');
-  detailFetchCalls.set(id, (detailFetchCalls.get(id) || 0) + 1);
-  const entry = detailStub.get(id);
-  if (entry instanceof Error) throw entry;
+  __counters.apiJsonTimeout[id] = (__counters.apiJsonTimeout[id] || 0) + 1;
+  const table = __state.detailTable || {};
+  const entry = table[id];
+  if (entry !== undefined && entry !== null && entry.__error === true) throw new Error(entry.message || 'api_unreachable');
   if (!entry) throw new Error('api_unreachable');
   return entry;
 }
+function __snapshot() {
+  return { apiJsonTimeoutCalls: __counters.apiJsonTimeout };
+}
+function __resetApiCounters() {
+  __counters.apiJsonTimeout = {};
+  return JSON.stringify({ ok: true });
+}
+`;
+const pageSession = new CapabilityFreeSession({
+  sources: [
+    PAGE_PREAMBLE,
+    'const liveTxDetailCache = new Map();',
+    'async ' + extractFunctionSource('enrichLiveTxRows'),
+    extractFunctionSource('shortAddr'),
+    extractFunctionSource('formatLiveAmount'),
+    extractFunctionSource('formatLiveFee'),
+    extractFunctionSource('formatLiveBlock'),
+    extractFunctionSource('formatLiveNetwork'),
+    extractFunctionSource('formatLiveEnergy'),
+    extractFunctionSource('liveRowStateBadge'),
+    extractFunctionSource('liveProofProgress'),
+    extractFunctionSource('renderLiveProofProgress'),
+    extractFunctionSource('formatBlockTimeWib'),
+    extractFunctionSource('formatLiveTxTime'),
+    extractFunctionSource('buildLiveTxTableHTML'),
+    extractFunctionSource('liveTxTableSignature'),
+    extractFunctionSource('readinessStateLabel'),
+    extractFunctionSource('readinessDetailHtml'),
+    extractFunctionSource('confirmedAccountAddress'),
+    extractFunctionSource('provisioningHtml'),
+    extractFunctionSource('recoveryGuaranteeHtml'),
+    extractFunctionSource('walletReadinessHtml'),
+    extractFunctionSource('escapeHtml'),
+    extractFunctionSource('formatMicroCcd'),
+    extractFunctionSource('ccdscanTxUrl'),
+  ],
+  exports: [
+    'enrichLiveTxRows', 'shortAddr', 'formatLiveAmount', 'formatLiveFee',
+    'formatLiveBlock', 'formatLiveNetwork', 'formatLiveEnergy',
+    'liveRowStateBadge', 'liveProofProgress', 'renderLiveProofProgress',
+    'formatBlockTimeWib', 'formatLiveTxTime', 'buildLiveTxTableHTML',
+    'liveTxTableSignature', 'readinessStateLabel', 'readinessDetailHtml',
+    'confirmedAccountAddress', 'provisioningHtml', 'recoveryGuaranteeHtml',
+    'walletReadinessHtml', 'escapeHtml', 'formatMicroCcd', 'ccdscanTxUrl',
+  ],
+  data: { TESTNET_NETWORK_LABELS, READINESS_MISSING_PLAIN },
+  free: ['apiJsonTimeout', 'liveTxDetailCache'],
+  controls: ['__resetApiCounters'],
+});
 
-// One sandbox for the whole live-list + readiness block, so the
-// enrichment cache (liveTxDetailCache) persists across calls exactly as
-// it does on the page.
-const sandboxSource = [
-  'const liveTxDetailCache = new Map();',
-  'async ' + extractFunctionSource('enrichLiveTxRows'),
-  extractFunctionSource('shortAddr'),
-  extractFunctionSource('formatLiveAmount'),
-  extractFunctionSource('formatLiveFee'),
-  extractFunctionSource('formatLiveBlock'),
-  extractFunctionSource('formatLiveNetwork'),
-  extractFunctionSource('formatLiveEnergy'),
-  extractFunctionSource('liveRowStateBadge'),
-  extractFunctionSource('liveProofProgress'),
-  extractFunctionSource('renderLiveProofProgress'),
-  extractFunctionSource('formatBlockTimeWib'),
-  extractFunctionSource('formatLiveTxTime'),
-  extractFunctionSource('buildLiveTxTableHTML'),
-  extractFunctionSource('liveTxTableSignature'),
-  extractFunctionSource('readinessStateLabel'),
-  extractFunctionSource('readinessDetailHtml'),
-  extractFunctionSource('confirmedAccountAddress'),
-  extractFunctionSource('provisioningHtml'),
-  extractFunctionSource('recoveryGuaranteeHtml'),
-  extractFunctionSource('walletReadinessHtml'),
-].join('\n');
-const page = new Function(
-  'escapeHtml', 'formatMicroCcd', 'ccdscanTxUrl', 'TESTNET_NETWORK_LABELS', 'apiJsonTimeout', 'READINESS_MISSING_PLAIN',
-  `${sandboxSource}\nreturn { enrichLiveTxRows, shortAddr, formatLiveAmount, formatLiveFee, formatLiveBlock, formatLiveNetwork, formatLiveEnergy, liveRowStateBadge, liveProofProgress, renderLiveProofProgress, formatLiveTxTime, buildLiveTxTableHTML, liveTxTableSignature, readinessStateLabel, readinessDetailHtml, confirmedAccountAddress, provisioningHtml, recoveryGuaranteeHtml, walletReadinessHtml };`,
-)(
-  escapeHtml,
-  new Function(`return ${extractFunctionSource('formatMicroCcd')}`)(),
-  new Function(`return ${extractFunctionSource('ccdscanTxUrl')}`)(),
-  TESTNET_NETWORK_LABELS,
-  stubApiJsonTimeout,
-  READINESS_MISSING_PLAIN,
-) as {
-  enrichLiveTxRows: (payments: unknown[]) => Promise<unknown[]>;
-  shortAddr: (addr: unknown) => string;
-  formatLiveAmount: (p: unknown) => string;
-  formatLiveFee: (p: unknown) => string;
-  formatLiveBlock: (p: unknown) => string;
-  formatLiveNetwork: (p: unknown) => string;
-  formatLiveEnergy: (p: unknown) => string;
-  liveRowStateBadge: (state: unknown) => string;
-  liveProofProgress: (p: unknown) => { percent: number | null; label: string };
-  renderLiveProofProgress: (p: unknown) => string;
-  formatLiveTxTime: (updatedAt: unknown) => string;
-  buildLiveTxTableHTML: (payments: unknown[]) => string;
-  liveTxTableSignature: (payments: unknown[]) => string;
-  readinessStateLabel: (v: unknown) => string;
-  readinessDetailHtml: (w: unknown) => string;
-  confirmedAccountAddress: (w: unknown) => string | null;
-  provisioningHtml: (w: unknown) => string;
-  recoveryGuaranteeHtml: (w: unknown) => string;
-  walletReadinessHtml: (w: unknown) => string;
+const refreshDetailCalls = (snapshot: Record<string, unknown>) => {
+  const calls = (snapshot.apiJsonTimeoutCalls ?? {}) as Record<string, number>;
+  detailFetchCalls.clear();
+  for (const [k, v] of Object.entries(calls)) detailFetchCalls.set(k, v);
+};
+const pageCallSync = (name: string, ...args: unknown[]) => {
+  pageSession.setState({ detailTable: Object.fromEntries(detailStub.entries()) });
+  const r = pageSession.callSync(name, args);
+  refreshDetailCalls(r.snapshot);
+  return r;
+};
+const pageCallAsync = async (name: string, ...args: unknown[]) => {
+  pageSession.setState({ detailTable: Object.fromEntries(detailStub.entries()) });
+  const r = await pageSession.callAsync(name, args);
+  refreshDetailCalls(r.snapshot);
+  return r;
+};
+// Host-side view of the page functions. enrichLiveTxRows mutates its
+// rows in place on the page; the vm-side mutation comes back as JSON, so
+// the wrapper writes the returned rows back into the host array (same
+// identity, so the tests' `rows` const sees the enrichment).
+const page = {
+  enrichLiveTxRows: async (payments: unknown[]) => {
+    // The old harness mutated the shared host row objects in place, so a
+    // caller holding a direct reference to a row (test 12's `row`) saw
+    // the enrichment. JSON crossing returns new objects, so the write-back
+    // must reproduce that observable effect BOTH ways: replace the array
+    // elements AND mutate each original object in place with the enriched
+    // fields. (Enrichment only adds fields, never removes them.)
+    const originals = [...(payments as unknown[])];
+    const r = await pageCallAsync('enrichLiveTxRows', payments);
+    const rows = r.args[0] as unknown[];
+    rows.forEach((enriched, i) => {
+      const orig = originals[i];
+      if (orig && typeof orig === 'object' && enriched && typeof enriched === 'object') {
+        Object.assign(orig as Record<string, unknown>, enriched as Record<string, unknown>);
+      }
+    });
+    (payments as unknown[]).splice(0, payments.length, ...rows);
+    return r.value as unknown[];
+  },
+  shortAddr: (addr: unknown) => pageCallSync('shortAddr', addr).value as string,
+  formatLiveAmount: (p: unknown) => pageCallSync('formatLiveAmount', p).value as string,
+  formatLiveFee: (p: unknown) => pageCallSync('formatLiveFee', p).value as string,
+  formatLiveBlock: (p: unknown) => pageCallSync('formatLiveBlock', p).value as string,
+  formatLiveNetwork: (p: unknown) => pageCallSync('formatLiveNetwork', p).value as string,
+  formatLiveEnergy: (p: unknown) => pageCallSync('formatLiveEnergy', p).value as string,
+  liveRowStateBadge: (state: unknown) => pageCallSync('liveRowStateBadge', state).value as string,
+  liveProofProgress: (p: unknown) => pageCallSync('liveProofProgress', p).value as { percent: number | null; label: string },
+  renderLiveProofProgress: (p: unknown) => pageCallSync('renderLiveProofProgress', p).value as string,
+  formatLiveTxTime: (updatedAt: unknown) => pageCallSync('formatLiveTxTime', updatedAt).value as string,
+  buildLiveTxTableHTML: (payments: unknown[]) => pageCallSync('buildLiveTxTableHTML', payments).value as string,
+  liveTxTableSignature: (payments: unknown[]) => pageCallSync('liveTxTableSignature', payments).value as string,
+  readinessStateLabel: (v: unknown) => pageCallSync('readinessStateLabel', v).value as string,
+  readinessDetailHtml: (w: unknown) => pageCallSync('readinessDetailHtml', w).value as string,
+  confirmedAccountAddress: (w: unknown) => pageCallSync('confirmedAccountAddress', w).value as string | null,
+  provisioningHtml: (w: unknown) => pageCallSync('provisioningHtml', w).value as string,
+  recoveryGuaranteeHtml: (w: unknown) => pageCallSync('recoveryGuaranteeHtml', w).value as string,
+  walletReadinessHtml: (w: unknown) => pageCallSync('walletReadinessHtml', w).value as string,
 };
 
 // ── fixtures ─────────────────────────────────────────────────────────────
@@ -524,30 +589,64 @@ test('12. a finalized enriched row renders the Sol six-column table with the Fin
 // Sol §6 moved the detail fields (recipient, sender, network, block,
 // energy, sponsor fee, time) out of the table columns into the receipt
 // inspector (renderTxDetailInspector). This harness runs the verbatim
-// inspector against a stubbed detail fetch so the reachability of those
-// fields is still proven by a test, not by inspection alone.
-const formatMicroCcdFn = new Function(`return ${extractFunctionSource('formatMicroCcd')}`)() as (v: unknown) => string;
-const ccdscanTxUrlFn = new Function(`return ${extractFunctionSource('ccdscanTxUrl')}`)() as (hash: string) => string;
-const formatBlockTimeWibFn = new Function(`return ${extractFunctionSource('formatBlockTimeWib')}`)() as (v: unknown) => string;
+// inspector in its own capability-free session against a stubbed detail
+// fetch so the reachability of those fields is still proven by a test,
+// not by inspection alone. The document/fetch stubs live inside the vm;
+// the host only syncs the detail body as JSON and reads the inspector
+// element's HTML back from the snapshot.
 function makeInspectorHarness(detailBody: unknown, status = 200) {
-  const el = { hidden: true, innerHTML: '' };
-  const docStub = {
-    getElementById: (id: string) => (id === 'tx-detail-inspector' ? el : null),
-    querySelectorAll: () => [] as unknown[],
-  };
-  const fetchStub = async (url: string) => {
-    void url;
-    if (detailBody === null) return { status: 404, ok: false, json: async () => ({}) };
-    return { status, ok: status >= 200 && status < 300, json: async () => detailBody };
-  };
   const inspSrc = extractFunctionSource('renderTxDetailInspector');
   const asyncInspSrc = inspSrc.startsWith('async ') ? inspSrc : 'async ' + inspSrc;
-  const render = new Function(
-    'document', 'fetch', 'apiUrl', 'realTransactionsData', 'TESTNET_NETWORK_LABELS',
-    'escapeHtml', 'ccdscanTxUrl', 'formatBlockTimeWib', 'formatMicroCcd',
-    'renderTxDetailFallback', 'buildTransitionTimeline', 'errText',
-    asyncInspSrc + '\n' + extractFunctionSource('renderTxDetailFallback') + '\n' + extractFunctionSource('buildTransitionTimeline') + '\n' + extractFunctionSource('errText') + '\nreturn renderTxDetailInspector;',
-  )(docStub, fetchStub, (p: string) => p, [], TESTNET_NETWORK_LABELS, escapeHtml, ccdscanTxUrlFn, formatBlockTimeWibFn, formatMicroCcdFn) as (hash: string) => Promise<void>;
+  const session = new CapabilityFreeSession({
+    sources: [
+      `
+const __dom = { inspector: { hidden: true, innerHTML: '' } };
+const document = {
+  getElementById: function (id) { return id === 'tx-detail-inspector' ? __dom.inspector : null; },
+  querySelectorAll: function () { return []; },
+};
+function apiUrl(p) { return p; }
+async function fetch(url) {
+  void url;
+  if (__state.detailBody === null || __state.detailBody === undefined) {
+    return { status: 404, ok: false, json: async function () { return {}; } };
+  }
+  const st = typeof __state.status === 'number' ? __state.status : 200;
+  return { status: st, ok: st >= 200 && st < 300, json: async function () { return __state.detailBody; } };
+}
+function __snapshot() {
+  return { inspectorHtml: __dom.inspector.innerHTML, inspectorHidden: __dom.inspector.hidden };
+}
+`,
+      'const realTransactionsData = [];',
+      extractFunctionSource('escapeHtml'),
+      extractFunctionSource('ccdscanTxUrl'),
+      extractFunctionSource('formatBlockTimeWib'),
+      extractFunctionSource('formatMicroCcd'),
+      asyncInspSrc,
+      extractFunctionSource('renderTxDetailFallback'),
+      extractFunctionSource('buildTransitionTimeline'),
+      extractFunctionSource('errText'),
+    ],
+    exports: ['renderTxDetailInspector'],
+    data: { TESTNET_NETWORK_LABELS },
+    // Every name a source references that is declared by another source
+    // (the inspector's formatter/builder dependencies) must be listed:
+    // the gate checks each source on its own.
+    free: [
+      'document', 'fetch', 'apiUrl', 'realTransactionsData',
+      'escapeHtml', 'ccdscanTxUrl', 'formatBlockTimeWib', 'formatMicroCcd',
+      'renderTxDetailFallback', 'buildTransitionTimeline', 'errText',
+    ],
+  });
+  const el = { hidden: true, innerHTML: '' };
+  const render = async (hash: string) => {
+    session.setState({ detailBody, status });
+    await session.callAsync('renderTxDetailInspector', [hash]);
+    const snap = session.snapshot();
+    el.innerHTML = String(snap.inspectorHtml ?? '');
+    el.hidden = Boolean(snap.inspectorHidden);
+  };
   return { render, el };
 }
 

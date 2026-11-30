@@ -3,23 +3,31 @@
  *
  * Orchestrates real OS users:
  *   - owner process  : authowner (UID 997)
- *   - authorized client : ubuntu (UID 1001, group authclients)
+ *   - authorized client : ubuntu (facilitator UID, resolved at runtime;
+ *     group authclients)
  *   - unauthorized client: nobody (UID 65534)
  *
  * Verifies framing, strict validation, SO_PEERCRED authentication, durable idempotency,
  * and crash recovery. Test-only; never touches production settlement code or data.
  *
- * Run as root-capable user: npx tsx test/ipc-protocol.test.mts
+ * Run as root-capable user with the authclients group:
+ *   node test/run.mjs   (invokes this suite as the facilitator user)
+ * Running it directly as a user outside that group fails at the
+ * stale-socket holder below: the holder is spawned directly, inherits
+ * the suite process identity, and cannot bind inside the
+ * Owner-owned, group-gated socket directory.
  */
 
 import { spawn } from 'node:child_process';
-import { mkdtempSync, mkdirSync, chmodSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, chmodSync, writeFileSync, statSync } from 'node:fs';
 import { generateOwnerAuthorizationKeyPair } from '../services/facilitator/src/ownerAuthorization.js';
 import { seedSettlementDb } from './owner-authz-helper.mts';
 import { SqliteSettlementRepository } from '../services/facilitator/src/repository.js';
 
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { stopSpawnedOwner } from './owner-stop.mts';
+import { requireFacilitatorProcess } from './os-identity.mts';
 
 const results: Array<[string, boolean, string]> = [];
 const check = (name: string, pass: boolean, detail = '') => {
@@ -31,12 +39,13 @@ const CAIP2 = 'ccd:4221332d34e1694168c2a0c0b3fd0f27';
 const SENDER = '4dWn8miA4PB7qE7mQpAPtG71JNWz5BBsNJPuq98znRF5evZg4d';
 const SPONSOR = '3whdieGHx43KKRwQYbC5pAUdmWZ61B7yreNRU9i36MtdCvajR8';
 const RECIPIENT = '4EfgogKPXiP1PZpEE4YVZkU4KYFMyvtRKCQ8JEJLdhtaPdQuT5';
-// The facilitator UID is the `ubuntu` user's UID. It defaults to 1001 but is
-// overridable: on GitHub-hosted runners UID 1001 belongs to the `runner` user,
-// so CI creates `ubuntu` with a free UID and passes it via this variable.
-// The tested property is unchanged — the owner only accepts the configured
-// facilitator UID, whatever its value is.
-const FACILITATOR_UID = Number(process.env.TEST_FACILITATOR_UID ?? 1001); // ubuntu
+// The facilitator UID is the `ubuntu` user's UID, resolved at runtime:
+// environment override first, OS lookup (`id -u ubuntu`) second. It is
+// NOT a constant: on GitHub-hosted runners UID 1001 belongs to the `runner`
+// user, so `ubuntu` gets a free UID there, and a hardcoded default would
+// authorize the wrong UID. The tested property is unchanged — the owner
+// only accepts the configured facilitator UID, whatever its value is.
+const FACILITATOR_UID = requireFacilitatorProcess('ipc-protocol'); // ubuntu
 const OWNER_USER = 'authowner';
 
 const D = (c: string) => c.repeat(64);
@@ -155,7 +164,7 @@ const startOwner = async (crashAt = 0): Promise<Owner> => {
     `AUTHZ_DB_FILE=${join(dbDir, 'authz.db')}`, `AUTHZ_SETTLEMENT_DB_FILE=${settlementDb}`, // F1: fixtures are opt-in now; these tests authorize the seeded digests a..e.
     `AUTHZ_AUTHORIZATION_KEY_FILE=${ownerKeyFile}`,
     'npx', 'tsx', ownerScript, dbDir, sock, String(FACILITATOR_UID),
-  ], { stdio: ['ignore', 'pipe', 'pipe'] });
+  ], { stdio: ['ignore', 'pipe', 'pipe'], detached: true }); // own process group — stopOwner signals this group only, never a pattern search
   let ready = false;
   const waitReady = new Promise<void>((resolve, reject) => {
     const t = setTimeout(() => reject(new Error('owner start timeout')), 40000);
@@ -183,15 +192,20 @@ const startOwner = async (crashAt = 0): Promise<Owner> => {
   return { proc, waitReady };
 };
 
+// The old stopOwner ran a broad pattern search for the
+// owner script (no tmp-dir qualifier) and force-killed every matching PID
+// as root — which also matched and killed the PRODUCTION Owner (36 kills
+// on 29 Nov, 109 since 18 Nov). The replacement signals ONLY this test's
+// own spawned process group via test/owner-stop.mts. No pattern search,
+// no force-kill over pattern results anywhere in this file.
 const stopOwner = async (o: Owner) => {
-  // Kill by PID only. pkill -f would match this test process's own command line.
-  const pg = await run('pgrep', ['-f', 'scripts/authz-owner.mts'], 'root');
-  o.proc.kill('SIGTERM');
-  await new Promise((r) => setTimeout(r, 800));
-  for (const pid of pg.stdout.trim().split('\n').filter(Boolean)) {
-    if (Number(pid) !== process.pid) await run('kill', ['-9', pid], 'root');
-  }
-  await new Promise((r) => setTimeout(r, 300));
+  // Cross-UID delivery — the group signal alone
+  // cannot reach the uid-997 Owner chain from a uid-1001 runner
+  // (per-member EPERM, silent). The helper now walks the handle-derived
+  // tree and delivers to verified survivors; `expect` is the identity
+  // marker it verifies (a predicate on handle-derived PIDs, never a
+  // search).
+  await stopSpawnedOwner(o.proc, { expect: ownerScript });
 };
 
 const send = async (request: unknown, as = 'ubuntu', hex = false) => {
@@ -414,7 +428,36 @@ console.log('\n── socket path safety ──');
 {
   await stopOwner(owner);
   // Simulate a stale socket object left behind by a crashed owner.
-  await run('touch', [sock], 'root');
+  // NOTE: the old `touch` simulation stopped being
+  // faithful when the owner-stop change moved stopOwner from SIGKILL to a graceful
+  // SIGTERM: the owner's SIGTERM handler runs server.close(), and Node
+  // unlinks the socket file on close — so the path is ABSENT after the
+  // stop and `touch` creates a REGULAR file, which the owner rightly
+  // refuses ("socket path exists and is not a socket", exit 3; see
+  // scripts/authz-owner.mts socket-path safety). A crashed owner
+  // leaves a real stale SOCKET, so bind one with a dummy holder and
+  // SIGKILL only that tracked child (no pattern search): the socket
+  // file survives with no listener behind it.
+  // The holder inherits the suite process identity, so this bind only
+  // succeeds when the suite runs with the authclients group (see the
+  // header note and test/run.mjs). Its stderr is captured: a bind
+  // failure reports the real errno instead of a bare "exited" error.
+  const holder = spawn(process.execPath, ['-e', `require('node:net').createServer().listen(${JSON.stringify(sock)}, () => console.log('bound'))`], { stdio: ['ignore', 'pipe', 'pipe'] });
+  let holderStderr = '';
+  holder.stderr.on('data', (c) => { holderStderr += c.toString(); });
+  await new Promise<void>((resolve, reject) => {
+    const t = setTimeout(() => reject(new Error('stale-socket holder did not bind in 10s')), 10_000);
+    holder.stdout.on('data', (c) => { if (c.toString().includes('bound')) { clearTimeout(t); resolve(); } });
+    holder.on('exit', (code) => {
+      clearTimeout(t);
+      const errLine = holderStderr.split('\n').find((l) => l.includes('Error: listen'))
+        ?? holderStderr.trim().split('\n').slice(-2).join(' | ');
+      reject(new Error(`stale-socket holder exited before binding (code=${code})${errLine ? `: ${errLine}` : ''}`));
+    });
+  });
+  holder.kill('SIGKILL');
+  await new Promise((resolve) => holder.once('exit', resolve));
+  if (!statSync(sock).isSocket()) throw new Error('stale-socket simulation failed: socket path is not a socket file');
   await run('chown', [`${OWNER_USER}:authclients`, sock], 'root');
   owner = await startOwner();
   const r = await send(req('stale-1', D('a')));

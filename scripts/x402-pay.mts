@@ -9,12 +9,15 @@
  *   GET url + X-PAYMENT     → 200: resource + PAYMENT-RESPONSE settlement
  *
  * Signing reuses the local sender signing module (`src/x402/localSenderSigning.ts`):
- * the sender wallet export is loaded locally (`loadWalletExportSigner`), the
- * transaction is validated fail-closed and signed locally, and only the signed
- * JSON (sender signature present, sponsor slot empty) is sent. The sponsor
- * signature is added by the facilitator's signing service during settlement.
- * The sponsor account is read from the requirement's `extra.feePayer` — never
- * configured locally.
+ * the sender wallet export is loaded locally in a single descriptor-bound
+ * read (`loadWalletExportSignerForAddress`): the export address is checked
+ * against the expected sender from the SAME parsed export the signer is
+ * built from, so the signer cannot belong to a different address than the
+ * one checked. The transaction is validated fail-closed and signed locally,
+ * and only the signed JSON (sender signature present, sponsor slot empty)
+ * is sent. The sponsor signature is added by the facilitator's signing
+ * service during settlement. The sponsor account is read from the
+ * requirement's `extra.feePayer` — never configured locally.
  *
  * ⚠️  LIVE — this script signs a real transaction and pays real (test) CCD
  * through the facilitator. Run ONLY with a separate, explicit operator
@@ -24,7 +27,11 @@
  *
  * Env:
  *   AGENTTRUST_X402_RESOURCE_URL   required, e.g. http://127.0.0.1:4590/protected
- *   AGENTTRUST_SENDER_EXPORT       required, path to the sender wallet export (0600)
+ *   AGENTTRUST_SENDER_EXPORT       required, path to the sender wallet export
+ *                                  (strict 0600, enforced by the single
+ *                                  descriptor-bound read before any signing —
+ *                                  a 0640/0644 export, a symlink, or a
+ *                                  symlinked parent is refused)
  *   AGENTTRUST_SENDER_ADDRESS      required, expected sender account; the export
  *                                  address must match it or the script refuses
  *   AGENTTRUST_NODE_HOST           default grpc.testnet.concordium.com
@@ -39,15 +46,14 @@
  * Exit 0: access granted (200 + settlement). Exit 1: any other outcome.
  */
 
-import { readFileSync, writeFileSync } from 'node:fs';
-import { parseWallet } from '@concordium/web-sdk';
+import { writeFileSync } from 'node:fs';
 import { TESTNET } from '../src/core/types.js';
 import { fetchPaidResource } from '../src/x402/client.js';
 import {
   signSenderTransaction,
   SIMPLE_TRANSFER_BASE_COST,
 } from '../src/x402/localSenderSigning.js';
-import { loadWalletExportSigner } from '../services/facilitator/src/walletExportLoader.js';
+import { loadWalletExportSignerForAddress } from '../services/facilitator/src/walletExportLoader.js';
 import { GrpcAccountInfoProvider } from '../services/facilitator/src/grpcAccountInfoProvider.js';
 
 const RESOURCE_URL = process.env.AGENTTRUST_X402_RESOURCE_URL;
@@ -69,23 +75,20 @@ async function main(): Promise<void> {
   if (!EXPORT_PATH) fail('AGENTTRUST_SENDER_EXPORT is required');
   if (!SENDER) fail('AGENTTRUST_SENDER_ADDRESS is required');
 
-  // The export address is public (it is the account address); only it is
-  // read here for the match check. Key material is never logged.
-  let exportAddress: string;
+  // Single descriptor-bound read of the sender export: the loader opens
+  // the file once, validates the descriptor (regular file, mode 0600
+  // exactly, owner), reads through it, and checks the export address
+  // against the expected sender from the same parsed export the signer
+  // is built from — a 0640/0644 export, a symlink, a symlinked parent,
+  // a wrong-owner file, a swapped-in file, or a mismatched address is
+  // refused here, before any key material is used and before any network.
+  let signer;
   try {
-    const parsed = parseWallet(readFileSync(EXPORT_PATH, 'utf8'));
-    const value = (parsed as { value?: { address?: unknown } }).value;
-    if (typeof value?.address !== 'string') fail('wallet export has no address');
-    exportAddress = value.address;
+    signer = loadWalletExportSignerForAddress(EXPORT_PATH, SENDER);
   } catch (e) {
-    if (e instanceof Error && e.message.startsWith('x402-pay:')) throw e;
-    fail('wallet export could not be read or parsed');
-  }
-  if (exportAddress !== SENDER) {
-    fail('wallet export address does not match AGENTTRUST_SENDER_ADDRESS — refusing to sign');
+    fail(e instanceof Error ? e.message : 'wallet export could not be read or parsed');
   }
 
-  const signer = loadWalletExportSigner(EXPORT_PATH);
   const provider = new GrpcAccountInfoProvider({ host: NODE_HOST, port: NODE_PORT, network: NETWORK, useTls: NODE_HOST_RAW.startsWith('https') });
   await provider.verifyNode();
 

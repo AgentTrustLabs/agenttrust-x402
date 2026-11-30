@@ -55,6 +55,7 @@ import { readFileSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { eq, ok, notOk } from './helpers.mjs';
+import { CapabilityFreeSession } from './vm-sandbox.mts';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const html = readFileSync(join(root, 'web', 'prototype-v5-6.html'), 'utf8');
@@ -204,26 +205,44 @@ function extractFunctionSource(name: string): string {
   throw new Error(`unbalanced function ${name}`);
 }
 
-const liveProofProgress = new Function(`return ${extractFunctionSource('liveProofProgress')}`)() as unknown as (p: unknown) => {
+// Behavioural probes: the live functions, extracted verbatim and run in a
+// capability-free session (test/vm-sandbox.mts). No host value crosses
+// into the vm — arguments and results cross only as JSON, and the page
+// functions' helpers (escapeHtml, formatMicroCcd, liveProofProgress,
+// formatBlockTimeWib) are the extracted page functions themselves,
+// defined inside the vm, not host re-implementations.
+const pageSession = new CapabilityFreeSession({
+  sources: [
+    extractFunctionSource('escapeHtml'),
+    extractFunctionSource('formatMicroCcd'),
+    extractFunctionSource('liveProofProgress'),
+    extractFunctionSource('liveRowStateBadge'),
+    extractFunctionSource('renderLiveProofProgress'),
+    extractFunctionSource('formatLiveBlock'),
+    extractFunctionSource('formatLiveAmount'),
+    extractFunctionSource('shortAddr'),
+    extractFunctionSource('formatLiveFee'),
+    extractFunctionSource('formatBlockTimeWib'),
+    extractFunctionSource('formatLiveTxTime'),
+  ],
+  exports: [
+    'escapeHtml', 'formatMicroCcd', 'liveProofProgress', 'liveRowStateBadge',
+    'renderLiveProofProgress', 'formatLiveBlock', 'formatLiveAmount',
+    'shortAddr', 'formatLiveFee', 'formatBlockTimeWib', 'formatLiveTxTime',
+  ],
+});
+const liveProofProgress = (p: unknown) => pageSession.callSync('liveProofProgress', [p]).value as {
   percent: number | null;
   label: string;
 };
-const escapeHtmlForProbe = (value: unknown): string =>
-  String(value ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c] as string);
-const liveRowStateBadge = new Function('escapeHtml', 'liveProofProgress', `return ${extractFunctionSource('liveRowStateBadge')}`)(escapeHtmlForProbe, liveProofProgress) as unknown as (p: unknown) => string;
-const renderLiveProofProgress = new Function('escapeHtml', 'liveProofProgress', `return ${extractFunctionSource('renderLiveProofProgress')}`)(escapeHtmlForProbe, liveProofProgress) as unknown as (p: unknown) => string;
-const formatLiveBlock = new Function('escapeHtml', `return ${extractFunctionSource('formatLiveBlock')}`)(escapeHtmlForProbe) as unknown as (p: unknown) => string;
-const formatLiveAmount = new Function('escapeHtml', `return ${extractFunctionSource('formatLiveAmount')}`)(escapeHtmlForProbe) as unknown as (p: unknown) => string;
-const shortAddr = new Function('escapeHtml', `return ${extractFunctionSource('shortAddr')}`)(escapeHtmlForProbe) as unknown as (addr: unknown) => string;
-const formatMicroCcdProbe = (micro: unknown): string => {
-  if (micro === null || micro === undefined || micro === '') return 'not available';
-  const n = Number(micro);
-  if (!Number.isFinite(n)) return 'not available';
-  return (n / 1000000).toFixed(6) + ' CCD';
-};
-const formatLiveFee = new Function('formatMicroCcd', `return ${extractFunctionSource('formatLiveFee')}`)(formatMicroCcdProbe) as unknown as (p: unknown) => string;
-const formatBlockTimeWib = new Function(`return ${extractFunctionSource('formatBlockTimeWib')}`)() as unknown as (iso: string) => string;
-const formatLiveTxTime = new Function('formatBlockTimeWib', `return ${extractFunctionSource('formatLiveTxTime')}`)(formatBlockTimeWib) as unknown as (updatedAt: unknown) => string;
+const liveRowStateBadge = (p: unknown) => pageSession.callSync('liveRowStateBadge', [p]).value as string;
+const renderLiveProofProgress = (p: unknown) => pageSession.callSync('renderLiveProofProgress', [p]).value as string;
+const formatLiveBlock = (p: unknown) => pageSession.callSync('formatLiveBlock', [p]).value as string;
+const formatLiveAmount = (p: unknown) => pageSession.callSync('formatLiveAmount', [p]).value as string;
+const shortAddr = (addr: unknown) => pageSession.callSync('shortAddr', [addr]).value as string;
+const formatLiveFee = (p: unknown) => pageSession.callSync('formatLiveFee', [p]).value as string;
+const formatBlockTimeWib = (iso: string) => pageSession.callSync('formatBlockTimeWib', [iso]).value as string;
+const formatLiveTxTime = (updatedAt: unknown) => pageSession.callSync('formatLiveTxTime', [updatedAt]).value as string;
 
 test('09. stored finalized without live evidence never renders 100%', () => {
   notOk(listBody.includes('width:100%'), 'no hardcoded 100% in the live list code');

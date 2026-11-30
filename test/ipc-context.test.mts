@@ -19,6 +19,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { IpcAuthorizationClient } from '../services/facilitator/src/authorization.js';
 import { requireFacilitatorProcess } from './os-identity.mts';
+import { stopSpawnedOwner } from './owner-stop.mts';
 import type { AuthorizationRequest } from '../services/facilitator/src/authorization.js';
 
 const CAIP2 = 'ccd:4221332d34e1694168c2a0c0b3fd0f27';
@@ -109,7 +110,7 @@ const req = (over: Partial<AuthorizationRequest> = {}): AuthorizationRequest => 
 });
 
 try {
-  const owner = spawn('sudo', ['-u', OWNER_USER, 'env', `AUTHZ_OWNER_LOG=${logPath}`, `AUTHZ_OWNER_PEERCRED_BIN=${peercredBin}`, `AUTHZ_DB_FILE=${join(dbDir, 'authz.db')}`, `AUTHZ_SETTLEMENT_DB_FILE=${settlementDb}`, `AUTHZ_AUTHORIZATION_KEY_FILE=${ownerKeyFile}`, 'npx', 'tsx', ownerScript, dbDir, sock, String(FACILITATOR_UID)], { stdio: ['ignore', 'pipe', 'pipe'] });
+  const owner = spawn('sudo', ['-u', OWNER_USER, 'env', `AUTHZ_OWNER_LOG=${logPath}`, `AUTHZ_OWNER_PEERCRED_BIN=${peercredBin}`, `AUTHZ_DB_FILE=${join(dbDir, 'authz.db')}`, `AUTHZ_SETTLEMENT_DB_FILE=${settlementDb}`, `AUTHZ_AUTHORIZATION_KEY_FILE=${ownerKeyFile}`, 'npx', 'tsx', ownerScript, dbDir, sock, String(FACILITATOR_UID)], { stdio: ['ignore', 'pipe', 'pipe'], detached: true }); // own process group — teardown signals this group only
   let ready = false;
   await new Promise<void>((resolve) => {
     const t = setTimeout(() => resolve(), 40000);
@@ -146,12 +147,13 @@ try {
   const reauth = await client.authorize(req());
   check('11. re-authorize still refused', reauth.outcome === 'rejected', `${reauth.outcome}/${reauth.reason}`);
 
-  owner.kill('SIGTERM');
-  await new Promise((r) => setTimeout(r, 700));
-  const pg = await run('pgrep', ['-f', `scripts/authz-owner.mts ${base}`], 'root');
-  for (const pid of pg.stdout.trim().split('\n').filter(Boolean)) {
-    if (Number(pid) !== process.pid) await run('kill', ['-9', pid], 'root');
-  }
+  // Cross-UID delivery — the group signal alone
+  // cannot reach the uid-997 Owner chain from a uid-1001 runner
+  // (per-member EPERM, silent). The helper now walks the handle-derived
+  // tree and delivers to verified survivors; `expect` is the identity
+  // marker it verifies (a predicate on handle-derived PIDs, never a
+  // search). The old comment above still holds: no pattern search.
+  await stopSpawnedOwner(owner, { expect: ownerScript });
 } catch (e) {
   console.log(`[error] ${(e as Error).message}`);
   process.exit(1);

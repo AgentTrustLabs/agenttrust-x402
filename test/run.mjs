@@ -60,6 +60,13 @@ const RUN_AS = {
   // The wiring suite's cross-process section needs the facilitator
   // identity too; without it the section skips and the suite exits 3.
   'facilitator-sponsor-signer-wiring.test.mts': ['sudo', '-u', 'ubuntu'],
+  // The protocol suite's stale-socket holder is spawned directly, so it
+  // inherits the suite process identity — and the socket directory is
+  // owned by the Owner and gated to the authclients group, which the
+  // invoking user is not a member of. Running the suite as the
+  // facilitator user (like the sibling IPC suites) gives the holder
+  // the group membership the bind needs.
+  'ipc-protocol.test.mts': ['sudo', '-u', 'ubuntu'],
 };
 
 const SKIP_EXIT = 3;

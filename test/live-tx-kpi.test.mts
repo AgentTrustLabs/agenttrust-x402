@@ -28,6 +28,7 @@ import { readFileSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { eq, ok, notOk } from './helpers.mjs';
+import { CapabilityFreeSession, staticConstObject } from './vm-sandbox.mts';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const html = readFileSync(join(root, 'web', 'prototype-v5-6.html'), 'utf8');
@@ -58,7 +59,7 @@ function extractConstObject(name: string): unknown {
     if (html[j] === '{') depth++;
     else if (html[j] === '}') {
       depth--;
-      if (depth === 0) return new Function(`return ${html.slice(brace, j + 1)}`)();
+      if (depth === 0) return staticConstObject(html.slice(brace, j + 1));
     }
   }
   throw new Error(`unbalanced const ${name}`);
@@ -152,45 +153,180 @@ const payEv = (digest: string, state = 'finalized', updatedAt = 1000) => ({
   verification: { ...evidence },
 });
 
-type FetchLike = (url: string) => Promise<{ ok: boolean; json: () => Promise<unknown> }>;
 
-// A promise whose resolve/reject the test controls, for deterministic
-// out-of-order request tests (INT-03): no real network, no timers.
-const deferred = <T,>() => {
-  let resolve!: (v: T) => void;
-  let reject!: (e: unknown) => void;
-  const promise = new Promise<T>((res, rej) => { resolve = res; reject = rej; });
-  return { promise, resolve, reject };
-};
 
-function makeHarness(opts: { fetchImpl?: FetchLike } = {}) {
-  const mount = {
-    _html: '',
-    sets: 0,
-    set innerHTML(v: string) { this._html = v; this.sets++; },
-    get innerHTML() { return this._html; },
-    querySelectorAll() { return [] as unknown[]; },
-  };
-  const kpi = { textContent: '—', title: '' };
-  const summary = { textContent: '' };
-  let pageActive = true;
-  let tabHidden = false;
-  const documentStub = {
-    getElementById: (id: string) =>
-      (id === 'live-tx-table-mount' ? mount : id === 'live-tx-count' ? kpi : id === 'live-payment-summary' ? summary : null),
-    querySelector: (sel: string) => (sel === '#page-transactions.active' && pageActive ? {} : null),
-    querySelectorAll: () => [] as unknown[],
-    get hidden() { return tabHidden; },
-  };
-  let fetchCalls = 0;
+// ── Capability-free harness shared pieces ──────────────────────────────────
+// Module-level names the loader sources reference across sources (the AST
+// gate is per-source, so cross-source names are allowlisted explicitly).
+const LOADER_MODULE_VARS = [
+  'lastLiveTxSignature', 'lastLivePaymentSummary', 'hasSuccessfulLiveTxSnapshot',
+  'liveTxRequestSeq', 'liveTxDisplayRepairRequired', 'liveTxRestoreFailedStep',
+  'liveTxRestoreFailedDetail', 'ARCHIVE_SURFACE_IDS', 'boundLiveTxRows',
+  'boundArchiveRows', 'liveTxListenersNeedRebind', 'archiveListenersNeedRebind',
+];
+
+type FetchDelivery =
+  | { ok: true; body: unknown }
+  | { ok: false; status: number }
+  | { error: string }
+  | { ok: true; jsonPending: true }
+  | { ok: true; jsonError: string };
+
+// Manual-fetch machinery (vm-side preamble code, shared by makeHarness and
+// makeFullAtomicHarness): fetch pends until the host delivers a response
+// by relative index among the currently-pending fetches (delivering
+// removes the entry, so index 0 is always the oldest undelivered fetch).
+// jsonPending makes res.json() pend until __deliverJson resolves it —
+// the INT-03 / deferred-JSON tests drive delivery explicitly instead of
+// resolving host deferred promises, because no host promise may cross.
+const MANUAL_FETCH_PREAMBLE = `
+const __pendingFetches = [];
+const __pendingJsons = [];
+async function fetch(url) {
+  void url;
+  __counters.fetchCalls++;
+  return new Promise(function (resolve, reject) {
+    __pendingFetches.push({ resolve: resolve, reject: reject });
+  });
+}
+function __deliverFetch(indexJson, descJson) {
+  const index = JSON.parse(indexJson);
+  const desc = JSON.parse(descJson);
+  const entry = __pendingFetches[index];
+  if (!entry) return JSON.stringify({ ok: false, error: 'no pending fetch at index ' + index });
+  __pendingFetches.splice(index, 1);
+  if (desc.error) {
+    entry.reject(new Error(desc.error));
+    return JSON.stringify({ ok: true });
+  }
+  const ok = desc.ok !== false;
+  const status = typeof desc.status === 'number' ? desc.status : 200;
+  if (desc.jsonPending === true) {
+    entry.resolve({ ok: ok, status: status, json: function () {
+      __counters.jsonCalls = (__counters.jsonCalls || 0) + 1;
+      return new Promise(function (resolve, reject) {
+        __pendingJsons.push({ resolve: resolve, reject: reject });
+      });
+    } });
+    return JSON.stringify({ ok: true });
+  }
+  if (desc.jsonError) {
+    entry.resolve({ ok: ok, status: status, json: async function () { __counters.jsonCalls = (__counters.jsonCalls || 0) + 1; throw new Error(desc.jsonError); } });
+    return JSON.stringify({ ok: true });
+  }
+  const body = desc.body;
+  entry.resolve({ ok: ok, status: status, json: async function () { __counters.jsonCalls = (__counters.jsonCalls || 0) + 1; return body; } });
+  return JSON.stringify({ ok: true });
+}
+function __deliverFetchError(indexJson, messageJson) {
+  const index = JSON.parse(indexJson);
+  const entry = __pendingFetches[index];
+  if (!entry) return JSON.stringify({ ok: false, error: 'no pending fetch at index ' + index });
+  __pendingFetches.splice(index, 1);
+  entry.reject(new Error(JSON.parse(messageJson)));
+  return JSON.stringify({ ok: true });
+}
+function __deliverJson(indexJson, bodyJson) {
+  const index = JSON.parse(indexJson);
+  const entry = __pendingJsons[index];
+  if (!entry) return JSON.stringify({ ok: false, error: 'no pending json at index ' + index });
+  __pendingJsons.splice(index, 1);
+  entry.resolve(JSON.parse(bodyJson));
+  return JSON.stringify({ ok: true });
+}
+function __deliverJsonError(indexJson, messageJson) {
+  const index = JSON.parse(indexJson);
+  const entry = __pendingJsons[index];
+  if (!entry) return JSON.stringify({ ok: false, error: 'no pending json at index ' + index });
+  __pendingJsons.splice(index, 1);
+  entry.reject(new Error(JSON.parse(messageJson)));
+  return JSON.stringify({ ok: true });
+}
+`;
+
+function makeHarness(opts: { manualFetch?: boolean } = {}) {
+  // Host-owned test state, synced into the vm as JSON before each call.
   let nextPayload: unknown = null;
   let fetchFails = false;
-  const fetchStub = async () => {
-    fetchCalls++;
-    if (fetchFails) throw new Error('network down');
-    return { ok: true, json: async () => nextPayload };
+  let pageActive = true;
+  let tabHidden = false;
+  // The document/fetch stubs live INSIDE the vm (preamble source). The
+  // loader mutates vm-side stub elements; the host reads the mount, KPI,
+  // summary, and counters back from the JSON snapshot (fresh on every
+  // read, so mirrors never go stale). No host object ever crosses.
+  const fetchCode = opts.manualFetch ? MANUAL_FETCH_PREAMBLE : `
+async function fetch(url) {
+  void url;
+  __counters.fetchCalls++;
+  if (__state.fetchFails) throw new Error('network down');
+  return { ok: true, json: async function () { __counters.jsonCalls = (__counters.jsonCalls || 0) + 1; return __state.nextPayload; } };
+}
+`;
+  const preamble = `
+const __dom = {
+  mount: {
+    _html: '',
+    sets: 0,
+    set innerHTML(v) { this._html = v; this.sets++; },
+    get innerHTML() { return this._html; },
+    querySelectorAll: function () { return []; },
+  },
+  kpi: { textContent: '—', title: '' },
+  summary: { textContent: '' },
+};
+const __counters = { fetchCalls: 0, jsonCalls: 0 };
+const document = {
+  getElementById: function (id) {
+    if (id === 'live-tx-table-mount') return __dom.mount;
+    if (id === 'live-tx-count') return __dom.kpi;
+    if (id === 'live-payment-summary') return __dom.summary;
+    return null;
+  },
+  querySelector: function (sel) { return (sel === '#page-transactions.active' && __state.pageActive) ? {} : null; },
+  querySelectorAll: function () { return []; },
+  get hidden() { return __state.tabHidden; },
+};
+function apiUrl(p) { return p; }
+function buildLiveTxTableHTML(payments) { return '<tr class="clickable-tx">'.repeat(payments.length); }
+function applyArchiveDedup() {}
+// The loader calls renderArchive only on the repair-required empty path,
+// and this harness has no archive surfaces; the old harness provided no
+// renderArchive either. No-op stub.
+function renderArchive() {}
+// The loader calls enrichLiveTxRows best-effort inside try/catch; the old
+// harness provided no enrichLiveTxRows at all (ReferenceError, caught,
+// unenriched render). This stub returns the payments unchanged — the
+// identical observable — without needing an apiJsonTimeout detail table
+// in this harness. Real enrichment is covered by the evidence suite and
+// the loadRealStats harness.
+async function enrichLiveTxRows(payments) { return payments; }
+// Same best-effort discipline as the detail enrichment above: the loader
+// calls enrichLiveTxAttribution inside try/catch, and the old harness
+// provided nothing for it. The real function pulls in listA2ATasks,
+// a2aConfigOrThrow, fetchOwnerWallets, and attributeLivePayments, so it
+// is a no-op stub here — rows render unattributed, exactly as before.
+async function enrichLiveTxAttribution(payments) { return payments; }
+
+${fetchCode}
+function __snapshot() {
+  return {
+    mountHtml: __dom.mount._html,
+    mountSets: __dom.mount.sets,
+    kpiText: __dom.kpi.textContent,
+    kpiTitle: __dom.kpi.title,
+    summaryText: __dom.summary.textContent,
+    fetchCalls: __counters.fetchCalls,
+    jsonCalls: __counters.jsonCalls,
+    pendingFetches: typeof __pendingFetches !== 'undefined' ? __pendingFetches.length : 0,
+    lastLivePaymentSummary: lastLivePaymentSummary,
+    lastLiveTxSignature: lastLiveTxSignature,
+    hasSuccessfulLiveTxSnapshot: hasSuccessfulLiveTxSnapshot,
+    liveTxDisplayRepairRequired: liveTxDisplayRepairRequired,
+    liveTxRestoreFailedStep: liveTxRestoreFailedStep,
+    liveTxRestoreFailedDetail: liveTxRestoreFailedDetail,
   };
-  const buildStub = (payments: unknown[]) => '<tr class="clickable-tx">'.repeat(payments.length);
+}
+`;
   // The loader is `async function` in the page; extractFunctionSource strips
   // the `async` keyword, so restore it before executing the extracted code.
   // updateLiveTxKpi derives its summary from liveProofProgress and reports
@@ -204,14 +340,91 @@ function makeHarness(opts: { fetchImpl?: FetchLike } = {}) {
   // reporter — the loader, capture, and restore all read them.
   const loaderSrc = extractFunctionSource('loadLiveTxTable');
   const asyncLoaderSrc = loaderSrc.startsWith('async ') ? loaderSrc : `async ${loaderSrc}`;
-  const harness = new Function('document', 'fetch', 'apiUrl', 'buildLiveTxTableHTML', 'applyArchiveDedup', 'location',
-    `let lastLiveTxSignature = null;\nlet lastLivePaymentSummary = '';\nlet hasSuccessfulLiveTxSnapshot = false;\nlet liveTxRequestSeq = 0;\nlet liveTxDisplayRepairRequired = false;\nlet liveTxRestoreFailedStep = null;\nlet liveTxRestoreFailedDetail = null;\nconst ARCHIVE_SURFACE_IDS = ['dashboard-tx-table-mount', 'transactions-page-table-mount', 'wallet-tx-table-mount'];\nconst boundLiveTxRows = new WeakSet();\nconst boundArchiveRows = new WeakSet();\nlet liveTxListenersNeedRebind = false;\nlet archiveListenersNeedRebind = false;\n${extractFunctionSource('liveProofProgress')}\n${extractFunctionSource('setLivePaymentStatus')}\n${extractFunctionSource('liveTxTableSignature')}\n${extractFunctionSource('updateLiveTxKpi')}\n${extractFunctionSource('bindLiveTxRowListeners')}\n${extractFunctionSource('bindArchiveRowListeners')}\n${extractFunctionSource('captureLiveTxSnapshot')}\n${extractFunctionSource('restoreLiveTxSnapshot')}\n${extractFunctionSource('reportLiveTxRenderError')}\n${extractFunctionSource('reportLiveTxRestoreError')}\n${asyncLoaderSrc}\n${extractFunctionSource('refreshLiveTxTable')}\nreturn { loadLiveTxTable, refreshLiveTxTable, updateLiveTxKpi, get lastLivePaymentSummary() { return lastLivePaymentSummary; } };`)
-    (documentStub, opts.fetchImpl ?? fetchStub, (p: string) => p, buildStub, () => {}, { hash: '' }) as unknown as {
-      loadLiveTxTable: (isRefresh?: boolean) => Promise<void>;
-      refreshLiveTxTable: () => Promise<void> | void;
-      updateLiveTxKpi: (payments: unknown[]) => void;
-      readonly lastLivePaymentSummary: string;
-    };
+  const session = new CapabilityFreeSession({
+    sources: [
+      preamble,
+      'let lastLiveTxSignature = null;',
+      "let lastLivePaymentSummary = '';",
+      'let hasSuccessfulLiveTxSnapshot = false;',
+      'let liveTxRequestSeq = 0;',
+      'let liveTxDisplayRepairRequired = false;',
+      'let liveTxRestoreFailedStep = null;',
+      'let liveTxRestoreFailedDetail = null;',
+      "const ARCHIVE_SURFACE_IDS = ['dashboard-tx-table-mount', 'transactions-page-table-mount', 'wallet-tx-table-mount'];",
+      'const boundLiveTxRows = new WeakSet();',
+      'const boundArchiveRows = new WeakSet();',
+      'let liveTxListenersNeedRebind = false;',
+      'let archiveListenersNeedRebind = false;',
+      extractFunctionSource('escapeHtml'),
+      extractFunctionSource('ccdscanTxUrl'),
+      extractFunctionSource('liveProofProgress'),
+      extractFunctionSource('setLivePaymentStatus'),
+      extractFunctionSource('liveTxTableSignature'),
+      extractFunctionSource('updateLiveTxKpi'),
+      extractFunctionSource('bindLiveTxRowListeners'),
+      extractFunctionSource('bindArchiveRowListeners'),
+      extractFunctionSource('captureLiveTxSnapshot'),
+      extractFunctionSource('restoreLiveTxSnapshot'),
+      extractFunctionSource('reportLiveTxRenderError'),
+      extractFunctionSource('reportLiveTxRestoreError'),
+      asyncLoaderSrc,
+      extractFunctionSource('refreshLiveTxTable'),
+    ],
+    exports: [
+      'liveProofProgress', 'setLivePaymentStatus', 'liveTxTableSignature',
+      'updateLiveTxKpi', 'bindLiveTxRowListeners', 'bindArchiveRowListeners',
+      'captureLiveTxSnapshot', 'restoreLiveTxSnapshot',
+      'reportLiveTxRenderError', 'reportLiveTxRestoreError',
+      'loadLiveTxTable', 'refreshLiveTxTable', 'escapeHtml', 'ccdscanTxUrl',
+    ],
+    data: { location: { hash: '' } },
+    free: [
+      'document', 'fetch', 'apiUrl', 'applyArchiveDedup',
+      'buildLiveTxTableHTML', 'realTransactionsData',
+      'renderArchive', 'enrichLiveTxRows', 'enrichLiveTxAttribution',
+      '__pendingFetches', '__pendingJsons', ...LOADER_MODULE_VARS,
+    ],
+    controls: opts.manualFetch
+      ? ['__deliverFetch', '__deliverFetchError', '__deliverJson', '__deliverJsonError']
+      : [],
+  });
+  const snap = () => session.snapshot();
+  const syncState = () => session.setState({ nextPayload, fetchFails, pageActive, tabHidden });
+  const deliver = (fn: string, ...args: unknown[]) => {
+    const r = session.control(fn, ...args) as { ok?: unknown; error?: unknown };
+    if (r && r.ok === false) throw new Error(fn + ' failed: ' + String(r.error));
+  };
+  const harness = {
+    loadLiveTxTable: async (isRefresh?: boolean) => {
+      syncState();
+      await session.callAsync('loadLiveTxTable', [isRefresh]);
+    },
+    refreshLiveTxTable: async () => {
+      syncState();
+      await session.callAsync('refreshLiveTxTable', []);
+    },
+    updateLiveTxKpi: (payments: unknown[]) => {
+      syncState();
+      session.callSync('updateLiveTxKpi', [payments]);
+    },
+    get lastLivePaymentSummary() { return String(snap().lastLivePaymentSummary ?? ''); },
+    get lastLiveTxSignature() { return (snap().lastLiveTxSignature ?? null) as string | null; },
+    get hasSuccessfulLiveTxSnapshot() { return Boolean(snap().hasSuccessfulLiveTxSnapshot ?? false); },
+    get liveTxDisplayRepairRequired() { return Boolean(snap().liveTxDisplayRepairRequired ?? false); },
+    get liveTxRestoreFailedStep() { return (snap().liveTxRestoreFailedStep ?? null) as string | null; },
+    get liveTxRestoreFailedDetail() { return (snap().liveTxRestoreFailedDetail ?? null) as string | null; },
+  };
+  const mount = {
+    get innerHTML() { return String(snap().mountHtml ?? ''); },
+    get sets() { return Number(snap().mountSets ?? 0); },
+  };
+  const kpi = {
+    get textContent() { return String(snap().kpiText ?? ''); },
+    get title() { return String(snap().kpiTitle ?? ''); },
+  };
+  const summary = {
+    get textContent() { return String(snap().summaryText ?? ''); },
+  };
   const rows = () => (mount.innerHTML.match(/clickable-tx/g) ?? []).length;
   return {
     harness, mount, kpi, summary, rows,
@@ -219,9 +432,15 @@ function makeHarness(opts: { fetchImpl?: FetchLike } = {}) {
     setFetchFails: (v: boolean) => { fetchFails = v; },
     setPageActive: (v: boolean) => { pageActive = v; },
     setTabHidden: (v: boolean) => { tabHidden = v; },
-    fetchCalls: () => fetchCalls,
+    fetchCalls: () => Number(snap().fetchCalls ?? 0),
+    jsonCalls: () => Number(snap().jsonCalls ?? 0),
+    deliverFetch: (index: number, desc: FetchDelivery) => deliver('__deliverFetch', index, desc),
+    deliverFetchError: (index: number, message: string) => deliver('__deliverFetchError', index, message),
+    deliverJson: (index: number, body: unknown) => deliver('__deliverJson', index, body),
+    deliverJsonError: (index: number, message: string) => deliver('__deliverJsonError', index, message),
   };
 }
+
 
 // Same stubbed DOM/fetch as makeHarness, but the REAL production table
 // renderer (buildLiveTxTableHTML) with every function it calls, extracted
@@ -234,39 +453,93 @@ function makeHarness(opts: { fetchImpl?: FetchLike } = {}) {
 // applyArchiveDedup stays a no-op: the real one needs page globals
 // (realTransactionsData/renderArchive) that do not exist here.
 function makeRealRendererHarness(opts: { failFirstTableRender?: boolean } = {}) {
-  const mount = {
+  // Host-owned test state, synced into the vm as JSON before each call.
+  let nextPayload: unknown = null;
+  let fetchFails = false;
+  let pageActive = true;
+  let tabHidden = false;
+  // Same stubbed DOM/fetch as makeHarness, but the REAL production table
+  // renderer (buildLiveTxTableHTML) with every function it calls, extracted
+  // from web/prototype-v5-6.html — no stubbed rows. INT-02 tests use this
+  // harness so a rendering failure (or a bad timestamp) is exercised through
+  // the actual formatter and table builder, not a stand-in.
+  // applyArchiveDedup stays a no-op: the real one needs page globals
+  // (realTransactionsData/renderArchive) that do not exist here.
+  const preamble = `
+const __dom = {
+  mount: {
     _html: '',
     sets: 0,
     _threw: false,
-    set innerHTML(v: string) {
-      if (opts.failFirstTableRender && !this._threw && v.includes('<table')) {
+    set innerHTML(v) {
+      if (__state.failFirstTableRender && !this._threw && v.includes('<table')) {
         this._threw = true;
         throw new Error('simulated render failure');
       }
       this._html = v; this.sets++;
     },
     get innerHTML() { return this._html; },
-    querySelectorAll() { return [] as unknown[]; },
+    querySelectorAll: function () { return []; },
+  },
+  kpi: { textContent: '—', title: '' },
+  summary: { textContent: '' },
+};
+const __counters = { fetchCalls: 0, jsonCalls: 0 };
+const document = {
+  getElementById: function (id) {
+    if (id === 'live-tx-table-mount') return __dom.mount;
+    if (id === 'live-tx-count') return __dom.kpi;
+    if (id === 'live-payment-summary') return __dom.summary;
+    return null;
+  },
+  querySelector: function (sel) { return (sel === '#page-transactions.active' && __state.pageActive) ? {} : null; },
+  querySelectorAll: function () { return []; },
+  get hidden() { return __state.tabHidden; },
+};
+function apiUrl(p) { return p; }
+async function fetch(url) {
+  void url;
+  __counters.fetchCalls++;
+  if (__state.fetchFails) throw new Error('network down');
+  return { ok: true, json: async function () { __counters.jsonCalls = (__counters.jsonCalls || 0) + 1; return __state.nextPayload; } };
+}
+
+function applyArchiveDedup() {}
+// The loader calls renderArchive only on the repair-required empty path,
+// and this harness has no archive surfaces; the old harness provided no
+// renderArchive either. No-op stub.
+function renderArchive() {}
+// The loader calls enrichLiveTxRows best-effort inside try/catch; the old
+// harness provided no enrichLiveTxRows at all (ReferenceError, caught,
+// unenriched render). This stub returns the payments unchanged — the
+// identical observable — without needing an apiJsonTimeout detail table
+// in this harness. Real enrichment is covered by the evidence suite and
+// the loadRealStats harness.
+async function enrichLiveTxRows(payments) { return payments; }
+// Same best-effort discipline as the detail enrichment above: the loader
+// calls enrichLiveTxAttribution inside try/catch, and the old harness
+// provided nothing for it. The real function pulls in listA2ATasks,
+// a2aConfigOrThrow, fetchOwnerWallets, and attributeLivePayments, so it
+// is a no-op stub here — rows render unattributed, exactly as before.
+async function enrichLiveTxAttribution(payments) { return payments; }
+
+function __snapshot() {
+  return {
+    mountHtml: __dom.mount._html,
+    mountSets: __dom.mount.sets,
+    kpiText: __dom.kpi.textContent,
+    kpiTitle: __dom.kpi.title,
+    summaryText: __dom.summary.textContent,
+    fetchCalls: __counters.fetchCalls,
+    lastLivePaymentSummary: lastLivePaymentSummary,
+    lastLiveTxSignature: lastLiveTxSignature,
+    hasSuccessfulLiveTxSnapshot: hasSuccessfulLiveTxSnapshot,
+    liveTxDisplayRepairRequired: liveTxDisplayRepairRequired,
+    liveTxRestoreFailedStep: liveTxRestoreFailedStep,
+    liveTxRestoreFailedDetail: liveTxRestoreFailedDetail,
   };
-  const kpi = { textContent: '—', title: '' };
-  const summary = { textContent: '' };
-  let pageActive = true;
-  let tabHidden = false;
-  const documentStub = {
-    getElementById: (id: string) =>
-      (id === 'live-tx-table-mount' ? mount : id === 'live-tx-count' ? kpi : id === 'live-payment-summary' ? summary : null),
-    querySelector: (sel: string) => (sel === '#page-transactions.active' && pageActive ? {} : null),
-    querySelectorAll: () => [] as unknown[],
-    get hidden() { return tabHidden; },
-  };
-  let fetchCalls = 0;
-  let nextPayload: unknown = null;
-  let fetchFails = false;
-  const fetchStub = async () => {
-    fetchCalls++;
-    if (fetchFails) throw new Error('network down');
-    return { ok: true, json: async () => nextPayload };
-  };
+}
+`;
   const rendererFns = [
     'escapeHtml', 'liveProofProgress', 'liveRowStateBadge', 'shortAddr',
     'formatMicroCcd', 'formatBlockTimeWib', 'formatLiveBlock',
@@ -276,41 +549,96 @@ function makeRealRendererHarness(opts: { failFirstTableRender?: boolean } = {}) 
   ].map(extractFunctionSource);
   const loaderSrc = extractFunctionSource('loadLiveTxTable');
   const asyncLoaderSrc = loaderSrc.startsWith('async ') ? loaderSrc : `async ${loaderSrc}`;
-  const parts = [
-    'let lastLiveTxSignature = null;',
-    "let lastLivePaymentSummary = '';",
-    'let hasSuccessfulLiveTxSnapshot = false;',
-    'let liveTxRequestSeq = 0;',
-    'let liveTxDisplayRepairRequired = false;',
-    'let liveTxRestoreFailedStep = null;',
-    'let liveTxRestoreFailedDetail = null;',
-    "const ARCHIVE_SURFACE_IDS = ['dashboard-tx-table-mount', 'transactions-page-table-mount', 'wallet-tx-table-mount'];",
-    'const boundLiveTxRows = new WeakSet();',
-    'const boundArchiveRows = new WeakSet();',
-    'let liveTxListenersNeedRebind = false;',
-    'let archiveListenersNeedRebind = false;',
-    ...rendererFns,
-    extractFunctionSource('liveTxTableSignature'),
-    extractFunctionSource('setLivePaymentStatus'),
-    extractFunctionSource('updateLiveTxKpi'),
-    extractFunctionSource('bindLiveTxRowListeners'),
-    extractFunctionSource('bindArchiveRowListeners'),
-    extractFunctionSource('captureLiveTxSnapshot'),
-    extractFunctionSource('restoreLiveTxSnapshot'),
-    extractFunctionSource('reportLiveTxRenderError'),
-    extractFunctionSource('reportLiveTxRestoreError'),
-    asyncLoaderSrc,
-    extractFunctionSource('refreshLiveTxTable'),
-    'return { loadLiveTxTable, refreshLiveTxTable, updateLiveTxKpi, formatLiveTxTime, buildLiveTxTableHTML };',
-  ];
-  const harness = new Function('document', 'fetch', 'apiUrl', 'applyArchiveDedup', 'location', 'TESTNET_NETWORK_LABELS', parts.join('\n'))
-    (documentStub, fetchStub, (p: string) => p, () => {}, { hash: '' }, TESTNET_NETWORK_LABELS) as unknown as {
-      loadLiveTxTable: (isRefresh?: boolean) => Promise<void>;
-      refreshLiveTxTable: () => Promise<void> | void;
-      updateLiveTxKpi: (payments: unknown[]) => void;
-      formatLiveTxTime: (updatedAt: unknown) => string;
-      buildLiveTxTableHTML: (payments: unknown[]) => string;
-    };
+  const session = new CapabilityFreeSession({
+    sources: [
+      preamble,
+      'let lastLiveTxSignature = null;',
+      "let lastLivePaymentSummary = '';",
+      'let hasSuccessfulLiveTxSnapshot = false;',
+      'let liveTxRequestSeq = 0;',
+      'let liveTxDisplayRepairRequired = false;',
+      'let liveTxRestoreFailedStep = null;',
+      'let liveTxRestoreFailedDetail = null;',
+      "const ARCHIVE_SURFACE_IDS = ['dashboard-tx-table-mount', 'transactions-page-table-mount', 'wallet-tx-table-mount'];",
+      'const boundLiveTxRows = new WeakSet();',
+      'const boundArchiveRows = new WeakSet();',
+      'let liveTxListenersNeedRebind = false;',
+      'let archiveListenersNeedRebind = false;',
+      ...rendererFns,
+      extractFunctionSource('liveTxTableSignature'),
+      extractFunctionSource('setLivePaymentStatus'),
+      extractFunctionSource('updateLiveTxKpi'),
+      extractFunctionSource('bindLiveTxRowListeners'),
+      extractFunctionSource('bindArchiveRowListeners'),
+      extractFunctionSource('captureLiveTxSnapshot'),
+      extractFunctionSource('restoreLiveTxSnapshot'),
+      extractFunctionSource('reportLiveTxRenderError'),
+      extractFunctionSource('reportLiveTxRestoreError'),
+      asyncLoaderSrc,
+      extractFunctionSource('refreshLiveTxTable'),
+    ],
+    exports: [
+      'escapeHtml', 'liveProofProgress', 'liveRowStateBadge', 'shortAddr',
+      'formatMicroCcd', 'formatBlockTimeWib', 'formatLiveBlock',
+      'formatLiveAmount', 'formatLiveFee', 'formatLiveTxTime',
+      'formatLiveNetwork', 'formatLiveEnergy', 'renderLiveProofProgress',
+      'ccdscanTxUrl', 'buildLiveTxTableHTML', 'liveTxTableSignature',
+      'setLivePaymentStatus', 'updateLiveTxKpi', 'bindLiveTxRowListeners',
+      'bindArchiveRowListeners', 'captureLiveTxSnapshot',
+      'restoreLiveTxSnapshot', 'reportLiveTxRenderError',
+      'reportLiveTxRestoreError', 'loadLiveTxTable', 'refreshLiveTxTable',
+    ],
+    data: { location: { hash: '' }, TESTNET_NETWORK_LABELS },
+    free: [
+      'document', 'fetch', 'apiUrl', 'applyArchiveDedup',
+      'realTransactionsData', 'renderArchive', 'enrichLiveTxRows',
+      'enrichLiveTxAttribution', ...LOADER_MODULE_VARS,
+    ],
+  });
+  const snap = () => session.snapshot();
+  const syncState = () => session.setState({
+    nextPayload, fetchFails, pageActive, tabHidden,
+    failFirstTableRender: opts.failFirstTableRender ?? false,
+  });
+  const harness = {
+    loadLiveTxTable: async (isRefresh?: boolean) => {
+      syncState();
+      await session.callAsync('loadLiveTxTable', [isRefresh]);
+    },
+    refreshLiveTxTable: async () => {
+      syncState();
+      await session.callAsync('refreshLiveTxTable', []);
+    },
+    updateLiveTxKpi: (payments: unknown[]) => {
+      syncState();
+      session.callSync('updateLiveTxKpi', [payments]);
+    },
+    formatLiveTxTime: (updatedAt: unknown) => {
+      syncState();
+      return session.callSync('formatLiveTxTime', [updatedAt]).value as string;
+    },
+    buildLiveTxTableHTML: (payments: unknown[]) => {
+      syncState();
+      return session.callSync('buildLiveTxTableHTML', [payments]).value as string;
+    },
+    get lastLivePaymentSummary() { return String(snap().lastLivePaymentSummary ?? ''); },
+    get lastLiveTxSignature() { return (snap().lastLiveTxSignature ?? null) as string | null; },
+    get hasSuccessfulLiveTxSnapshot() { return Boolean(snap().hasSuccessfulLiveTxSnapshot ?? false); },
+    get liveTxDisplayRepairRequired() { return Boolean(snap().liveTxDisplayRepairRequired ?? false); },
+    get liveTxRestoreFailedStep() { return (snap().liveTxRestoreFailedStep ?? null) as string | null; },
+    get liveTxRestoreFailedDetail() { return (snap().liveTxRestoreFailedDetail ?? null) as string | null; },
+  };
+  const mount = {
+    get innerHTML() { return String(snap().mountHtml ?? ''); },
+    get sets() { return Number(snap().mountSets ?? 0); },
+  };
+  const kpi = {
+    get textContent() { return String(snap().kpiText ?? ''); },
+    get title() { return String(snap().kpiTitle ?? ''); },
+  };
+  const summary = {
+    get textContent() { return String(snap().summaryText ?? ''); },
+  };
   const rows = () => (mount.innerHTML.match(/clickable-tx/g) ?? []).length;
   return {
     harness, mount, kpi, summary, rows,
@@ -318,9 +646,10 @@ function makeRealRendererHarness(opts: { failFirstTableRender?: boolean } = {}) 
     setFetchFails: (v: boolean) => { fetchFails = v; },
     setPageActive: (v: boolean) => { pageActive = v; },
     setTabHidden: (v: boolean) => { tabHidden = v; },
-    fetchCalls: () => fetchCalls,
+    fetchCalls: () => Number(snap().fetchCalls ?? 0),
   };
 }
+
 
 // Atomic-snapshot harness (PM-01): the real production renderer AND the
 // real production applyArchiveDedup, so a late failure is a failure of
@@ -335,85 +664,136 @@ function makeRealRendererHarness(opts: { failFirstTableRender?: boolean } = {}) 
 // exposes the loader's committed state (signature, snapshot flag, stored
 // summary) so tests can assert exactly what survived a failure.
 function makeAtomicHarness() {
+  // Host-owned test state, synced into the vm as JSON before each call.
   const digestA = 'a'.repeat(64);
   const digestB = 'f'.repeat(64);
   const digestOther = 'z'.repeat(64);
+  let nextPayload: unknown = null;
+  let fetchFails = false;
+  let pageActive = true;
+  let tabHidden = false;
   const state = { failDedup: false, failListeners: false, failEmptyRender: false };
-  let binds = 0;
-  let bindAttempts = 0;
-  const dedupCalls: string[][] = [];
-  const renderArchiveStub = (kept: Array<{ hash: string }>) => {
-    dedupCalls.push(kept.map(t => t.hash));
-    if (state.failDedup) throw new Error('simulated dedup failure');
-  };
-  const mount = {
+  // Atomic-snapshot harness (PM-01): the real production renderer AND the
+  // real production applyArchiveDedup, so a late failure is a failure of
+  // production code at its actual call boundary — not a stubbed stand-in.
+  // The dedup's renderArchive dependency is the failure-injection boundary:
+  // the vm-side renderArchive records its calls and throws when armed, and
+  // realTransactionsData carries archive rows whose hashes overlap the test
+  // payloads, so dedup genuinely runs (kept < all) and genuinely calls
+  // renderArchive. Listener binding is exercised through row stubs parsed
+  // from the rendered HTML (data-tx-hash), so a listener failure is also a
+  // failure inside the production bind step. All stub state lives inside
+  // the vm; the host reads it back from the JSON snapshot.
+  const preamble = `
+const __dom = {
+  mount: {
     _html: '',
     sets: 0,
-    // Row stubs are cached by tx hash and cleared on every innerHTML
-    // assignment: an assignment destroys the old DOM nodes, so the
-    // stubs of the previous render must not be reused. A fresh stub
-    // records its own addEventListener attempts and successful binds,
-    // which isolates what the rollback's own re-bind did (B's attempts
-    // went to B's discarded stubs) — a global counter cannot prove that.
-    _rows: new Map<string, { dataset: { txHash: string }; attempts: number; handlers: number; addEventListener: (ev: string, fn: unknown) => void }>(),
-    set innerHTML(v: string) {
-      if (state.failEmptyRender && v.includes('No live settlements recorded yet')) {
+    _rows: new Map(),
+    set innerHTML(v) {
+      if (__state.failEmptyRender && v.includes('No live settlements recorded yet')) {
         throw new Error('simulated empty render failure');
       }
       this._html = v; this.sets++;
       this._rows.clear();
     },
     get innerHTML() { return this._html; },
-    querySelectorAll() {
-      // Rows parsed from the currently displayed HTML: each carries the
-      // row's tx hash and a recording addEventListener that throws when
-      // listener failure is armed.
-      const hashes = [...this._html.matchAll(/data-tx-hash="([^"]+)"/g)].map(m => m[1]);
-      return hashes.map(h => {
-        let row = this._rows.get(h);
+    querySelectorAll: function () {
+      const hashes = [];
+      const re = /data-tx-hash="([^"]+)"/g;
+      let m;
+      while ((m = re.exec(this._html)) !== null) hashes.push(m[1]);
+      const out = [];
+      for (let i = 0; i < hashes.length; i++) {
+        const h = hashes[i];
+        let row = __dom.mount._rows.get(h);
         if (!row) {
           const stub = {
             dataset: { txHash: h },
             attempts: 0,
             handlers: 0,
-            addEventListener: (_ev: string, _fn: unknown) => {
-              // Attempts are counted before the throw check: a rollback that
-              // tries to re-bind while the failure is still armed attempts
-              // the binding (and fails), which is observable and distinct
-              // from a rollback that never tried.
+            addEventListener: function (_ev, _fn) {
               stub.attempts++;
-              bindAttempts++;
-              if (state.failListeners) throw new Error('simulated listener failure');
-              binds++;
+              __counters.bindAttempts++;
+              if (__state.failListeners) throw new Error('simulated listener failure');
+              __counters.binds++;
               stub.handlers++;
             },
           };
           row = stub;
-          this._rows.set(h, row);
+          __dom.mount._rows.set(h, row);
         }
-        return row;
-      });
+        out.push(row);
+      }
+      return out;
     },
+  },
+  kpi: { textContent: '—', title: '' },
+  summary: { textContent: '' },
+  dedupCalls: [],
+};
+const __counters = { fetchCalls: 0, jsonCalls: 0, binds: 0, bindAttempts: 0 };
+const document = {
+  getElementById: function (id) {
+    if (id === 'live-tx-table-mount') return __dom.mount;
+    if (id === 'live-tx-count') return __dom.kpi;
+    if (id === 'live-payment-summary') return __dom.summary;
+    return null;
+  },
+  querySelector: function (sel) { return (sel === '#page-transactions.active' && __state.pageActive) ? {} : null; },
+  querySelectorAll: function () { return []; },
+  get hidden() { return __state.tabHidden; },
+};
+function apiUrl(p) { return p; }
+async function fetch(url) {
+  void url;
+  __counters.fetchCalls++;
+  if (__state.fetchFails) throw new Error('network down');
+  return { ok: true, json: async function () { __counters.jsonCalls = (__counters.jsonCalls || 0) + 1; return __state.nextPayload; } };
+}
+function renderArchive(kept) {
+  __dom.dedupCalls.push(kept.map(function (t) { return t.hash; }));
+  if (__state.failDedup) throw new Error('simulated dedup failure');
+}
+// The loader calls enrichLiveTxRows best-effort inside try/catch; the old
+// harness provided no enrichLiveTxRows at all (ReferenceError, caught,
+// unenriched render). This stub returns the payments unchanged — the
+// identical observable — without needing an apiJsonTimeout detail table
+// in this harness. Real enrichment is covered by the evidence suite and
+// the loadRealStats harness.
+async function enrichLiveTxRows(payments) { return payments; }
+// Same best-effort discipline as the detail enrichment above: the loader
+// calls enrichLiveTxAttribution inside try/catch, and the old harness
+// provided nothing for it. The real function pulls in listA2ATasks,
+// a2aConfigOrThrow, fetchOwnerWallets, and attributeLivePayments, so it
+// is a no-op stub here — rows render unattributed, exactly as before.
+async function enrichLiveTxAttribution(payments) { return payments; }
+
+function __snapshot() {
+  const liveRows = {};
+  __dom.mount._rows.forEach(function (row, hash) {
+    liveRows[hash] = { attempts: row.attempts, handlers: row.handlers };
+  });
+  return {
+    mountHtml: __dom.mount._html,
+    mountSets: __dom.mount.sets,
+    kpiText: __dom.kpi.textContent,
+    kpiTitle: __dom.kpi.title,
+    summaryText: __dom.summary.textContent,
+    fetchCalls: __counters.fetchCalls,
+    dedupCalls: __dom.dedupCalls,
+    binds: __counters.binds,
+    bindAttempts: __counters.bindAttempts,
+    liveRows: liveRows,
+    lastLivePaymentSummary: lastLivePaymentSummary,
+    lastLiveTxSignature: lastLiveTxSignature,
+    hasSuccessfulLiveTxSnapshot: hasSuccessfulLiveTxSnapshot,
+    liveTxDisplayRepairRequired: liveTxDisplayRepairRequired,
+    liveTxRestoreFailedStep: liveTxRestoreFailedStep,
+    liveTxRestoreFailedDetail: liveTxRestoreFailedDetail,
   };
-  const kpi = { textContent: '—', title: '' };
-  const summary = { textContent: '' };
-  let pageActive = true;
-  let tabHidden = false;
-  const documentStub = {
-    getElementById: (id: string) =>
-      (id === 'live-tx-table-mount' ? mount : id === 'live-tx-count' ? kpi : id === 'live-payment-summary' ? summary : null),
-    querySelector: (sel: string) => (sel === '#page-transactions.active' && pageActive ? {} : null),
-    querySelectorAll: () => [] as unknown[],
-    get hidden() { return tabHidden; },
-  };
-  let fetchCalls = 0;
-  let nextPayload: unknown = null;
-  let fetchFails = false;
-  const fetchStub = async () => {
-    fetchCalls++;
-    if (fetchFails) throw new Error('network down');
-    return { ok: true, json: async () => nextPayload };
-  };
+}
+`;
   const rendererFns = [
     'escapeHtml', 'liveProofProgress', 'liveRowStateBadge', 'shortAddr',
     'formatMicroCcd', 'formatBlockTimeWib', 'formatLiveBlock',
@@ -423,69 +803,113 @@ function makeAtomicHarness() {
   ].map(extractFunctionSource);
   const loaderSrc = extractFunctionSource('loadLiveTxTable');
   const asyncLoaderSrc = loaderSrc.startsWith('async ') ? loaderSrc : `async ${loaderSrc}`;
-  const parts = [
-    'let lastLiveTxSignature = null;',
-    "let lastLivePaymentSummary = '';",
-    'let hasSuccessfulLiveTxSnapshot = false;',
-    'let liveTxRequestSeq = 0;',
-    'let liveTxDisplayRepairRequired = false;',
-    'let liveTxRestoreFailedStep = null;',
-    'let liveTxRestoreFailedDetail = null;',
-    "const ARCHIVE_SURFACE_IDS = ['dashboard-tx-table-mount', 'transactions-page-table-mount', 'wallet-tx-table-mount'];",
-    'const boundLiveTxRows = new WeakSet();',
-    'const boundArchiveRows = new WeakSet();',
-    'let liveTxListenersNeedRebind = false;',
-    'let archiveListenersNeedRebind = false;',
-    'const realTransactionsData = [{ hash: "' + digestA + '" }, { hash: "' + digestB + '" }, { hash: "' + digestOther + '" }];',
-    ...rendererFns,
-    extractFunctionSource('applyArchiveDedup'),
-    extractFunctionSource('liveTxTableSignature'),
-    extractFunctionSource('setLivePaymentStatus'),
-    extractFunctionSource('updateLiveTxKpi'),
-    extractFunctionSource('bindLiveTxRowListeners'),
-    extractFunctionSource('bindArchiveRowListeners'),
-    extractFunctionSource('captureLiveTxSnapshot'),
-    extractFunctionSource('restoreLiveTxSnapshot'),
-    extractFunctionSource('reportLiveTxRenderError'),
-    extractFunctionSource('reportLiveTxRestoreError'),
-    asyncLoaderSrc,
-    extractFunctionSource('refreshLiveTxTable'),
-    'return { loadLiveTxTable, refreshLiveTxTable, updateLiveTxKpi, get lastLiveTxSignature() { return lastLiveTxSignature; }, get hasSuccessfulLiveTxSnapshot() { return hasSuccessfulLiveTxSnapshot; }, get lastLivePaymentSummary() { return lastLivePaymentSummary; }, get liveTxDisplayRepairRequired() { return liveTxDisplayRepairRequired; }, get liveTxRestoreFailedStep() { return liveTxRestoreFailedStep; } };',
-  ];
-  const harness = new Function('document', 'fetch', 'apiUrl', 'renderArchive', 'location', 'TESTNET_NETWORK_LABELS', parts.join('\n'))
-    (documentStub, fetchStub, (p: string) => p, renderArchiveStub, { hash: '' }, TESTNET_NETWORK_LABELS) as unknown as {
-      loadLiveTxTable: (isRefresh?: boolean) => Promise<void>;
-      refreshLiveTxTable: () => Promise<void> | void;
-      updateLiveTxKpi: (payments: unknown[]) => void;
-      readonly lastLiveTxSignature: string | null;
-      readonly hasSuccessfulLiveTxSnapshot: boolean;
-      readonly lastLivePaymentSummary: string;
-      readonly liveTxDisplayRepairRequired: boolean;
-      readonly liveTxRestoreFailedStep: string | null;
-    };
+  const session = new CapabilityFreeSession({
+    sources: [
+      preamble,
+      'let lastLiveTxSignature = null;',
+      "let lastLivePaymentSummary = '';",
+      'let hasSuccessfulLiveTxSnapshot = false;',
+      'let liveTxRequestSeq = 0;',
+      'let liveTxDisplayRepairRequired = false;',
+      'let liveTxRestoreFailedStep = null;',
+      'let liveTxRestoreFailedDetail = null;',
+      "const ARCHIVE_SURFACE_IDS = ['dashboard-tx-table-mount', 'transactions-page-table-mount', 'wallet-tx-table-mount'];",
+      'const boundLiveTxRows = new WeakSet();',
+      'const boundArchiveRows = new WeakSet();',
+      'let liveTxListenersNeedRebind = false;',
+      'let archiveListenersNeedRebind = false;',
+      'const realTransactionsData = [{ hash: "' + digestA + '" }, { hash: "' + digestB + '" }, { hash: "' + digestOther + '" }];',
+      ...rendererFns,
+      extractFunctionSource('applyArchiveDedup'),
+      extractFunctionSource('liveTxTableSignature'),
+      extractFunctionSource('setLivePaymentStatus'),
+      extractFunctionSource('updateLiveTxKpi'),
+      extractFunctionSource('bindLiveTxRowListeners'),
+      extractFunctionSource('bindArchiveRowListeners'),
+      extractFunctionSource('captureLiveTxSnapshot'),
+      extractFunctionSource('restoreLiveTxSnapshot'),
+      extractFunctionSource('reportLiveTxRenderError'),
+      extractFunctionSource('reportLiveTxRestoreError'),
+      asyncLoaderSrc,
+      extractFunctionSource('refreshLiveTxTable'),
+    ],
+    exports: [
+      'escapeHtml', 'liveProofProgress', 'liveRowStateBadge', 'shortAddr',
+      'formatMicroCcd', 'formatBlockTimeWib', 'formatLiveBlock',
+      'formatLiveAmount', 'formatLiveFee', 'formatLiveTxTime',
+      'formatLiveNetwork', 'formatLiveEnergy', 'renderLiveProofProgress',
+      'ccdscanTxUrl', 'buildLiveTxTableHTML', 'applyArchiveDedup',
+      'liveTxTableSignature', 'setLivePaymentStatus', 'updateLiveTxKpi',
+      'bindLiveTxRowListeners', 'bindArchiveRowListeners',
+      'captureLiveTxSnapshot', 'restoreLiveTxSnapshot',
+      'reportLiveTxRenderError', 'reportLiveTxRestoreError',
+      'loadLiveTxTable', 'refreshLiveTxTable',
+    ],
+    data: { location: { hash: '' }, TESTNET_NETWORK_LABELS },
+    free: [
+      'document', 'fetch', 'apiUrl', 'renderArchive',
+      'realTransactionsData', 'enrichLiveTxRows', 'enrichLiveTxAttribution',
+      ...LOADER_MODULE_VARS,
+    ],
+  });
+  const snap = () => session.snapshot();
+  const syncState = () => session.setState({
+    nextPayload, fetchFails, pageActive, tabHidden,
+    failDedup: state.failDedup, failListeners: state.failListeners,
+    failEmptyRender: state.failEmptyRender,
+  });
+  const harness = {
+    loadLiveTxTable: async (isRefresh?: boolean) => {
+      syncState();
+      await session.callAsync('loadLiveTxTable', [isRefresh]);
+    },
+    refreshLiveTxTable: async () => {
+      syncState();
+      await session.callAsync('refreshLiveTxTable', []);
+    },
+    updateLiveTxKpi: (payments: unknown[]) => {
+      syncState();
+      session.callSync('updateLiveTxKpi', [payments]);
+    },
+    get lastLivePaymentSummary() { return String(snap().lastLivePaymentSummary ?? ''); },
+    get lastLiveTxSignature() { return (snap().lastLiveTxSignature ?? null) as string | null; },
+    get hasSuccessfulLiveTxSnapshot() { return Boolean(snap().hasSuccessfulLiveTxSnapshot ?? false); },
+    get liveTxDisplayRepairRequired() { return Boolean(snap().liveTxDisplayRepairRequired ?? false); },
+    get liveTxRestoreFailedStep() { return (snap().liveTxRestoreFailedStep ?? null) as string | null; },
+    get liveTxRestoreFailedDetail() { return (snap().liveTxRestoreFailedDetail ?? null) as string | null; },
+  };
+  const mount = {
+    get innerHTML() { return String(snap().mountHtml ?? ''); },
+    get sets() { return Number(snap().mountSets ?? 0); },
+  };
+  const kpi = {
+    get textContent() { return String(snap().kpiText ?? ''); },
+    get title() { return String(snap().kpiTitle ?? ''); },
+  };
+  const summary = {
+    get textContent() { return String(snap().summaryText ?? ''); },
+  };
   const rows = () => (mount.innerHTML.match(/clickable-tx/g) ?? []).length;
+  const liveRows = () => (snap().liveRows ?? {}) as Record<string, { attempts: number; handlers: number }>;
   return {
     harness, mount, kpi, summary, rows,
     setPayload: (p: unknown) => { nextPayload = p; },
     setFetchFails: (v: boolean) => { fetchFails = v; },
     setPageActive: (v: boolean) => { pageActive = v; },
     setTabHidden: (v: boolean) => { tabHidden = v; },
-    fetchCalls: () => fetchCalls,
+    fetchCalls: () => Number(snap().fetchCalls ?? 0),
     setDedupFails: (v: boolean) => { state.failDedup = v; },
     setListenerFails: (v: boolean) => { state.failListeners = v; },
     setEmptyRenderFails: (v: boolean) => { state.failEmptyRender = v; },
-    dedupCalls: () => dedupCalls.map(c => [...c]),
-    binds: () => binds,
-    bindAttempts: () => bindAttempts,
-    // Per-row counts on the CURRENT row stubs (fresh objects after every
-    // innerHTML replacement): attempts/handlers of the row with this hash,
-    // 0 when no such row is displayed. These isolate a single bind pass
-    // (e.g. the rollback's own re-bind) where a global counter cannot.
-    liveRowHandlers: (hash: string) => mount._rows.get(hash)?.handlers ?? 0,
-    liveRowAttempts: (hash: string) => mount._rows.get(hash)?.attempts ?? 0,
+    dedupCalls: () => ((snap().dedupCalls ?? []) as string[][]).map((c) => [...c]),
+    binds: () => Number(snap().binds ?? 0),
+    bindAttempts: () => Number(snap().bindAttempts ?? 0),
+    liveRowHandlers: (hash: string) => liveRows()[hash]?.handlers ?? 0,
+    liveRowAttempts: (hash: string) => liveRows()[hash]?.attempts ?? 0,
     digestA, digestB, digestOther,
   };
 }
+
 
 // The three archive surfaces renderArchive() mutates, in render order.
 const ARCHIVE_IDS = ['dashboard-tx-table-mount', 'transactions-page-table-mount', 'wallet-tx-table-mount'] as const;
@@ -515,152 +939,221 @@ type FullRowStub = {
 // innerHTML assignment (new nodes), so a WeakSet-based binder sees fresh
 // objects after a restore and the same objects on an unchanged refresh —
 // exactly like real DOM nodes.
-function makeFullAtomicHarness(opts: { fetchImpl?: FetchLike } = {}) {
+function makeFullAtomicHarness(opts: { manualFetch?: boolean } = {}) {
+  // Host-owned test state, synced into the vm as JSON before each call.
   const digestA = 'a'.repeat(64);
   const digestB = 'f'.repeat(64);
   const digestOther = 'z'.repeat(64);
+  let nextPayload: unknown = null;
+  let fetchFails = false;
+  let pageActive = true;
+  let tabHidden = false;
+  // Persistent failure flags (explicitly disarmed by the tests).
   const state = {
     failEmptyRender: false,
-    failArchiveAt: -1,
-    failLiveRestoreValue: null as string | null,
-    failArchiveRestoreValue: null as string | null,
     failLiveListenerAt: null as number | null,
-    failLiveRender: false,
     failArchiveListenerAt: null as number | null,
     kpiMissing: false,
   };
-  let liveBinds = 0;
-  let archiveBinds = 0;
-  let liveBindCall = 0;
-  let archiveBindCall = 0;
-
-  const makeRowStub = (hash: string, which: 'live' | 'archive'): FullRowStub => {
-    const stub: FullRowStub = {
-      dataset: { txHash: hash },
-      attempts: 0,
-      handlers: 0,
-      addEventListener: (_ev: string, _fn: unknown) => {
-        stub.attempts++;
-        if (which === 'live') {
-          liveBindCall++;
-          if (state.failLiveListenerAt !== null && liveBindCall === state.failLiveListenerAt) {
-            throw new Error('simulated listener failure at call ' + liveBindCall);
-          }
-          liveBinds++;
-        } else {
-          archiveBindCall++;
-          if (state.failArchiveListenerAt !== null && archiveBindCall === state.failArchiveListenerAt) {
-            throw new Error('simulated archive listener failure at call ' + archiveBindCall);
-          }
-          archiveBinds++;
+  // Full-atomic harness (PM-01 follow-up): the REAL production archive
+  // renderer (renderArchive + buildTxTableHTML + bindArchiveRowListeners)
+  // and all three real archive surfaces, so a late archive failure is a
+  // failure of production code after real DOM mutation — not a stub that
+  // throws before mutating. Failure injection is per-surface and
+  // per-operation. Row stubs are cached per mount by tx hash and cleared
+  // on every innerHTML assignment (new nodes), so a WeakSet-based binder
+  // sees fresh objects after a restore and the same objects on an
+  // unchanged refresh — exactly like real DOM nodes. All stub state lives
+  // inside the vm; the host reads it back from the JSON snapshot.
+  // One-shot flags (failLiveRender, failArchiveAt, restore-value
+  // failures) live vm-side in __flags and disarm when they fire, so a
+  // later host sync cannot re-arm them: the host arms them via control
+  // calls, never via the per-call state sync.
+  const fetchCode = opts.manualFetch ? MANUAL_FETCH_PREAMBLE : `
+async function fetch(url) {
+  void url;
+  __counters.fetchCalls++;
+  if (__state.fetchFails) throw new Error('network down');
+  return { ok: true, json: async function () { __counters.jsonCalls = (__counters.jsonCalls || 0) + 1; return __state.nextPayload; } };
+}
+`;
+  const preamble = `
+const __counters = { fetchCalls: 0, jsonCalls: 0, liveBinds: 0, archiveBinds: 0, liveBindCall: 0, archiveBindCall: 0 };
+const __flags = { failLiveRender: false, failArchiveAt: -1, failLiveRestoreValue: null, failArchiveRestoreValue: null };
+function __setFailLiveRender(vJson) { __flags.failLiveRender = JSON.parse(vJson); return JSON.stringify({ ok: true }); }
+function __setFailArchiveAt(vJson) { __flags.failArchiveAt = JSON.parse(vJson); return JSON.stringify({ ok: true }); }
+function __setFailLiveRestoreValue(vJson) { __flags.failLiveRestoreValue = JSON.parse(vJson); return JSON.stringify({ ok: true }); }
+function __setFailArchiveRestoreValue(vJson) { __flags.failArchiveRestoreValue = JSON.parse(vJson); return JSON.stringify({ ok: true }); }
+function makeRowStub(hash, which) {
+  const stub = {
+    dataset: { txHash: hash },
+    attempts: 0,
+    handlers: 0,
+    addEventListener: function (_ev, _fn) {
+      stub.attempts++;
+      if (which === 'live') {
+        __counters.liveBindCall++;
+        if (__state.failLiveListenerAt !== null && __counters.liveBindCall === __state.failLiveListenerAt) {
+          throw new Error('simulated listener failure at call ' + __counters.liveBindCall);
         }
-        stub.handlers++;
-      },
-    };
-    return stub;
+        __counters.liveBinds++;
+      } else {
+        __counters.archiveBindCall++;
+        if (__state.failArchiveListenerAt !== null && __counters.archiveBindCall === __state.failArchiveListenerAt) {
+          throw new Error('simulated archive listener failure at call ' + __counters.archiveBindCall);
+        }
+        __counters.archiveBinds++;
+      }
+      stub.handlers++;
+    },
   };
-
-  const parseRows = (html: string, which: 'live' | 'archive', cache: Map<string, FullRowStub>) => {
-    const hashes = [...html.matchAll(/data-tx-hash="([^"]+)"/g)].map(m => m[1]);
-    return hashes.map(h => {
-      let row = cache.get(h);
-      if (!row) { row = makeRowStub(h, which); cache.set(h, row); }
-      return row;
-    });
+  return stub;
+}
+function parseRows(html, which, cache) {
+  const hashes = [];
+  const re = /data-tx-hash="([^"]+)"/g;
+  let m;
+  while ((m = re.exec(html)) !== null) hashes.push(m[1]);
+  const out = [];
+  for (let i = 0; i < hashes.length; i++) {
+    const h = hashes[i];
+    let row = cache.get(h);
+    if (!row) { row = makeRowStub(h, which); cache.set(h, row); }
+    out.push(row);
+  }
+  return out;
+}
+function makeMount(which, onSet) {
+  const el = {
+    _html: '',
+    sets: 0,
+    _rows: new Map(),
+    set innerHTML(v) {
+      if (onSet) onSet(v);
+      this._html = v; this.sets++;
+      this._rows.clear();
+    },
+    get innerHTML() { return this._html; },
+    querySelectorAll: function () {
+      if (which === 'live') __counters.liveBindCall = 0;
+      return parseRows(this._html, which, this._rows);
+    },
   };
-
-  // One stub element per DOM surface: innerHTML with failure injection
-  // and a per-mount row cache cleared on every assignment.
-  const makeMount = (which: 'live' | 'archive', onSet?: (v: string) => void) => {
-    const el = {
-      _html: '',
-      sets: 0,
-      _rows: new Map<string, FullRowStub>(),
-      set innerHTML(v: string) {
-        if (onSet) onSet(v);
-        this._html = v; this.sets++;
-        this._rows.clear();
-      },
-      get innerHTML() { return this._html; },
-      querySelectorAll() {
-        if (which === 'live') liveBindCall = 0;
-        return parseRows(this._html, which, this._rows);
-      },
-    };
-    return el;
-  };
-
-  const liveMount = makeMount('live', (v: string) => {
-    if (state.failEmptyRender && v.includes('No live settlements recorded yet')) {
-      throw new Error('simulated empty render failure');
-    }
-    // One-shot: the first table assignment after arming is the render's;
-    // the rollback's restore assignment must not throw, or the boundary
-    // under test (render failure) would be confused with a restore failure.
-    if (state.failLiveRender && v.includes('clickable-tx')) {
-      state.failLiveRender = false;
-      throw new Error('simulated live-table render failure');
-    }
-    if (state.failLiveRestoreValue !== null && v === state.failLiveRestoreValue) {
-      state.failLiveRestoreValue = null;
-      throw new Error('simulated live-table restore failure');
-    }
-  });
-  const archiveMounts = ARCHIVE_IDS.map((id, idx) => makeMount('archive', (v: string) => {
-    if (state.failArchiveAt === idx) {
-      state.failArchiveAt = -1;
-      throw new Error('simulated archive render failure at surface ' + id);
-    }
-    if (state.failArchiveRestoreValue !== null && v === state.failArchiveRestoreValue) {
-      state.failArchiveRestoreValue = null;
-      throw new Error('simulated archive restore failure at surface ' + id);
-    }
-  }));
-  const kpi = { textContent: '—', title: '' };
-  // PM-01-R1: every status publication is observable. The summary stub
-  // records each textContent assignment in order, so a test can prove
-  // that no success status was published during a failed attempt (not
-  // merely that the final text is a warning) and that a successful
-  // repair publishes success only as its last status write.
-  const statusWrites: string[] = [];
-  const summary = {
+  return el;
+}
+function liveOnSet(v) {
+  if (__state.failEmptyRender && v.includes('No live settlements recorded yet')) {
+    throw new Error('simulated empty render failure');
+  }
+  if (__flags.failLiveRender && v.includes('clickable-tx')) {
+    __flags.failLiveRender = false;
+    throw new Error('simulated live-table render failure');
+  }
+  if (__flags.failLiveRestoreValue !== null && v === __flags.failLiveRestoreValue) {
+    __flags.failLiveRestoreValue = null;
+    throw new Error('simulated live-table restore failure');
+  }
+}
+function archiveOnSet(idx, v) {
+  if (__flags.failArchiveAt === idx) {
+    __flags.failArchiveAt = -1;
+    throw new Error('simulated archive render failure at surface ' + ARCHIVE_SURFACE_IDS[idx]);
+  }
+  if (__flags.failArchiveRestoreValue !== null && v === __flags.failArchiveRestoreValue) {
+    __flags.failArchiveRestoreValue = null;
+    throw new Error('simulated archive restore failure at surface ' + ARCHIVE_SURFACE_IDS[idx]);
+  }
+}
+const __dom = {
+  liveMount: makeMount('live', liveOnSet),
+  archiveMounts: [
+    makeMount('archive', function (v) { archiveOnSet(0, v); }),
+    makeMount('archive', function (v) { archiveOnSet(1, v); }),
+    makeMount('archive', function (v) { archiveOnSet(2, v); }),
+  ],
+  kpi: { textContent: '—', title: '' },
+  summary: {
     _text: '',
-    set textContent(v: string) { this._text = v; statusWrites.push(v); },
+    set textContent(v) { this._text = v; __dom.statusWrites.push(v); },
     get textContent() { return this._text; },
+  },
+  statusWrites: [],
+};
+const document = {
+  getElementById: function (id) {
+    if (id === 'live-tx-table-mount') return __dom.liveMount;
+    if (id === 'live-tx-count') return __state.kpiMissing ? null : __dom.kpi;
+    if (id === 'live-payment-summary') return __dom.summary;
+    if (id === 'dashboard-tx-table-mount') return __dom.archiveMounts[0];
+    if (id === 'transactions-page-table-mount') return __dom.archiveMounts[1];
+    if (id === 'wallet-tx-table-mount') return __dom.archiveMounts[2];
+    return null;
+  },
+  querySelector: function (sel) { return (sel === '#page-transactions.active' && __state.pageActive) ? {} : null; },
+  querySelectorAll: function (_sel) {
+    __counters.archiveBindCall = 0;
+    const rows = [];
+    for (let i = 0; i < __dom.archiveMounts.length; i++) {
+      const rs = __dom.archiveMounts[i].querySelectorAll();
+      for (let j = 0; j < rs.length; j++) rows.push(rs[j]);
+    }
+    return rows;
+  },
+  get hidden() { return __state.tabHidden; },
+};
+function apiUrl(p) { return p; }
+// The loader calls enrichLiveTxRows best-effort inside try/catch; the old
+// harness provided no enrichLiveTxRows at all (ReferenceError, caught,
+// unenriched render). This stub returns the payments unchanged — the
+// identical observable — without needing an apiJsonTimeout detail table
+// in this harness. Real enrichment is covered by the evidence suite and
+// the loadRealStats harness.
+async function enrichLiveTxRows(payments) { return payments; }
+// Same best-effort discipline as the detail enrichment above: the loader
+// calls enrichLiveTxAttribution inside try/catch, and the old harness
+// provided nothing for it. The real function pulls in listA2ATasks,
+// a2aConfigOrThrow, fetchOwnerWallets, and attributeLivePayments, so it
+// is a no-op stub here — rows render unattributed, exactly as before.
+async function enrichLiveTxAttribution(payments) { return payments; }
+
+${fetchCode}
+function __snapshot() {
+  const liveRows = {};
+  __dom.liveMount._rows.forEach(function (row, hash) {
+    liveRows[hash] = { attempts: row.attempts, handlers: row.handlers };
+  });
+  const archiveRows = __dom.archiveMounts.map(function (m) {
+    const rows = {};
+    m._rows.forEach(function (row, hash) {
+      rows[hash] = { attempts: row.attempts, handlers: row.handlers };
+    });
+    return rows;
+  });
+  return {
+    liveHtml: __dom.liveMount._html,
+    liveSets: __dom.liveMount.sets,
+    kpiText: __dom.kpi.textContent,
+    kpiTitle: __dom.kpi.title,
+    summaryText: __dom.summary._text,
+    statusWrites: __dom.statusWrites,
+    archiveHtmls: __dom.archiveMounts.map(function (m) { return m._html; }),
+    archiveSets: __dom.archiveMounts.map(function (m) { return m.sets; }),
+    fetchCalls: __counters.fetchCalls,
+    jsonCalls: __counters.jsonCalls,
+    pendingFetches: typeof __pendingFetches !== 'undefined' ? __pendingFetches.length : 0,
+    liveBinds: __counters.liveBinds,
+    archiveBinds: __counters.archiveBinds,
+    liveRows: liveRows,
+    archiveRows: archiveRows,
+    lastLivePaymentSummary: lastLivePaymentSummary,
+    lastLiveTxSignature: lastLiveTxSignature,
+    hasSuccessfulLiveTxSnapshot: hasSuccessfulLiveTxSnapshot,
+    liveTxDisplayRepairRequired: liveTxDisplayRepairRequired,
+    liveTxRestoreFailedStep: liveTxRestoreFailedStep,
+    liveTxRestoreFailedDetail: liveTxRestoreFailedDetail,
   };
-  let pageActive = true;
-  let tabHidden = false;
-  const documentStub = {
-    getElementById: (id: string) => {
-      if (id === 'live-tx-table-mount') return liveMount;
-      if (id === 'live-tx-count') return state.kpiMissing ? null : kpi;
-      if (id === 'live-payment-summary') return summary;
-      const idx = (ARCHIVE_IDS as readonly string[]).indexOf(id);
-      return idx >= 0 ? archiveMounts[idx] : null;
-    },
-    querySelector: (sel: string) => (sel === '#page-transactions.active' && pageActive ? {} : null),
-    querySelectorAll: (_sel: string) => {
-      // The production archive binder queries the combined archive
-      // selector; the stub returns the row stubs of every archive surface
-      // (parsed from their current HTML), one stub per rendered row
-      // occurrence — the same rows a real querySelectorAll would return.
-      // The per-pass archive bind counter resets here, mirroring the live
-      // binder's reset in the live mount's querySelectorAll.
-      archiveBindCall = 0;
-      const rows: FullRowStub[] = [];
-      for (const m of archiveMounts) rows.push(...m.querySelectorAll());
-      return rows;
-    },
-    get hidden() { return tabHidden; },
-  };
-  let fetchCalls = 0;
-  let nextPayload: unknown = null;
-  let fetchFails = false;
-  const fetchStub = async () => {
-    fetchCalls++;
-    if (fetchFails) throw new Error('network down');
-    return { ok: true, json: async () => nextPayload };
-  };
+}
+`;
   const archiveRow = (hash: string, rank: number, block: string) => ({
     hash,
     shortHash: hash.slice(0, 8) + '...' + hash.slice(-8),
@@ -686,80 +1179,156 @@ function makeFullAtomicHarness(opts: { fetchImpl?: FetchLike } = {}) {
   const archiveFns = ['buildTxTableHTML'].map(extractFunctionSource);
   const loaderSrc = extractFunctionSource('loadLiveTxTable');
   const asyncLoaderSrc = loaderSrc.startsWith('async ') ? loaderSrc : `async ${loaderSrc}`;
-  const parts = [
-    'let lastLiveTxSignature = null;',
-    "let lastLivePaymentSummary = '';",
-    'let hasSuccessfulLiveTxSnapshot = false;',
-    'let liveTxRequestSeq = 0;',
-    'let liveTxDisplayRepairRequired = false;',
-    'let liveTxRestoreFailedStep = null;',
-    'let liveTxRestoreFailedDetail = null;',
-    "const ARCHIVE_SURFACE_IDS = ['dashboard-tx-table-mount', 'transactions-page-table-mount', 'wallet-tx-table-mount'];",
-    'const boundLiveTxRows = new WeakSet();',
-    'const boundArchiveRows = new WeakSet();',
-    'let liveTxListenersNeedRebind = false;',
-    'let archiveListenersNeedRebind = false;',
-    'const realTransactionsData = ' + JSON.stringify(archiveRows) + ';',
-    ...rendererFns,
-    ...archiveFns,
-    extractFunctionSource('applyArchiveDedup'),
-    extractFunctionSource('renderArchive'),
-    extractFunctionSource('bindArchiveRowListeners'),
-    extractFunctionSource('liveTxTableSignature'),
-    extractFunctionSource('setLivePaymentStatus'),
-    extractFunctionSource('updateLiveTxKpi'),
-    extractFunctionSource('bindLiveTxRowListeners'),
-    extractFunctionSource('captureLiveTxSnapshot'),
-    extractFunctionSource('restoreLiveTxSnapshot'),
-    extractFunctionSource('reportLiveTxRenderError'),
-    extractFunctionSource('reportLiveTxRestoreError'),
-    asyncLoaderSrc,
-    extractFunctionSource('refreshLiveTxTable'),
-    'return { loadLiveTxTable, refreshLiveTxTable, updateLiveTxKpi, buildLiveTxTableHTML, buildTxTableHTML, get lastLiveTxSignature() { return lastLiveTxSignature; }, get hasSuccessfulLiveTxSnapshot() { return hasSuccessfulLiveTxSnapshot; }, get lastLivePaymentSummary() { return lastLivePaymentSummary; }, get liveTxDisplayRepairRequired() { return liveTxDisplayRepairRequired; }, get liveTxRestoreFailedStep() { return liveTxRestoreFailedStep; }, get liveTxRestoreFailedDetail() { return liveTxRestoreFailedDetail; } };',
-  ];
-  const harness = new Function('document', 'fetch', 'apiUrl', 'location', 'TESTNET_NETWORK_LABELS', parts.join('\n'))
-    (documentStub, opts.fetchImpl ?? fetchStub, (p: string) => p, { hash: '' }, TESTNET_NETWORK_LABELS) as unknown as {
-      loadLiveTxTable: (isRefresh?: boolean) => Promise<void>;
-      refreshLiveTxTable: () => Promise<void> | void;
-      updateLiveTxKpi: (payments: unknown[]) => void;
-      buildLiveTxTableHTML: (payments: unknown[]) => string;
-      buildTxTableHTML: (rows: unknown[]) => string;
-      readonly lastLiveTxSignature: string | null;
-      readonly hasSuccessfulLiveTxSnapshot: boolean;
-      readonly lastLivePaymentSummary: string;
-      readonly liveTxDisplayRepairRequired: boolean;
-      readonly liveTxRestoreFailedStep: string | null;
-      readonly liveTxRestoreFailedDetail: string | null;
-    };
-  const rows = () => (liveMount.innerHTML.match(/clickable-tx/g) ?? []).length;
+  const session = new CapabilityFreeSession({
+    sources: [
+      preamble,
+      'let lastLiveTxSignature = null;',
+      "let lastLivePaymentSummary = '';",
+      'let hasSuccessfulLiveTxSnapshot = false;',
+      'let liveTxRequestSeq = 0;',
+      'let liveTxDisplayRepairRequired = false;',
+      'let liveTxRestoreFailedStep = null;',
+      'let liveTxRestoreFailedDetail = null;',
+      "const ARCHIVE_SURFACE_IDS = ['dashboard-tx-table-mount', 'transactions-page-table-mount', 'wallet-tx-table-mount'];",
+      'const boundLiveTxRows = new WeakSet();',
+      'const boundArchiveRows = new WeakSet();',
+      'let liveTxListenersNeedRebind = false;',
+      'let archiveListenersNeedRebind = false;',
+      'const realTransactionsData = ' + JSON.stringify(archiveRows) + ';',
+      ...rendererFns,
+      ...archiveFns,
+      extractFunctionSource('applyArchiveDedup'),
+      extractFunctionSource('renderArchive'),
+      extractFunctionSource('bindArchiveRowListeners'),
+      extractFunctionSource('liveTxTableSignature'),
+      extractFunctionSource('setLivePaymentStatus'),
+      extractFunctionSource('updateLiveTxKpi'),
+      extractFunctionSource('bindLiveTxRowListeners'),
+      extractFunctionSource('captureLiveTxSnapshot'),
+      extractFunctionSource('restoreLiveTxSnapshot'),
+      extractFunctionSource('reportLiveTxRenderError'),
+      extractFunctionSource('reportLiveTxRestoreError'),
+      asyncLoaderSrc,
+      extractFunctionSource('refreshLiveTxTable'),
+    ],
+    exports: [
+      'escapeHtml', 'liveProofProgress', 'liveRowStateBadge', 'shortAddr',
+      'formatMicroCcd', 'formatBlockTimeWib', 'formatLiveBlock',
+      'formatLiveAmount', 'formatLiveFee', 'formatLiveTxTime',
+      'formatLiveNetwork', 'formatLiveEnergy', 'renderLiveProofProgress',
+      'ccdscanTxUrl', 'buildLiveTxTableHTML', 'buildTxTableHTML',
+      'applyArchiveDedup', 'renderArchive', 'bindArchiveRowListeners',
+      'liveTxTableSignature', 'setLivePaymentStatus', 'updateLiveTxKpi',
+      'bindLiveTxRowListeners', 'captureLiveTxSnapshot',
+      'restoreLiveTxSnapshot', 'reportLiveTxRenderError',
+      'reportLiveTxRestoreError', 'loadLiveTxTable', 'refreshLiveTxTable',
+    ],
+    data: { location: { hash: '' }, TESTNET_NETWORK_LABELS },
+    free: [
+      'document', 'fetch', 'apiUrl', 'realTransactionsData',
+      'enrichLiveTxRows', 'enrichLiveTxAttribution',
+      '__pendingFetches', '__pendingJsons', ...LOADER_MODULE_VARS,
+    ],
+    controls: [
+      '__setFailLiveRender', '__setFailArchiveAt',
+      '__setFailLiveRestoreValue', '__setFailArchiveRestoreValue',
+      ...(opts.manualFetch
+        ? ['__deliverFetch', '__deliverFetchError', '__deliverJson', '__deliverJsonError']
+        : []),
+    ],
+  });
+  const snap = () => session.snapshot();
+  const syncState = () => session.setState({
+    nextPayload, fetchFails, pageActive, tabHidden,
+    failEmptyRender: state.failEmptyRender,
+    failLiveListenerAt: state.failLiveListenerAt,
+    failArchiveListenerAt: state.failArchiveListenerAt,
+    kpiMissing: state.kpiMissing,
+  });
+  const deliver = (fn: string, ...args: unknown[]) => {
+    const r = session.control(fn, ...args) as { ok?: unknown; error?: unknown };
+    if (r && r.ok === false) throw new Error(fn + ' failed: ' + String(r.error));
+  };
+  const harness = {
+    loadLiveTxTable: async (isRefresh?: boolean) => {
+      syncState();
+      await session.callAsync('loadLiveTxTable', [isRefresh]);
+    },
+    refreshLiveTxTable: async () => {
+      syncState();
+      await session.callAsync('refreshLiveTxTable', []);
+    },
+    updateLiveTxKpi: (payments: unknown[]) => {
+      syncState();
+      session.callSync('updateLiveTxKpi', [payments]);
+    },
+    buildLiveTxTableHTML: (payments: unknown[]) => {
+      syncState();
+      return session.callSync('buildLiveTxTableHTML', [payments]).value as string;
+    },
+    buildTxTableHTML: (rows: unknown[]) => {
+      syncState();
+      return session.callSync('buildTxTableHTML', [rows]).value as string;
+    },
+    get lastLivePaymentSummary() { return String(snap().lastLivePaymentSummary ?? ''); },
+    get lastLiveTxSignature() { return (snap().lastLiveTxSignature ?? null) as string | null; },
+    get hasSuccessfulLiveTxSnapshot() { return Boolean(snap().hasSuccessfulLiveTxSnapshot ?? false); },
+    get liveTxDisplayRepairRequired() { return Boolean(snap().liveTxDisplayRepairRequired ?? false); },
+    get liveTxRestoreFailedStep() { return (snap().liveTxRestoreFailedStep ?? null) as string | null; },
+    get liveTxRestoreFailedDetail() { return (snap().liveTxRestoreFailedDetail ?? null) as string | null; },
+  };
+  const mount = {
+    get innerHTML() { return String(snap().liveHtml ?? ''); },
+    get sets() { return Number(snap().liveSets ?? 0); },
+  };
+  const archiveMounts = [0, 1, 2].map((i) => ({
+    get innerHTML() { return String(((snap().archiveHtmls ?? []) as string[])[i] ?? ''); },
+    get sets() { return Number(((snap().archiveSets ?? []) as number[])[i] ?? 0); },
+  }));
+  const kpi = {
+    get textContent() { return String(snap().kpiText ?? ''); },
+    get title() { return String(snap().kpiTitle ?? ''); },
+  };
+  const summary = {
+    get textContent() { return String(snap().summaryText ?? ''); },
+  };
+  const rows = () => (mount.innerHTML.match(/clickable-tx/g) ?? []).length;
   // eq() is strict equality, so archive-surface lists are compared joined.
-  const archiveHtml = () => archiveMounts.map(m => m.innerHTML).join('\n');
+  const archiveHtml = () => archiveMounts.map((m) => m.innerHTML).join('\n');
+  const liveRows = () => (snap().liveRows ?? {}) as Record<string, { attempts: number; handlers: number }>;
+  const archiveRowsByMount = () => (snap().archiveRows ?? []) as Array<Record<string, { attempts: number; handlers: number }>>;
   return {
-    harness, mount: liveMount, kpi, summary, archiveMounts, archiveHtml, rows,
+    harness, mount, kpi, summary, archiveMounts, archiveHtml, rows,
     setPayload: (p: unknown) => { nextPayload = p; },
     setFetchFails: (v: boolean) => { fetchFails = v; },
     setPageActive: (v: boolean) => { pageActive = v; },
     setTabHidden: (v: boolean) => { tabHidden = v; },
-    fetchCalls: () => fetchCalls,
+    fetchCalls: () => Number(snap().fetchCalls ?? 0),
+    jsonCalls: () => Number(snap().jsonCalls ?? 0),
     setEmptyRenderFails: (v: boolean) => { state.failEmptyRender = v; },
-    setArchiveFailsAt: (i: number) => { state.failArchiveAt = i; },
-    setLiveRestoreFails: (v: string | null) => { state.failLiveRestoreValue = v; },
-    setArchiveRestoreFails: (v: string | null) => { state.failArchiveRestoreValue = v; },
+    setArchiveFailsAt: (i: number) => { session.control('__setFailArchiveAt', i); },
+    setLiveRestoreFails: (v: string | null) => { session.control('__setFailLiveRestoreValue', v); },
+    setArchiveRestoreFails: (v: string | null) => { session.control('__setFailArchiveRestoreValue', v); },
     setLiveListenerFailsAt: (n: number | null) => { state.failLiveListenerAt = n; },
-    setLiveRenderFails: (v: boolean) => { state.failLiveRender = v; },
+    setLiveRenderFails: (v: boolean) => { session.control('__setFailLiveRender', v); },
     setArchiveListenerFailsAt: (n: number | null) => { state.failArchiveListenerAt = n; },
     setKpiMissing: (v: boolean) => { state.kpiMissing = v; },
-    statusWrites: () => [...statusWrites],
-    liveBinds: () => liveBinds,
-    archiveBinds: () => archiveBinds,
-    liveRowHandlers: (hash: string) => liveMount._rows.get(hash)?.handlers ?? 0,
-    liveRowAttempts: (hash: string) => liveMount._rows.get(hash)?.attempts ?? 0,
-    archiveRowHandlers: (hash: string) => archiveMounts.reduce((n, m) => n + (m._rows.get(hash)?.handlers ?? 0), 0),
-    archiveRowHandlersPerMount: (hash: string) => archiveMounts.map(m => m._rows.get(hash)?.handlers ?? 0),
+    statusWrites: () => [...((snap().statusWrites ?? []) as string[])],
+    liveBinds: () => Number(snap().liveBinds ?? 0),
+    archiveBinds: () => Number(snap().archiveBinds ?? 0),
+    liveRowHandlers: (hash: string) => liveRows()[hash]?.handlers ?? 0,
+    liveRowAttempts: (hash: string) => liveRows()[hash]?.attempts ?? 0,
+    archiveRowHandlers: (hash: string) => archiveRowsByMount().reduce((n, m) => n + (m[hash]?.handlers ?? 0), 0),
+    archiveRowHandlersPerMount: (hash: string) => archiveRowsByMount().map((m) => m[hash]?.handlers ?? 0),
     archiveRows,
     digestA, digestB, digestOther,
+    deliverFetch: (index: number, desc: FetchDelivery) => deliver('__deliverFetch', index, desc),
+    deliverFetchError: (index: number, message: string) => deliver('__deliverFetchError', index, message),
+    deliverJson: (index: number, body: unknown) => deliver('__deliverJson', index, body),
+    deliverJsonError: (index: number, message: string) => deliver('__deliverJsonError', index, message),
   };
 }
+
 
 test('04. API returns 5 records, KPI displays 5 and the table shows 5 rows', async () => {
   const h = makeHarness();
@@ -1067,20 +1636,18 @@ test('22. a rendering failure does not commit the signature, so the next identic
 });
 
 test('23. an older response cannot overwrite a newer one (INT-03 regression)', async () => {
-  type Resp = { ok: boolean; json: () => Promise<unknown> };
-  const first = deferred<Resp>();
-  const second = deferred<Resp>();
-  let fetchCall = 0;
-  const h = makeHarness({ fetchImpl: async () => (fetchCall++ === 0 ? first.promise : second.promise) });
+  const h = makeHarness({ manualFetch: true });
   const loadA = h.harness.loadLiveTxTable();
   const loadB = h.harness.refreshLiveTxTable();
   // B (newer) resolves first with 6 records; A (older) resolves after with 5.
-  second.resolve({ ok: true, json: async () => ({ payments: [pay('f'.repeat(64), 'finalized', 2000), ...base5()] }) });
+  // Pending fetches are delivered by index among the currently pending:
+  // index 1 is the newer request, index 0 the older one.
+  h.deliverFetch(1, { ok: true, body: { payments: [pay('f'.repeat(64), 'finalized', 2000), ...base5()] } });
   await loadB;
   eq(h.kpi.textContent, '6', 'KPI is 6 after the newer response');
   eq(h.rows(), 6, 'table has 6 rows from the newer response');
   const shown = h.mount.innerHTML;
-  first.resolve({ ok: true, json: async () => ({ payments: base5() }) });
+  h.deliverFetch(0, { ok: true, body: { payments: base5() } });
   await loadA;
   eq(h.kpi.textContent, '6', 'the older response did not change the KPI');
   eq(h.rows(), 6, 'the older response did not change the table');
@@ -1088,26 +1655,24 @@ test('23. an older response cannot overwrite a newer one (INT-03 regression)', a
   ok(h.summary.textContent.includes('6 returned records'), 'the summary still describes the newer response');
 });
 
+
 test('24. an older failure cannot mark newer successful data stale (INT-03 regression)', async () => {
-  type Resp = { ok: boolean; json: () => Promise<unknown> };
-  const first = deferred<Resp>();
-  const second = deferred<Resp>();
-  let fetchCall = 0;
-  const h = makeHarness({ fetchImpl: async () => (fetchCall++ === 0 ? first.promise : second.promise) });
+  const h = makeHarness({ manualFetch: true });
   const loadA = h.harness.loadLiveTxTable();
   const loadB = h.harness.refreshLiveTxTable();
-  second.resolve({ ok: true, json: async () => ({ payments: base5() }) });
+  h.deliverFetch(1, { ok: true, body: { payments: base5() } });
   await loadB;
   eq(h.kpi.textContent, '5', 'KPI is 5 after the newer response');
   const shown = h.mount.innerHTML;
   const summaryShown = h.summary.textContent;
-  first.reject(new Error('network down'));
+  h.deliverFetchError(0, 'network down');
   await loadA;
   eq(h.kpi.textContent, '5', 'the older failure did not change the KPI');
   eq(h.mount.innerHTML, shown, 'the older failure did not change the table');
   eq(h.summary.textContent, summaryShown, 'the older failure did not mark the newer display stale');
   notOk(h.summary.textContent.includes('STALE'), 'no stale label from the older failure');
 });
+
 
 // ── PM-01 atomic snapshot application (Sol re-audit 7307588) ─────────────
 
@@ -1509,47 +2074,41 @@ test('36. empty-response behavior is preserved on the full atomic harness (PM-01
 });
 
 test('37. stale requests cannot modify payment or archive surfaces after a newer request is accepted (INT-03 regression on the full harness, PM-01 follow-up Test G)', async () => {
-  type Resp = { ok: boolean; json: () => Promise<unknown> };
-  const first = deferred<Resp>();
-  const second = deferred<Resp>();
-  let fetchCall = 0;
-  const h = makeFullAtomicHarness({ fetchImpl: async () => (fetchCall++ === 0 ? first.promise : second.promise) });
+  const h = makeFullAtomicHarness({ manualFetch: true });
   const payloadA = base5();
   const payloadB = [pay(h.digestB, 'finalized', 2000), ...base5()];
   // Newer B resolves first; the older A resolves later and must not win.
   const loadA = h.harness.loadLiveTxTable();
   const loadB = h.harness.refreshLiveTxTable();
-  second.resolve({ ok: true, json: async () => ({ payments: payloadB }) });
+  h.deliverFetch(1, { ok: true, body: { payments: payloadB } });
   await loadB;
   eq(h.kpi.textContent, '6', 'KPI is 6 after the newer response');
   const shown = h.mount.innerHTML;
   const archiveShown = h.archiveHtml();
   const summaryShown = h.summary.textContent;
-  first.resolve({ ok: true, json: async () => ({ payments: payloadA }) });
+  h.deliverFetch(0, { ok: true, body: { payments: payloadA } });
   await loadA;
   eq(h.kpi.textContent, '6', 'the older response did not change the KPI');
   eq(h.mount.innerHTML, shown, 'the older response did not re-render the table');
   eq(h.archiveHtml(), archiveShown, 'the older response did not touch the archive surfaces');
   eq(h.summary.textContent, summaryShown, 'the older response did not change the status');
   // Older rejection cannot overwrite newer success either.
-  const third = deferred<Resp>();
-  const fourth = deferred<Resp>();
-  let fetchCall2 = 0;
-  const h2 = makeFullAtomicHarness({ fetchImpl: async () => (fetchCall2++ === 0 ? third.promise : fourth.promise) });
+  const h2 = makeFullAtomicHarness({ manualFetch: true });
   const loadA2 = h2.harness.loadLiveTxTable();
   const loadB2 = h2.harness.refreshLiveTxTable();
-  fourth.resolve({ ok: true, json: async () => ({ payments: payloadB }) });
+  h2.deliverFetch(1, { ok: true, body: { payments: payloadB } });
   await loadB2;
   eq(h2.kpi.textContent, '6', 'KPI is 6 after the newer response');
   const shown2 = h2.mount.innerHTML;
   const archiveShown2 = h2.archiveHtml();
-  third.reject(new Error('network down'));
+  h2.deliverFetchError(0, 'network down');
   await loadA2;
   eq(h2.kpi.textContent, '6', 'the older failure did not change the KPI');
   eq(h2.mount.innerHTML, shown2, 'the older failure did not change the table');
   eq(h2.archiveHtml(), archiveShown2, 'the older failure did not touch the archive surfaces');
   notOk(h2.summary.textContent.includes('STALE'), 'no stale label from the older failure');
 });
+
 
 // ── PM-01 repair-required tests (Sol 7307960 remediation) ───────────────
 
@@ -1747,52 +2306,55 @@ test('44. listener-only recovery cannot clear content repair state, and repair r
 });
 
 test('45. network, HTTP, unreadable JSON, and malformed-list outcomes preserve the repair warning while repair is required (PM-01 repair Test 8)', async () => {
-  type Resp = { ok: boolean; status?: number; json: () => Promise<unknown> };
-  const responses: Array<() => Promise<Resp>> = [];
-  const h = makeFullAtomicHarness({ fetchImpl: async () => responses.shift()!() });
-  const okResp = (data: unknown): Resp => ({ ok: true, json: async () => data });
+  const h = makeFullAtomicHarness({ manualFetch: true });
   const payloadA = base5();
   const payloadB = [pay(h.digestB, 'finalized', 2000), ...base5()];
-  responses.push(async () => okResp({ payments: payloadA }));
-  await h.harness.loadLiveTxTable();
+  const load0 = h.harness.loadLiveTxTable();
+  h.deliverFetch(0, { ok: true, body: { payments: payloadA } });
+  await load0;
   const htmlA = h.mount.innerHTML;
   const sigA = h.harness.lastLiveTxSignature;
-  responses.push(async () => okResp({ payments: payloadB }));
   h.setArchiveFailsAt(2);
   h.setLiveRestoreFails(htmlA);
-  await h.harness.refreshLiveTxTable();
+  const load1 = h.harness.refreshLiveTxTable();
+  h.deliverFetch(0, { ok: true, body: { payments: payloadB } });
+  await load1;
   ok(h.harness.liveTxDisplayRepairRequired, 'setup: repair-required');
   ok(h.summary.textContent.includes('RESTORE FAILED'), 'setup: the repair warning is shown');
   const mixedHtml = h.mount.innerHTML;
   const mixedArchive = h.archiveHtml();
   const mixedSummary = h.summary.textContent;
   // 1. Network failure.
-  responses.push(async () => { throw new Error('network down'); });
-  await h.harness.refreshLiveTxTable();
+  const load2 = h.harness.refreshLiveTxTable();
+  h.deliverFetchError(0, 'network down');
+  await load2;
   eq(h.mount.innerHTML, mixedHtml, 'network failure did not change the mixed table');
   eq(h.archiveHtml(), mixedArchive, 'network failure did not change the mixed archive');
   eq(h.kpi.textContent, '5', 'network failure kept the mixed KPI');
   eq(h.summary.textContent, mixedSummary, 'network failure kept the repair warning');
   ok(h.harness.liveTxDisplayRepairRequired, 'network failure kept repair-required');
   // 2. HTTP error.
-  responses.push(async () => ({ ok: false, status: 500, json: async () => ({}) }));
-  await h.harness.refreshLiveTxTable();
+  const load3 = h.harness.refreshLiveTxTable();
+  h.deliverFetch(0, { ok: false, status: 500 });
+  await load3;
   eq(h.mount.innerHTML, mixedHtml, 'HTTP error did not change the mixed table');
   eq(h.archiveHtml(), mixedArchive, 'HTTP error did not change the mixed archive');
   eq(h.kpi.textContent, '5', 'HTTP error kept the mixed KPI');
   eq(h.summary.textContent, mixedSummary, 'HTTP error kept the repair warning');
   ok(h.harness.liveTxDisplayRepairRequired, 'HTTP error kept repair-required');
   // 3. Unreadable JSON.
-  responses.push(async () => ({ ok: true, json: async () => { throw new Error('bad json'); } }));
-  await h.harness.refreshLiveTxTable();
+  const load4 = h.harness.refreshLiveTxTable();
+  h.deliverFetch(0, { ok: true, jsonError: 'bad json' });
+  await load4;
   eq(h.mount.innerHTML, mixedHtml, 'unreadable JSON did not change the mixed table');
   eq(h.archiveHtml(), mixedArchive, 'unreadable JSON did not change the mixed archive');
   eq(h.kpi.textContent, '5', 'unreadable JSON kept the mixed KPI');
   eq(h.summary.textContent, mixedSummary, 'unreadable JSON kept the repair warning');
   ok(h.harness.liveTxDisplayRepairRequired, 'unreadable JSON kept repair-required');
   // 4. Malformed list.
-  responses.push(async () => okResp({ payments: 'not-an-array' }));
-  await h.harness.refreshLiveTxTable();
+  const load5 = h.harness.refreshLiveTxTable();
+  h.deliverFetch(0, { ok: true, body: { payments: 'not-an-array' } });
+  await load5;
   eq(h.mount.innerHTML, mixedHtml, 'malformed list did not change the mixed table');
   eq(h.archiveHtml(), mixedArchive, 'malformed list did not change the mixed archive');
   eq(h.kpi.textContent, '5', 'malformed list kept the mixed KPI');
@@ -1800,36 +2362,33 @@ test('45. network, HTTP, unreadable JSON, and malformed-list outcomes preserve t
   ok(h.harness.liveTxDisplayRepairRequired, 'malformed list kept repair-required');
   eq(h.harness.lastLiveTxSignature, sigA, 'no failed outcome committed a signature');
   // A later successful repair still works.
-  responses.push(async () => okResp({ payments: payloadB }));
-  await h.harness.refreshLiveTxTable();
+  const load6 = h.harness.refreshLiveTxTable();
+  h.deliverFetch(0, { ok: true, body: { payments: payloadB } });
+  await load6;
   ok(!h.harness.liveTxDisplayRepairRequired, 'the repair succeeds after the failed outcomes');
   eq(h.kpi.textContent, '6', 'KPI is 6 after the repair');
 });
 
+
 test('46. a stale request and a deferred JSON completion cannot overwrite a newer accepted repair (PM-01 repair Test 9)', async () => {
-  type Resp = { ok: boolean; json: () => Promise<unknown> };
-  const responses: Array<() => Promise<Resp>> = [];
-  const h = makeFullAtomicHarness({ fetchImpl: async () => responses.shift()!() });
-  const okResp = (data: unknown): Resp => ({ ok: true, json: async () => data });
+  const h = makeFullAtomicHarness({ manualFetch: true });
   const payloadA = base5();
   const payloadB = [pay(h.digestB, 'finalized', 2000), ...base5()];
-  responses.push(async () => okResp({ payments: payloadA }));
-  await h.harness.loadLiveTxTable();
+  const load0 = h.harness.loadLiveTxTable();
+  h.deliverFetch(0, { ok: true, body: { payments: payloadA } });
+  await load0;
   const htmlA = h.mount.innerHTML;
-  responses.push(async () => okResp({ payments: payloadB }));
   h.setArchiveFailsAt(2);
   h.setLiveRestoreFails(htmlA);
-  await h.harness.refreshLiveTxTable();
+  const load1 = h.harness.refreshLiveTxTable();
+  h.deliverFetch(0, { ok: true, body: { payments: payloadB } });
+  await load1;
   ok(h.harness.liveTxDisplayRepairRequired, 'setup: repair-required');
   // Start an older repair attempt (B) that resolves late, and a newer
   // repair attempt (B) that resolves first.
-  const older = deferred<Resp>();
-  const newer = deferred<Resp>();
-  responses.push(async () => older.promise);
-  responses.push(async () => newer.promise);
   const loadOlder = h.harness.refreshLiveTxTable();
   const loadNewer = h.harness.refreshLiveTxTable();
-  newer.resolve({ ok: true, json: async () => ({ payments: payloadB }) });
+  h.deliverFetch(1, { ok: true, body: { payments: payloadB } });
   await loadNewer;
   eq(h.kpi.textContent, '6', 'KPI is 6 after the newer repair');
   ok(!h.harness.liveTxDisplayRepairRequired, 'the newer repair cleared repair-required');
@@ -1839,7 +2398,7 @@ test('46. a stale request and a deferred JSON completion cannot overwrite a newe
   const sigB = h.harness.lastLiveTxSignature;
   // The older repair resolves later with the same B payload: stale, must
   // not touch anything.
-  older.resolve({ ok: true, json: async () => ({ payments: payloadB }) });
+  h.deliverFetch(0, { ok: true, body: { payments: payloadB } });
   await loadOlder;
   eq(h.mount.innerHTML, shown, 'the older response did not re-render the table');
   eq(h.archiveHtml(), archiveShown, 'the older response did not touch the archive surfaces');
@@ -1848,16 +2407,12 @@ test('46. a stale request and a deferred JSON completion cannot overwrite a newe
   ok(!h.harness.liveTxDisplayRepairRequired, 'the older response did not re-mark repair-required');
   // A deferred JSON rejection from an older request cannot overwrite the
   // repaired state either.
-  const third = deferred<Resp>();
-  const fourth = deferred<Resp>();
-  responses.push(async () => third.promise);
-  responses.push(async () => fourth.promise);
   const loadOld2 = h.harness.refreshLiveTxTable();
   const loadNew2 = h.harness.refreshLiveTxTable();
-  fourth.resolve({ ok: true, json: async () => ({ payments: payloadB }) });
+  h.deliverFetch(1, { ok: true, body: { payments: payloadB } });
   await loadNew2;
   const summaryAfterNewer = h.summary.textContent;
-  third.reject(new Error('network down'));
+  h.deliverFetchError(0, 'network down');
   await loadOld2;
   eq(h.mount.innerHTML, shown, 'the older rejection did not change the table');
   eq(h.archiveHtml(), archiveShown, 'the older rejection did not touch the archive surfaces');
@@ -1865,6 +2420,7 @@ test('46. a stale request and a deferred JSON completion cannot overwrite a newe
   eq(h.harness.lastLiveTxSignature, sigB, 'the older rejection did not change the signature');
   ok(!h.harness.liveTxDisplayRepairRequired, 'the older rejection did not re-mark repair-required');
 });
+
 
 test('47. a successful rollback to a known-good A keeps the unchanged shortcut — no unnecessary full rendering (PM-01 repair Test 10)', async () => {
   const h = makeFullAtomicHarness();
@@ -2031,28 +2587,30 @@ test('51. an archive-listener failure publishes no intermediate success status, 
 });
 
 test('52. a genuinely deferred response.json() cannot overwrite a newer accepted repair (PM-01-R1)', async () => {
-  type Resp = { ok: boolean; json: () => Promise<unknown> };
-  const responses: Array<() => Promise<Resp>> = [];
-  const h = makeFullAtomicHarness({ fetchImpl: async () => responses.shift()!() });
+  const h = makeFullAtomicHarness({ manualFetch: true });
   const payloadA = base5();
   const payloadB = [pay(h.digestB, 'finalized', 2000), ...base5()];
-  responses.push(async () => ({ ok: true, json: async () => ({ payments: payloadA }) }));
-  await h.harness.loadLiveTxTable();
+  const load0 = h.harness.loadLiveTxTable();
+  h.deliverFetch(0, { ok: true, body: { payments: payloadA } });
+  await load0;
   const htmlA = h.mount.innerHTML;
-  responses.push(async () => ({ ok: true, json: async () => ({ payments: payloadB }) }));
   h.setArchiveFailsAt(2);
   h.setLiveRestoreFails(htmlA);
-  await h.harness.refreshLiveTxTable();
+  const load1 = h.harness.refreshLiveTxTable();
+  h.deliverFetch(0, { ok: true, body: { payments: payloadB } });
+  await load1;
   ok(h.harness.liveTxDisplayRepairRequired, 'setup: repair-required');
   // R1-T1 fix (Sol 7308541): the older request must GENUINELY enter
   // res.json() before the newer request starts. The previous version
   // started both loaders back-to-back, so the older loader exited at
   // the post-fetch stale guard (production line 5505) before ever
   // calling json(); resolving/rejecting its JSON then settled a promise
-  // nobody consumed. Here the older response's json() resolves an
-  // explicit signal the moment it is called, and returns a still-pending
-  // promise. Every step is ordered by promise resolution — no setTimeout,
-  // no sleep, no reliance on unspecified scheduling.
+  // nobody consumed. Here the older response is delivered with
+  // jsonPending, so its json() pends inside the vm; jsonCalls() proves
+  // the loader genuinely entered json() (the counter increments only
+  // inside the stub's json). Every step is ordered by promise
+  // resolution — no setTimeout, no sleep, no reliance on unspecified
+  // scheduling.
   const unhandled: unknown[] = [];
   const onUnhandled = (e: unknown) => { unhandled.push(e); };
   process.on('unhandledRejection', onUnhandled);
@@ -2084,89 +2642,77 @@ test('52. a genuinely deferred response.json() cannot overwrite a newer accepted
       eq(a.failedDetail, b.failedDetail, label + ': failed detail unchanged');
       eq(a.statusWrites, b.statusWrites, label + ': no extra status publication');
     };
+    // jsonCalls() is cumulative; each scenario records the count before
+    // it starts so the older json() entry is proven exactly once.
+    const waitJsonCalls = async (target: number) => {
+      for (let i = 0; i < 100 && h.jsonCalls() < target; i++) await Promise.resolve();
+    };
 
     // --- Scenario 1: deferred JSON resolution. ---
-    const olderJson = deferred<unknown>();
-    const newerJson = deferred<unknown>();
-    let olderJsonCalls = 0;
-    let olderJsonCalledResolve!: () => void;
-    const olderJsonCalled = new Promise<void>((res) => { olderJsonCalledResolve = res; });
-    responses.push(async () => ({
-      ok: true,
-      json: () => { olderJsonCalls++; olderJsonCalledResolve(); return olderJson.promise; },
-    }));
-    responses.push(async () => ({ ok: true, json: () => newerJson.promise }));
+    const jsonBefore1 = h.jsonCalls();
     // 1. Start the older loader. A refresh publishes nothing and touches
     // no mount before its fetch resolves, so the display is untouched.
     const loadOlder = h.harness.refreshLiveTxTable();
-    const loadOlderP = Promise.resolve(loadOlder);
-    // 2-3. The older fetch has resolved and the older loader has genuinely
-    // entered json(): the signal fires only inside json().
-    await olderJsonCalled;
-    eq(olderJsonCalls, 1, 'older json() was called exactly once');
+    // 2-3. Deliver the older fetch with a pending json(): the older loader
+    // has genuinely entered json() once jsonCalls() increments.
+    h.deliverFetch(0, { ok: true, jsonPending: true });
+    await waitJsonCalls(jsonBefore1 + 1);
+    eq(h.jsonCalls(), jsonBefore1 + 1, 'older json() was called exactly once');
     // 4. The older JSON is still pending: the loader is suspended on it.
     // Prove it without a timeout — the loader's promise cannot resolve
     // while the promise it awaits is unresolved.
     let olderDone = false;
-    void loadOlderP.then(() => { olderDone = true; });
+    void loadOlder.then(() => { olderDone = true; });
     await Promise.resolve();
     await Promise.resolve();
     ok(!olderDone, 'the older loader is still suspended on its pending JSON');
     // 5-7. Start the newer request and let it complete the repair.
     const loadNewer = h.harness.refreshLiveTxTable();
-    newerJson.resolve({ payments: payloadB });
+    h.deliverFetch(0, { ok: true, body: { payments: payloadB } });
     await loadNewer;
     eq(h.kpi.textContent, '6', 'KPI is 6 after the newer repair');
     ok(!h.harness.liveTxDisplayRepairRequired, 'the newer repair cleared repair-required');
     ok(h.summary.textContent.includes('API response received'), 'the newer repair published success');
     const afterNewer = snapshot();
     // 8-9. Only now resolve the older JSON, and wait for the older loader.
-    olderJson.resolve({ payments: payloadB });
-    await loadOlderP;
+    h.deliverJson(0, { payments: payloadB });
+    await loadOlder;
     // 10. The stale post-JSON guard must leave every observable identical.
     eqSnapshot(snapshot(), afterNewer, 'older JSON resolve');
-    eq(olderJsonCalls, 1, 'older json() was not called again');
+    eq(h.jsonCalls(), jsonBefore1 + 2, 'older json() was not called again');
 
     // --- Scenario 2: deferred JSON rejection. ---
-    const olderJson2 = deferred<unknown>();
-    const newerJson2 = deferred<unknown>();
-    let olderJson2Calls = 0;
-    let olderJson2CalledResolve!: () => void;
-    const olderJson2Called = new Promise<void>((res) => { olderJson2CalledResolve = res; });
-    responses.push(async () => ({
-      ok: true,
-      json: () => { olderJson2Calls++; olderJson2CalledResolve(); return olderJson2.promise; },
-    }));
-    responses.push(async () => ({ ok: true, json: () => newerJson2.promise }));
+    const jsonBefore2 = h.jsonCalls();
     // 1-3. The older loader genuinely enters json() before the newer starts.
     const loadOld2 = h.harness.refreshLiveTxTable();
-    const loadOld2P = Promise.resolve(loadOld2);
-    await olderJson2Called;
-    eq(olderJson2Calls, 1, 'older json() was called exactly once (reject scenario)');
+    h.deliverFetch(0, { ok: true, jsonPending: true });
+    await waitJsonCalls(jsonBefore2 + 1);
+    eq(h.jsonCalls(), jsonBefore2 + 1, 'older json() was called exactly once (reject scenario)');
     let old2Done = false;
-    void loadOld2P.then(() => { old2Done = true; });
+    void loadOld2.then(() => { old2Done = true; });
     await Promise.resolve();
     await Promise.resolve();
     ok(!old2Done, 'the older loader is still suspended on its pending JSON (reject scenario)');
     // 4-5. Start and complete the newer request (identical B payload, so
     // the healthy display takes the unchanged-signature shortcut).
     const loadNew2 = h.harness.refreshLiveTxTable();
-    newerJson2.resolve({ payments: payloadB });
+    h.deliverFetch(0, { ok: true, body: { payments: payloadB } });
     await loadNew2;
     ok(h.summary.textContent.includes('Latest API request succeeded'), 'the newer refresh completed via the healthy shortcut');
     eq(h.harness.lastLiveTxSignature, afterNewer.signature, 'the newer refresh kept signature B');
     const afterNewer2 = snapshot();
     // 6-7. Reject the older JSON; the loader consumes the rejection in its
     // catch path and returns at the stale guard without touching state.
-    olderJson2.reject(new Error('bad json'));
-    await loadOld2P;
+    h.deliverJsonError(0, 'bad json');
+    await loadOld2;
     eqSnapshot(snapshot(), afterNewer2, 'older JSON reject');
-    eq(olderJson2Calls, 1, 'older json() was not called again (reject scenario)');
+    eq(h.jsonCalls(), jsonBefore2 + 2, 'older json() was not called again (reject scenario)');
   } finally {
     process.off('unhandledRejection', onUnhandled);
   }
   eq(unhandled.length, 0, 'no unhandled rejection during the deferred-JSON scenarios');
 });
+
 
 test('53. a missing KPI mount on the first load fails the render without publishing success (PM-01-R1)', async () => {
   const h = makeFullAtomicHarness();
@@ -2244,59 +2790,127 @@ test('54. successful nonempty and empty repairs render exact content on all six 
 // fix, loadRealStats labelled the stored-state count as "finalized with
 // evidence"; after it, the summary uses the proof-gated count.
 function makeLoadRealStatsHarness() {
-  const gridEl = () => ({
-    _html: '',
-    set innerHTML(v: string) { this._html = v; },
-    get innerHTML() { return this._html; },
-  });
-  const grids = { dashboard: gridEl(), analytics: gridEl() };
-  const summary = { textContent: '' };
-  const l4Count = { textContent: '' };
-  const l4Sub = { textContent: '' };
-  const verifiedTxs = { textContent: '' };
-  const documentStub = {
-    getElementById: (id: string) =>
-      (id === 'dashboard-stats-grid' ? grids.dashboard
-        : id === 'analytics-stats-grid' ? grids.analytics
-        : id === 'analytics-live-summary' ? summary
-        : id === 'dash-settlement-count' ? l4Count
-        : id === 'dash-settlement-sub' ? l4Sub
-        : id === 'dash-verified-txs' ? verifiedTxs : null),
-  };
+  // Host-owned test state, synced into the vm as JSON before each call.
   let listRows: unknown[] = [];
-  const detailStub = new Map<string, { status: number; body: unknown } | Error>();
-  const stubApiJsonTimeout = async (path: string): Promise<{ status: number; body: unknown }> => {
-    if (path.startsWith('/api/payments?limit=')) return { status: 200, body: { payments: listRows } };
-    const id = decodeURIComponent(String(path).split('/').pop() || '');
-    const entry = detailStub.get(id);
-    if (entry instanceof Error) throw entry;
-    if (!entry) throw new Error('api_unreachable');
-    return entry;
+  const detailTable: Array<{ digest: string; body?: unknown; error?: string }> = [];
+  // Analytics/real-stats harness: the real loadRealStats + fetchPaymentList
+  // + enrichLiveTxRows + realStatsCardHTML. The detail endpoint is served
+  // from a host table (keyed by digest) and the list from host listRows;
+  // both cross into the vm as JSON. Enrichment mutates rows vm-side, so
+  // the wrapper splices the enriched rows back into the host array after
+  // the call — the in-place semantics test 58 relies on (the old harness
+  // got them for free because the vm mutated shared host objects; here
+  // the mutation crosses back explicitly as JSON).
+  const preamble = `
+const __dom = {
+  grids: {
+    dashboard: { _html: '', set innerHTML(v) { this._html = v; }, get innerHTML() { return this._html; } },
+    analytics: { _html: '', set innerHTML(v) { this._html = v; }, get innerHTML() { return this._html; } },
+  },
+  summary: { textContent: '' },
+  l4Count: { textContent: '' },
+  l4Sub: { textContent: '' },
+  verifiedTxs: { textContent: '' },
+};
+let __servedList = null;
+const document = {
+  getElementById: function (id) {
+    if (id === 'dashboard-stats-grid') return __dom.grids.dashboard;
+    if (id === 'analytics-stats-grid') return __dom.grids.analytics;
+    if (id === 'analytics-live-summary') return __dom.summary;
+    if (id === 'dash-settlement-count') return __dom.l4Count;
+    if (id === 'dash-settlement-sub') return __dom.l4Sub;
+    if (id === 'dash-verified-txs') return __dom.verifiedTxs;
+    return null;
+  },
+  querySelectorAll: function () { return []; },
+};
+async function apiJsonTimeout(path, _opts, _ms) {
+  if (path.startsWith('/api/payments?limit=')) {
+    __servedList = __state.listRows;
+    return { status: 200, body: { payments: __state.listRows } };
+  }
+  const id = decodeURIComponent(String(path).split('/').pop() || '');
+  const entry = __state.detailTable.find(function (e) { return e.digest === id; });
+  if (!entry) throw new Error('api_unreachable');
+  if (entry.error) throw new Error(entry.error);
+  return { status: 200, body: entry.body };
+}
+function __snapshot() {
+  return {
+    dashboardHtml: __dom.grids.dashboard._html,
+    analyticsHtml: __dom.grids.analytics._html,
+    summaryText: __dom.summary.textContent,
+    l4CountText: __dom.l4Count.textContent,
+    l4SubText: __dom.l4Sub.textContent,
+    verifiedTxsText: __dom.verifiedTxs.textContent,
+    lastServedPayments: __servedList,
   };
-  // The harness body is assembled with array join, not a template literal:
-  // the extracted sources contain backticks and ${...}.
-  const parts = [
-    'const liveTxDetailCache = new Map();',
-    extractFunctionSource('escapeHtml'),
-    extractFunctionSource('errText'),
-    extractFunctionSource('isValidPaymentList'),
-    `async ${extractFunctionSource('fetchPaymentList')}`,
-    `async ${extractFunctionSource('enrichLiveTxRows')}`,
-    extractFunctionSource('liveProofProgress'),
-    extractFunctionSource('realStatsCardHTML'),
-    `async ${extractFunctionSource('loadRealStats')}`,
-    'return { loadRealStats };',
-  ];
-  const harness = new Function('document', 'apiJsonTimeout', parts.join('\n'))(documentStub, stubApiJsonTimeout) as unknown as {
-    loadRealStats: () => Promise<void>;
+}
+`;
+  const fetchSrc = extractFunctionSource('fetchPaymentList');
+  const asyncFetchSrc = fetchSrc.startsWith('async ') ? fetchSrc : `async ${fetchSrc}`;
+  const enrichSrc = extractFunctionSource('enrichLiveTxRows');
+  const asyncEnrichSrc = enrichSrc.startsWith('async ') ? enrichSrc : `async ${enrichSrc}`;
+  const loadSrc = extractFunctionSource('loadRealStats');
+  const asyncLoadSrc = loadSrc.startsWith('async ') ? loadSrc : `async ${loadSrc}`;
+  const session = new CapabilityFreeSession({
+    sources: [
+      preamble,
+      'const liveTxDetailCache = new Map();',
+      extractFunctionSource('escapeHtml'),
+      extractFunctionSource('errText'),
+      extractFunctionSource('isValidPaymentList'),
+      asyncFetchSrc,
+      asyncEnrichSrc,
+      extractFunctionSource('liveProofProgress'),
+      extractFunctionSource('realStatsCardHTML'),
+      asyncLoadSrc,
+    ],
+    exports: ['loadRealStats'],
+    // Every name a source references that is declared by another source.
+    free: [
+      'document', 'apiJsonTimeout', 'liveTxDetailCache',
+      'escapeHtml', 'errText', 'isValidPaymentList', 'fetchPaymentList',
+      'enrichLiveTxRows', 'liveProofProgress', 'realStatsCardHTML',
+    ],
+  });
+  const snap = () => session.snapshot();
+  const syncState = () => session.setState({ listRows, detailTable });
+  const harness = {
+    loadRealStats: async () => {
+      syncState();
+      await session.callAsync('loadRealStats', []);
+      // Splice the vm-enriched rows back into the host array (in-place
+      // mutation semantics test 58 relies on).
+      const served = snap().lastServedPayments as unknown[] | undefined;
+      if (Array.isArray(served)) listRows.splice(0, listRows.length, ...served);
+    },
   };
+  const grids = {
+    dashboard: { get innerHTML() { return String(snap().dashboardHtml ?? ''); } },
+    analytics: { get innerHTML() { return String(snap().analyticsHtml ?? ''); } },
+  };
+  const summary = { get textContent() { return String(snap().summaryText ?? ''); } };
+  const l4Count = { get textContent() { return String(snap().l4CountText ?? ''); } };
+  const l4Sub = { get textContent() { return String(snap().l4SubText ?? ''); } };
+  const verifiedTxs = { get textContent() { return String(snap().verifiedTxsText ?? ''); } };
   return {
     harness, summary, l4Count, l4Sub, verifiedTxs, grids,
     setList: (rows: unknown[]) => { listRows = rows; },
-    setDetail: (digest: string, body: unknown) => { detailStub.set(digest, { status: 200, body }); },
-    setDetailError: (digest: string, err: Error) => { detailStub.set(digest, err); },
+    setDetail: (digest: string, body: unknown) => {
+      const i = detailTable.findIndex((e) => e.digest === digest);
+      if (i >= 0) detailTable[i] = { digest, body };
+      else detailTable.push({ digest, body });
+    },
+    setDetailError: (digest: string, err: Error) => {
+      const i = detailTable.findIndex((e) => e.digest === digest);
+      if (i >= 0) detailTable[i] = { digest, error: err.message };
+      else detailTable.push({ digest, error: err.message });
+    },
   };
 }
+
 
 // Detail record for a digest, as GET /api/payments/:id returns it.
 // `verification: null` means the detail carries no evidence (stored-only

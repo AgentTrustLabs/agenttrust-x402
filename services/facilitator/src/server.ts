@@ -26,9 +26,11 @@ import { GrpcConcordiumTransport } from './grpcConcordiumTransport.js';
 import type { ConcordiumGrpcClientLike } from './grpcConcordiumTransport.js';
 import { probeSigningService } from './signingService.js';
 import { createMockSigner, createLedgerSigner, type MockSubmissionBehaviour, type SponsorSigner } from './signer.js';
+import { inspectWalletExportFile } from './walletExportLoader.js';
 import { IpcAuthorizationClient } from './authorization.js';
 import { FacilitatorCore, type CoreOptions } from './core.js';
-import { buildOperatorAuth } from './auth.js';
+import { buildOperatorAuth, buildSettleAuth } from './auth.js';
+import { isLoopbackPeerAddress } from './loopback.js';
 import { ReconciliationService } from './reconcile.js';
 import { getPaymentDetail } from './paymentDetail.js';
 import { FixtureEvidenceVerifier, type EvidenceVerifier } from './evidence.js';
@@ -135,36 +137,34 @@ async function withTimeout<T>(p: Promise<T>, ms: number, label: string): Promise
 /**
  * Inspect the sponsor wallet export file for safe deployment properties.
  *
- * Enforced:
+ * Enforced (delegates to the CANONICAL gate
+ * `inspectWalletExportFile` in walletExportLoader.ts — same check the
+ * loader and the sponsor launcher use, so no path can silently skip it):
  *   - the path is absolute and traversal-free (already checked by loadConfig)
- *   - the file exists and is a regular file
- *   - the file is not world-readable and not group-writable
- *   - the file is owned by the current process user (or root, in a root-started deploy)
+ *   - the file exists and is a regular file, and is NOT a symlink
+ *   - the file is mode 0600 exactly over the full `& 0o7777` bits
+ *     (owner-only — group-readable was
+ *     previously accepted here, as in the sponsor launcher, and is now
+ *     rejected like the owner-key loader; setuid/setgid/sticky variants
+ *     such as 0o4600 are also rejected)
+ *   - the file is owned by the current process user (strict equality; the
+ *     old root-owner exception is removed — a root-owned file is accepted
+ *     only when the process itself runs as root)
  *
- * Only `stat` is used. Contents are never opened, so nothing here can leak key material.
+ * Only `lstat` is used. Contents are never opened, so nothing here can leak key material.
+ * Reason strings keep the legacy "wallet file ..." wording for existing diagnostics.
  */
 export function inspectWalletFile(path: string): WalletFileInspection {
   if (!path.startsWith('/')) return { ok: false, reason: 'wallet file path must be absolute' };
   if (path.split('/').includes('..')) return { ok: false, reason: 'wallet file path must not traverse' };
 
-  let st: ReturnType<typeof statSync>;
-  try {
-    st = statSync(path);
-  } catch {
-    return { ok: false, reason: 'wallet file does not exist or is not readable' };
-  }
-  if (!st.isFile()) return { ok: false, reason: 'wallet file path is not a regular file' };
-
-  const mode = st.mode & 0o777;
-  const modeStr = `0o${mode.toString(8).padStart(3, '0')}`;
-  if (mode & 0o004) return { ok: false, reason: 'wallet file is world-readable', mode: modeStr };
-  if (mode & 0o020) return { ok: false, reason: 'wallet file is group-writable', mode: modeStr };
-
-  const uid = typeof process.getuid === 'function' ? process.getuid() : null;
-  if (uid !== null && st.uid !== uid && st.uid !== 0) {
-    return { ok: false, reason: 'wallet file is not owned by the service user', mode: modeStr };
-  }
-  return { ok: true, mode: modeStr };
+  const insp = inspectWalletExportFile(path);
+  if (insp.ok) return { ok: true, mode: insp.mode };
+  const reason = (insp.reason ?? 'wallet file is not deployment-ready').replace(
+    'wallet export file',
+    'wallet file',
+  );
+  return { ok: false, reason, mode: insp.mode };
 }
 
 /**
@@ -253,6 +253,24 @@ async function checkOwnerDbSeparation(
     };
   }
   return { reachable: true, separated: true, ownerDbPath: ownerPath };
+}
+
+/**
+ * Parse the previous settle-token window expiry from the environment.
+ *
+ * Unset or empty means no previous token. Anything else must be a
+ * positive integer epoch-ms timestamp; anything else fails startup
+ * closed rather than silently disabling the rotation bound.
+ */
+function parsePreviousTokenExpiry(raw: string | undefined): number | undefined {
+  if (raw === undefined || raw.trim() === '') return undefined;
+  const value = Number(raw);
+  if (!Number.isInteger(value) || value <= 0) {
+    throw new ConfigurationError(
+      'FACILITATOR_SETTLE_TOKEN_PREVIOUS_EXPIRES_AT must be an epoch timestamp in ms',
+    );
+  }
+  return value;
 }
 
 /**
@@ -349,7 +367,7 @@ export async function startFacilitator(
             ledgerPath: config.submitLedgerPath,
             network: config.network,
             // same mock-sponsor override as the plain mock
-            // signer below (W5's recovery process counts submissions
+            // signer below (the prebroadcast recovery process counts submissions
             // through the ledger, so it takes this branch).
             ...(config.mockSponsorAddress ? { placeholderAddress: config.mockSponsorAddress } : {}),
             ...(config.processLabel ? { label: config.processLabel } : {}),
@@ -359,7 +377,7 @@ export async function startFacilitator(
             network: config.network,
             // mock-mode test hook (see config): lets a mock-mode
             // facilitator present a valid sponsor address so a real Owner
-            // can authorize its simulated settlements (prebroadcast W5).
+            // can authorize its simulated settlements (prebroadcast).
             // Unset, the mock signer derives its own placeholder as before.
             ...(config.mockSponsorAddress ? { placeholderAddress: config.mockSponsorAddress } : {}),
             ...(behaviour ? { behaviour } : {}),
@@ -480,6 +498,30 @@ export async function startFacilitator(
     },
     opts.now ? { now: opts.now } : {},
   );
+  // Bearer gate for POST /settle and POST /verify (security hardening; see buildSettleAuth for the design note). Real mode
+  // requires the token; mock mode enforces it only when configured.
+  // The previous-token pair comes from the environment directly
+  // (FACILITATOR_SETTLE_TOKEN_PREVIOUS_SHA256 /
+  // FACILITATOR_SETTLE_TOKEN_PREVIOUS_EXPIRES_AT): the previous digest
+  // is accepted only inside its bounded window, then rejected, so a
+  // credential rotation never leaves the old token accepted without
+  // limit. An empty previous digest is unset, like the other digests.
+  const previousTokenRaw = env['FACILITATOR_SETTLE_TOKEN_PREVIOUS_SHA256'];
+  const previousExpiresAt = parsePreviousTokenExpiry(env['FACILITATOR_SETTLE_TOKEN_PREVIOUS_EXPIRES_AT']);
+  const settleAuth = buildSettleAuth(
+    {
+      mode: config.mode,
+      tokenSha256: config.settleTokenSha256 ?? undefined,
+      ...(previousTokenRaw !== undefined && previousTokenRaw !== ''
+        ? { previousTokenSha256: previousTokenRaw }
+        : {}),
+      ...(previousExpiresAt !== undefined ? { previousExpiresAt } : {}),
+    },
+    opts.now ? { now: opts.now } : {},
+  );
+  if (settleAuth?.rotationWindowActive()) {
+    console.log('settle token rotation window active: the previous token is accepted until its configured expiry, then rejected');
+  }
   const verifier = opts.verifier ?? (await buildVerifier(config));
   const reconciler = new ReconciliationService({ repository: core.store, verifier });
 
@@ -487,6 +529,38 @@ export async function startFacilitator(
     void (async () => {
       const url = req.url ?? '/';
       const method = req.method ?? 'GET';
+
+      // Defence in depth behind the loopback bind (security hardening):
+      // a request that did not arrive on a loopback socket is
+      // refused even if the bind was somehow widened. Applied to every
+      // state-changing or verification route; the read-only metadata
+      // routes (/healthz, /supported, /payments, /payment/:id) stay
+      // unauthenticated by design — they expose no key material, no
+      // signatures, and cannot move settlement state.
+      const requireLoopbackPeer = (): boolean => {
+        if (!isLoopbackPeerAddress(req.socket.remoteAddress)) {
+          json(res, 403, { error: 'forbidden', reason: 'loopback only' });
+          return false;
+        }
+        return true;
+      };
+      // Bearer gate for the settlement surface (see buildSettleAuth).
+      // Missing/malformed → 401, wrong/expired → 403; the credential is
+      // never logged. When no token is configured (mock mode only) the
+      // gate is absent and the loopback checks above are the boundary.
+      const requireSettleAuth = (): boolean => {
+        if (!settleAuth) return true;
+        const auth = settleAuth.check(req.headers['authorization']);
+        if (!auth.ok) {
+          json(res, auth.code === 'missing' || auth.code === 'malformed' ? 401 : 403, {
+            error: 'unauthorized',
+            code: auth.code,
+            reason: `settlement requires a valid facilitator credential (${auth.code})`,
+          });
+          return false;
+        }
+        return true;
+      };
 
       if (method === 'GET' && url === '/healthz') {
         // F6: in real mode, readiness reflects the Authorization Owner live: the
@@ -504,11 +578,21 @@ export async function startFacilitator(
             network: config.network,
             canSign: signer.info().canSign,
             ownerReachable: reachable,
+            settleAuthConfigured: settleAuth !== null,
+            rotationWindowActive: settleAuth?.rotationWindowActive() ?? false,
             ...(reachable ? {} : { ownerReason: check.reason ?? 'unreachable' }),
           });
           return;
         }
-        json(res, 200, { ok: true, mode: config.mode, network: config.network, canSign: signer.info().canSign, ownerReachable: true });
+        json(res, 200, {
+          ok: true,
+          mode: config.mode,
+          network: config.network,
+          canSign: signer.info().canSign,
+          ownerReachable: true,
+          settleAuthConfigured: settleAuth !== null,
+          rotationWindowActive: settleAuth?.rotationWindowActive() ?? false,
+        });
         return;
       }
       if (method === 'GET' && url === '/supported') {
@@ -516,6 +600,8 @@ export async function startFacilitator(
         return;
       }
       if (method === 'POST' && url === '/verify') {
+        if (!requireLoopbackPeer()) return;
+        if (!requireSettleAuth()) return;
         const body = await readBody(req);
         if (!body.ok) {
           json(res, body.status, { isValid: false, invalidReason: 'invalid_request', invalidMessage: body.message });
@@ -525,6 +611,8 @@ export async function startFacilitator(
         return;
       }
       if (method === 'POST' && url === '/settle') {
+        if (!requireLoopbackPeer()) return;
+        if (!requireSettleAuth()) return;
         const body = await readBody(req);
         if (!body.ok) {
           json(res, 400, { success: false, errorReason: 'invalid_request', errorMessage: body.message, transaction: '', network: config.network });
@@ -534,6 +622,7 @@ export async function startFacilitator(
         return;
       }
       if (method === 'POST' && url === '/reconcile') {
+        if (!requireLoopbackPeer()) return;
         // Disabled ⇒ 404, exactly as if the route did not exist.
         if (!operatorAuth) {
           json(res, 404, { ok: false, reason: 'not found' });

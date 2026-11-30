@@ -9,10 +9,15 @@
   "extends": "./tsconfig.json",
   "compilerOptions": {
     "noEmit": true,
+    // Test files import `.mts` helpers
+    // (test/exact-pid-stop.mts), which needs this flag; without it
+    // every `.mts` import is TS5097. It changes nothing about what is
+    // checked — only that `.mts` sources may be imported.
+    "allowImportingTsExtensions": true,
     // Files live outside src/ (scripts/, test/), so the root's rootDir: src
     // must not apply here.
     "rootDir": "."
   },
-  "include": ["scripts/sponsor-wallet-service.mts", "test/sponsor-wallet-service-owner.test.mts"],
+  "include": ["scripts/sponsor-wallet-service.mts", "test/sponsor-wallet-service-owner.test.mts", "scripts/x402-resource-server.mts", "scripts/x402-pay.mts", "scripts/sender-wallet-verification.mts"],
   "exclude": ["node_modules", "dist"]
 }

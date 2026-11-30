@@ -27,14 +27,14 @@
  *   npx tsx scripts/sponsor-wallet-service.mts <socket> <sponsor> <network> <uid> <export-path>
  *
  * The export is read BEFORE the socket is bound. Its contents are never logged or printed.
- * The file must be owned by the service user and must not be world-readable; otherwise the
+ * The file must be owned by the service user and must be mode 0600 exactly; otherwise the
  * service refuses to start. The export's address is cross-checked against
  * FACILITATOR_SPONSOR_ADDRESS before the signer is built: a mismatched export refuses
  * startup, so the service can never sign for an account it was not configured for.
  */
 
-import { chmodSync, statSync } from 'node:fs';
-import { loadSponsorExportSigner } from '../services/facilitator/src/walletExportLoader.js';
+import { chmodSync } from 'node:fs';
+import { loadSponsorExportSigner, inspectWalletExportFile } from '../services/facilitator/src/walletExportLoader.js';
 import { createSigningService, type SigningService } from '../services/facilitator/src/signingService.js';
 import { IpcOwnerConsumeClient } from '../services/facilitator/src/ownerAuthorization.js';
 
@@ -66,21 +66,14 @@ function fromArgv(argv: string[]): Resolved | null {
 function validateExportFile(path: string): string | null {
   if (!path.startsWith('/')) return 'wallet export path must be absolute';
   if (path.split('/').includes('..')) return 'wallet export path must not traverse';
-  let st: ReturnType<typeof statSync>;
-  try {
-    st = statSync(path);
-  } catch {
-    return 'wallet export file does not exist or is not readable';
-  }
-  if (!st.isFile()) return 'wallet export path is not a regular file';
-  const mode = st.mode & 0o777;
-  if (mode & 0o004) return `wallet export file is world-readable (mode=0o${mode.toString(8)})`;
-  if (mode & 0o020) return `wallet export file is group-writable (mode=0o${mode.toString(8)})`;
-  const uid = typeof process.getuid === 'function' ? process.getuid() : null;
-  if (uid !== null && st.uid !== uid && st.uid !== 0) {
-    return 'wallet export file is not owned by the service user';
-  }
-  return null;
+  // CANONICAL strict-0600 gate: same check the loader and the
+  // facilitator startup inspector use — regular file, not a symlink, mode
+  // 0600 exactly over the full & 0o7777 bits, owned by the process user
+  // (strict equality; the old root-owner exception is removed). The
+  // loader re-checks the same gate before reading, so defense in depth
+  // holds even if this pre-check is ever bypassed.
+  const insp = inspectWalletExportFile(path);
+  return insp.ok ? null : (insp.reason ?? 'wallet export file is not deployment-ready');
 }
 
 const resolved = fromEnv(process.env) ?? fromArgv(process.argv);
