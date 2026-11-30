@@ -3,7 +3,8 @@
  *
  * Orchestrates real OS users:
  *   - owner process  : authowner (UID 997)
- *   - authorized client : ubuntu (UID 1001, group authclients)
+ *   - authorized client : ubuntu (facilitator UID, resolved at runtime;
+ *     group authclients)
  *   - unauthorized client: nobody (UID 65534)
  *
  * Verifies framing, strict validation, SO_PEERCRED authentication, durable idempotency,
@@ -26,6 +27,7 @@ import { SqliteSettlementRepository } from '../services/facilitator/src/reposito
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { stopSpawnedOwner } from './owner-stop.mts';
+import { requireFacilitatorProcess } from './os-identity.mts';
 
 const results: Array<[string, boolean, string]> = [];
 const check = (name: string, pass: boolean, detail = '') => {
@@ -37,12 +39,13 @@ const CAIP2 = 'ccd:4221332d34e1694168c2a0c0b3fd0f27';
 const SENDER = '4dWn8miA4PB7qE7mQpAPtG71JNWz5BBsNJPuq98znRF5evZg4d';
 const SPONSOR = '3whdieGHx43KKRwQYbC5pAUdmWZ61B7yreNRU9i36MtdCvajR8';
 const RECIPIENT = '4EfgogKPXiP1PZpEE4YVZkU4KYFMyvtRKCQ8JEJLdhtaPdQuT5';
-// The facilitator UID is the `ubuntu` user's UID. It defaults to 1001 but is
-// overridable: on GitHub-hosted runners UID 1001 belongs to the `runner` user,
-// so CI creates `ubuntu` with a free UID and passes it via this variable.
-// The tested property is unchanged — the owner only accepts the configured
-// facilitator UID, whatever its value is.
-const FACILITATOR_UID = Number(process.env.TEST_FACILITATOR_UID ?? 1001); // ubuntu
+// The facilitator UID is the `ubuntu` user's UID, resolved at runtime:
+// environment override first, OS lookup (`id -u ubuntu`) second. It is
+// NOT a constant: on GitHub-hosted runners UID 1001 belongs to the `runner`
+// user, so `ubuntu` gets a free UID there, and a hardcoded default would
+// authorize the wrong UID. The tested property is unchanged — the owner
+// only accepts the configured facilitator UID, whatever its value is.
+const FACILITATOR_UID = requireFacilitatorProcess('ipc-protocol'); // ubuntu
 const OWNER_USER = 'authowner';
 
 const D = (c: string) => c.repeat(64);
