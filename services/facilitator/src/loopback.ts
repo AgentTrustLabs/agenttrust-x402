@@ -1,5 +1,5 @@
 /**
- * Loopback enforcement for HTTP servers (security hardening, d52042c4).
+ * Loopback enforcement for HTTP servers (security hardening).
  *
  * The facilitator and the pairing server are single-user local services:
  * they must never be reachable from another host. The bind host is

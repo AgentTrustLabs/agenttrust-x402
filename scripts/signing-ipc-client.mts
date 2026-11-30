@@ -6,7 +6,7 @@
  *
  * The signature itself is NEVER printed: stdout is captured by test
  * harnesses and CI logs, and full signature material there is an
- * unnecessary exposure surface (security hardening, d52042c4 — the
+ * unnecessary exposure surface (security hardening — the
  * previous version printed the whole signature). The receipt carries
  * `signatureSha256` (SHA-256 of the signature hex, so a caller can
  * still assert a deterministic signature was returned) and

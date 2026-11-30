@@ -3,7 +3,7 @@
  *
  * The old stop() in test/ed25519-signing-and-fee-validation.test.mts
  * sent proc.kill('SIGTERM') to the npx handle only and waited for the
- * handle to exit. Proven by strace (audit AUDIT-MEMO.md §3): npx
+ * handle to exit. Proven by strace: npx
  * forwards SIGTERM exactly one level to sh, sh (dash) dies without
  * forwarding, so tsx + the socket-holding node leaf never receive any
  * signal, survive reparented to PPID 1, and keep the socket bound.
@@ -32,7 +32,7 @@
  * Safety: no pattern search, no group signal, no pkill/killall/pgrep
  * anywhere in this file. Every cleanup is by an exact PID this test
  * recorded itself (its own handle, snapshot, or /proc scan for its own
- * distinct ED25519STOPREG marker). Audit probe residue (21 PIDs) and
+ * distinct ED25519STOPREG marker). Earlier probe residue (21 PIDs) and
  * the 48 pre-existing sandbox orphans carry different markers
  * (t48-probe*, signing-service.mts without ED25519STOPREG) and are
  * never matched by the sweep.

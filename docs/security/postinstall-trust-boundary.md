@@ -65,8 +65,8 @@ deliberate, accepted trade-off, not an accident:
 
 `npm ci` also runs install scripts bundled inside dependency tarballs.
 `package-lock.json` marks `hasInstallScript: true` for `esbuild`,
-`fsevents`, and `protobufjs`. Their tarball scripts were not verified
-in the d52042c4 audit and are not covered by the compiler pin above.
+`fsevents`, and `protobufjs`. Their tarball scripts were not verified here
+and are not covered by the compiler pin above.
 `npm ci --ignore-scripts` skips all of them (including this repo's
 `postinstall`); a deployment that wants zero install-time code should
 use that flag and build the peercred helper explicitly.

@@ -18,7 +18,7 @@ import { signingDigestOf } from '../services/facilitator/src/signingService.js';
 import { generateOwnerAuthorizationKeyPair, ownerAuthorizationPublicKeyHex } from '../services/facilitator/src/ownerAuthorization.js';
 import { requireFacilitatorProcess } from './os-identity.mts';
 import { stopSpawnedOwner } from './owner-stop.mts';
-import { signalTreeExactSync } from './r4-exact-pid-stop.mts';
+import { signalTreeExactSync } from './exact-pid-stop.mts';
 import { recomputedEnergyOf } from './owner-authz-helper.mjs';
 import { randomUUID, createHash } from 'node:crypto';
 
@@ -100,7 +100,7 @@ const startOwner = async () => {
   // detached: the Owner runs as its own process GROUP. A signal to the
   // direct `npx` child alone never reaches the `sh → tsx → node` chain
   // beneath it, so the Owner node process survived every stop before this.
-  // R4: the stop itself is exact-PID-only (see stopProc) — `detached`
+  // The stop itself is exact-PID-only (see stopProc) — `detached`
   // is kept for signal isolation from the runner's group, never as a
   // group-signal target.
   const proc = spawn('npx', ['tsx', OWNER_SCRIPT, ownerBase, ownerSock, String(FACILITATOR_UID), String(FACILITATOR_UID)], {
@@ -196,8 +196,8 @@ const startService = async (sock: string, allowedUid: number) => {
   return { proc, ready };
 };
 
-// Stop a spawned `npx tsx` chain as a whole — by exact PID only (R4,
-// 29 Nov 2026). The old `killGroup` sent a group signal, which also hit
+// Stop a spawned `npx tsx` chain as a whole — by exact PID only.
+// The old `killGroup` sent a group signal, which also hit
 // any non-descendant sharing the chain's process group. The shared
 // helper snapshots the tree from the tracked handle, verifies the
 // service/Owner script marker in a descendant's cmdline, and signals
@@ -244,7 +244,7 @@ test('01. valid request returns fake signature (cross-process)', async () => {
   try {
     const r = await runClient(sock, FACILITATOR_UID, txFile, certFile);
     check('01. client ok', r.ok === true, r.error ?? r.signaturePrefix);
-    // Redacted receipt (security hardening, d52042c4): the client no
+    // Redacted receipt (security hardening): the client no
     // longer prints the signature. The fake signer returns
     // 'ee'.repeat(64), so the receipt must be exactly the SHA-256 of
     // that value plus its 8-char prefix — and the raw stdout must

@@ -7,7 +7,7 @@
 #
 # Fails loudly: a missing compiler or a compile error aborts the caller.
 #
-# TRUST DECISION — compiler selection (security hardening, d52042c4):
+# Compiler selection (security hardening):
 # This script runs at install time (postinstall) and its output binary is
 # later executed by the facilitator and the Owner via execFileSync to read
 # SO_PEERCRED peer credentials. Whoever controls the compiler controls that

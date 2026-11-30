@@ -156,7 +156,7 @@ const startOwner = async (crashAt = 0): Promise<Owner> => {
     `AUTHZ_DB_FILE=${join(dbDir, 'authz.db')}`, `AUTHZ_SETTLEMENT_DB_FILE=${settlementDb}`, // F1: fixtures are opt-in now; these tests authorize the seeded digests a..e.
     `AUTHZ_AUTHORIZATION_KEY_FILE=${ownerKeyFile}`,
     'npx', 'tsx', ownerScript, dbDir, sock, String(FACILITATOR_UID),
-  ], { stdio: ['ignore', 'pipe', 'pipe'], detached: true }); // B-1: own process group — stopOwner signals this group only, never a pattern search
+  ], { stdio: ['ignore', 'pipe', 'pipe'], detached: true }); // own process group — stopOwner signals this group only, never a pattern search
   let ready = false;
   const waitReady = new Promise<void>((resolve, reject) => {
     const t = setTimeout(() => reject(new Error('owner start timeout')), 40000);
@@ -184,14 +184,14 @@ const startOwner = async (crashAt = 0): Promise<Owner> => {
   return { proc, waitReady };
 };
 
-// B-1 (29 Nov 2026): the old stopOwner ran a broad pattern search for the
+// The old stopOwner ran a broad pattern search for the
 // owner script (no tmp-dir qualifier) and force-killed every matching PID
 // as root — which also matched and killed the PRODUCTION Owner (36 kills
 // on 29 Nov, 109 since 18 Nov). The replacement signals ONLY this test's
 // own spawned process group via test/owner-stop.mts. No pattern search,
 // no force-kill over pattern results anywhere in this file.
 const stopOwner = async (o: Owner) => {
-  // B-1 v2 (29 Nov 2026): cross-UID delivery — the group signal alone
+  // Cross-UID delivery — the group signal alone
   // cannot reach the uid-997 Owner chain from a uid-1001 runner
   // (per-member EPERM, silent). The helper now walks the handle-derived
   // tree and delivers to verified survivors; `expect` is the identity
@@ -420,8 +420,8 @@ console.log('\n── socket path safety ──');
 {
   await stopOwner(owner);
   // Simulate a stale socket object left behind by a crashed owner.
-  // NOTE (B-6, 29 Nov 2026): the old `touch` simulation stopped being
-  // faithful when B-1 changed stopOwner from SIGKILL to a graceful
+  // NOTE: the old `touch` simulation stopped being
+  // faithful when the owner-stop change moved stopOwner from SIGKILL to a graceful
   // SIGTERM: the owner's SIGTERM handler runs server.close(), and Node
   // unlinks the socket file on close — so the path is ABSENT after the
   // stop and `touch` creates a REGULAR file, which the owner rightly

@@ -1,5 +1,5 @@
 /**
- * R4 (29 Nov 2026) — SYNCHRONOUS exact-PID-only tree signal.
+ * SYNCHRONOUS exact-PID-only tree signal.
  *
  * The async path is test/owner-stop.mts `stopSpawnedOwner` and MUST be
  * used everywhere an `await` is possible. This module exists ONLY for
@@ -48,11 +48,11 @@
  * `getuid` is optional) — latent, because no tsconfig includes
  * test/, but it surfaces the moment the file enters the
  * `typecheck:launcher` program (CI, ci.yml), and that file must not
- * be touched in this mandate (parallel worker, read-only). The
+ * be touched here (parallel work in progress, read-only). The
  * primitives below therefore MIRROR owner-stop.mts v3 line-for-line
  * in semantics (same fields, same comparisons, same BFS bound);
  * behavioural parity between the two implementations is proven by
- * test/r4-groupkill-regression.test.mts (§02 async vs §04 sync on
+ * test/groupkill-regression.test.mts (§02 async vs §04 sync on
  * identical fixtures). If owner-stop.mts changes, update this file
  * too. The one-line fix that would allow re-unification is
  * `typeof process.getuid === 'function' ? process.getuid() : -1`

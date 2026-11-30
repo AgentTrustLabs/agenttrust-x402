@@ -145,7 +145,7 @@ type Owner = { proc: ReturnType<typeof spawn> };
 let owner: Owner | null = null;
 
 const startOwner = async (crashAt = 0): Promise<Owner> => {
-  const proc = spawn('sudo', ['-u', OWNER_USER, 'env', `AUTHZ_OWNER_LOG=${logPath}`, `AUTHZ_OWNER_PEERCRED_BIN=${peercredBin}`, `CRASH_AT=${crashAt}`, `AUTHZ_DB_FILE=${join(dbDir, 'authz.db')}`, `AUTHZ_SETTLEMENT_DB_FILE=${settlementDb}`, `AUTHZ_AUTHORIZATION_KEY_FILE=${ownerKeyFile}`, 'npx', 'tsx', ownerScript, dbDir, sock, String(FACILITATOR_UID)], { stdio: ['ignore', 'pipe', 'pipe'], detached: true }); // B-1: own process group — stopOwner signals this group only
+  const proc = spawn('sudo', ['-u', OWNER_USER, 'env', `AUTHZ_OWNER_LOG=${logPath}`, `AUTHZ_OWNER_PEERCRED_BIN=${peercredBin}`, `CRASH_AT=${crashAt}`, `AUTHZ_DB_FILE=${join(dbDir, 'authz.db')}`, `AUTHZ_SETTLEMENT_DB_FILE=${settlementDb}`, `AUTHZ_AUTHORIZATION_KEY_FILE=${ownerKeyFile}`, 'npx', 'tsx', ownerScript, dbDir, sock, String(FACILITATOR_UID)], { stdio: ['ignore', 'pipe', 'pipe'], detached: true }); // own process group — stopOwner signals this group only
   let ready = false;
   await new Promise<void>((resolve) => {
     const t = setTimeout(() => { resolve(); }, 40000);
@@ -159,7 +159,7 @@ const startOwner = async (crashAt = 0): Promise<Owner> => {
 
 const stopOwner = async () => {
   if (!owner) return;
-  // B-1 v2 (29 Nov 2026): cross-UID delivery — the group signal alone
+  // Cross-UID delivery — the group signal alone
   // cannot reach the uid-997 Owner chain from a uid-1001 runner
   // (per-member EPERM, silent). The helper now walks the handle-derived
   // tree and delivers to verified survivors; `expect` is the identity

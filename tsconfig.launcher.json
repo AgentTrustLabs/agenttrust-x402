@@ -9,8 +9,8 @@
   "extends": "./tsconfig.json",
   "compilerOptions": {
     "noEmit": true,
-    // R4 (29 Nov 2026): test files import `.mts` helpers
-    // (test/r4-exact-pid-stop.mts), which needs this flag; without it
+    // Test files import `.mts` helpers
+    // (test/exact-pid-stop.mts), which needs this flag; without it
     // every `.mts` import is TS5097. It changes nothing about what is
     // checked — only that `.mts` sources may be imported.
     "allowImportingTsExtensions": true,

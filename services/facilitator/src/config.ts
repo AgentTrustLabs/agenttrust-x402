@@ -25,7 +25,7 @@ export interface FacilitatorConfig {
    * launcher validates its policy sponsor with AccountAddress.fromBase58
    * and every request must match it. Without this knob no mock-mode
    * facilitator can ever talk to a real Owner, so the cross-process
-   * recovery path (prebroadcast W5) would be untestable. Validated as a
+   * recovery path (prebroadcast) would be untestable. Validated as a
    * Concordium account; rejected outright in real mode. Never a secret.
    */
   mockSponsorAddress: string | null;
@@ -219,7 +219,7 @@ export function loadConfig(env: Record<string, string | undefined>): Facilitator
   }
 
   const host = env['FACILITATOR_HOST'] ?? '127.0.0.1';
-  // Loopback enforcement in ALL modes (security hardening, d52042c4):
+  // Loopback enforcement in ALL modes (security hardening):
   // previously only mock mode rejected a non-loopback host, so a real
   // facilitator could be exposed on the network by one env var. The
   // facilitator is a single-user local service; a non-loopback bind is

@@ -1,7 +1,7 @@
 /**
  * owner-storage test-13 fake-Owner leak regression (30 Nov 2026).
  *
- * Root cause (B-6 run, sandbox 25cbe017): test 13 of
+ * Root cause (observed in a sandbox run): test 13 of
  * test/owner-storage-isolation.test.mts spawns its fake Owner as
  * `sudo -u ubuntu npx tsx -e <inline server>`, so the tracked handle
  * `fakeProc` is the sudo process. The old `finally` did
@@ -9,7 +9,7 @@
  * without forwarding, npm forwards a signal exactly one level to sh,
  * sh (dash) dies without forwarding, and tsx + the esbuild service +
  * the socket-holding node leaf survive reparented to PPID 1 — five
- * processes left behind (B-6: 268706 npm, 268718 sh, 268719 tsx,
+ * processes left behind (268706 npm, 268718 sh, 268719 tsx,
  * 268727 esbuild, 268737 leaf). Same wrapper-survival shape as the
  * ed25519 stop() leak (strace-proven there: the chain breaks at sh).
  *

@@ -1,5 +1,5 @@
 /**
- * Security hardening regressions (Phase C, base d52042c4).
+ * Security hardening regressions.
  *
  * One suite per hardening fix in SECURITY-FIXES.md:
  *   1. loopback enforcement (facilitator all modes + pairing launcher)

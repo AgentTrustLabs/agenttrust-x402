@@ -1,5 +1,5 @@
 /**
- * B-1 regression (29 Nov 2026) — a test teardown must kill ONLY the
+ * Owner-stop regression — a test teardown must kill ONLY the
  * processes it spawned itself.
  *
  * The old stopOwner in test/ipc-protocol.test.mts ran a broad pattern
@@ -8,7 +8,7 @@
  * 29 Nov, 109 since 18 Nov). The fixed teardown (test/owner-stop.mts)
  * signals only the tracked spawned process tree — no pattern search.
  *
- * v2 (29 Nov 2026): the group signal alone cannot cross a UID boundary
+ * v2: the group signal alone cannot cross a UID boundary
  * — from a uid-1001 runner it reaches sudo but is silently skipped for
  * the uid-997 Owner chain (per-member permission failure, kill() still
  * returns 0), and sudo's forwarding cascade stops at sh, so the tsx
@@ -20,7 +20,7 @@
  * never signalled blindly, the socket is really free afterwards, and
  * invalid targets fail safe.
  *
- * v3 (29 Nov 2026): EXACT-PID-ONLY. The group signal is gone entirely
+ * v3: EXACT-PID-ONLY. The group signal is gone entirely
  * (see test/owner-stop.mts): the helper never signals a negative PID,
  * a PGID, a SID, or a process group, so a process that shares the
  * handle's group but is not a snapshot descendant is never signalled.
@@ -35,7 +35,7 @@
  * §04y); §06 now drives the socket through the full npx chain via the
  * new fixture instead of a bare `node -e` holder.
  *
- * v3.1 / R1 (29 Nov 2026): a mid-chain PID already exiting at signal
+ * v3.1: a mid-chain PID already exiting at signal
  * time (empty cmdline, /proc state R or Z) is recorded in
  * `exitedDuringStop`, not reported as `ambiguous` — the signal is
  * still skipped exactly as before, only the classification changes.
@@ -44,7 +44,7 @@
  * assumed: 39/40 real-chain stops ambiguous pre-fix, all with
  * diff=cmdline-empty, state R/Z, zero `now === null` events (§07h).
  *
- * Fixture note (Phase 1 audit, 29 Nov 2026): the 42/45 residual was a
+ * Fixture note: the 42/45 residual was a
  * file mode, not a helper regression. The fixture file was 0660 locally
  * (umask 0007) and landed in the sandbox as 0640 after a tarball
  * re-extraction, so the uid-997 leaf crashed at startup with EACCES
@@ -162,14 +162,14 @@ const oldBroadPatternWouldMatch = (pid: number): boolean =>
 {
   const src = readFileSync(join(root, 'test', 'owner-stop.mts'), 'utf8');
   // The forbidden command names are assembled at runtime so this file
-  // itself carries no pattern-search text for a naive audit grep to trip
+  // itself carries no pattern-search text for a naive text search to trip
   // on; the check still fails if the helper ever invokes one.
   const names = ['p' + 'grep', 'p' + 'kill', 'kill' + 'all'];
   const invoked = names.some((n) => src.includes(`'${n}'`) || src.includes(`"${n}"`));
   const dashNine = String.fromCharCode(45) + '9';
   const forcedByPattern = src.includes(`['${dashNine}']`);
   // v3: the helper must contain NO negative-PID kill at all — no group
-  // signal, no PGID/SID target. (The 04g / stopw5 §02 controls below
+  // signal, no PGID/SID target. (The 04g / prebroadcast-owner-stop §02 controls below
   // use process.kill(-…) in THIS TEST FILE to demonstrate the v1
   // failure mode; the guard is on the helper source only.)
   const negativePidKill = src.includes('process.kill(-');
@@ -292,7 +292,7 @@ const uidOf = (pid: number): number => {
  * same-group non-descendant decoy). */
 const chainFixture = join(root, 'test', 'owner-stop-chain-fixture.mts');
 const spawnSudoChain = (marker: string, opts: { sockPath?: string; mode?: string } = {}) =>
-  spawn('sudo', ['-u', 'authowner', 'env', `B1REG=${marker}`, 'npx', 'tsx', chainFixture, marker, opts.sockPath ?? '-', opts.mode ?? 'plain'], {
+  spawn('sudo', ['-u', 'authowner', 'env', `OSREG=${marker}`, 'npx', 'tsx', chainFixture, marker, opts.sockPath ?? '-', opts.mode ?? 'plain'], {
     stdio: 'ignore',
     detached: true,
     cwd: root,
@@ -321,22 +321,22 @@ const waitForLeaf = async (rootPid: number, timeoutMs = 15_000): Promise<number>
 if (!sudoChainAvailable) {
   check('04. cross-UID sudo chain (SKIPPED — no passwordless sudo to authowner)', true, 'skipped: suite still proves the same-UID shape');
 } else {
-  // 04-pre. EACCES preflight (audit §5): the fixture MUST be readable
+  // 04-pre. EACCES preflight: the fixture MUST be readable
   // by authowner, or the leaf crashes at startup and the whole chain
   // exits upward — which looks exactly like a "full cascade" and breaks
   // the premise checks below for a reason that has nothing to do with
   // the helper. Fail LOUDLY here instead of mysteriously later.
   {
     const pre = spawnSync('sudo', ['-n', '-u', 'authowner', 'test', '-r', chainFixture], { stdio: 'ignore' });
-    check('04-pre. fixture is readable by authowner (EACCES preflight — see audit §5)', pre.status === 0, pre.status === 0 ? chainFixture : `${chainFixture} is NOT readable by authowner; the leaf would crash at startup and fake a cascade`);
+    check('04-pre. fixture is readable by authowner (EACCES preflight)', pre.status === 0, pre.status === 0 ? chainFixture : `${chainFixture} is NOT readable by authowner; the leaf would crash at startup and fake a cascade`);
   }
   // 04a. the helper kills the cross-UID leaf (v1 could not).
   {
-    const chain = spawnSudoChain('B1REG=XUID');
+    const chain = spawnSudoChain('OSREG=XUID');
     const leafPid = await waitForLeaf(chain.pid as number);
     check('04a. cross-UID leaf is alive before stop', leafPid > 0 && isAlive(leafPid), `leaf pid=${leafPid}`);
     check('04b. leaf really runs as a FOREIGN uid (the barrier exists)', leafPid > 0 && uidOf(leafPid) !== process.getuid(), `leaf uid=${uidOf(leafPid)} runner uid=${process.getuid()}`);
-    const res = await stopSpawnedOwner(chain, { expect: 'B1REG=XUID' });
+    const res = await stopSpawnedOwner(chain, { expect: 'OSREG=XUID' });
     check('04c. stop verified the tree (marker found in a descendant)', res.verified === true, `verified=${res.verified}`);
     // v3: the root/non-root branch collapses — on EVERY runner the leaf
     // dies by exact-PID delivery (privileged path non-root, direct path
@@ -354,7 +354,7 @@ if (!sudoChainAvailable) {
     check('04g. group-signal-alone check (SKIPPED — runner is root, v1 failure cannot reproduce)', true, 'skipped: root signals every UID');
     check('04h. sudo-handle-dead check (SKIPPED — runner is root)', true, 'skipped');
   } else {
-    const chain = spawnSudoChain('B1REG=XUID2');
+    const chain = spawnSudoChain('OSREG=XUID2');
     const leafPid = await waitForLeaf(chain.pid as number);
     try {
       process.kill(-(chain.pid as number), 'SIGTERM');
@@ -379,16 +379,16 @@ if (!sudoChainAvailable) {
   // so the decoy reparents to init (PPID 1) while KEEPING the chain's
   // PGID: in the group, but NOT in the helper's snapshot.
   {
-    const chain = spawnSudoChain('B1REG=DECOYX', { mode: 'decoy-same-group' });
+    const chain = spawnSudoChain('OSREG=DECOYX', { mode: 'decoy-same-group' });
     const leafPid = await waitForLeaf(chain.pid as number);
     await sleep(800); // intermediate bash exits; decoy reparents to init
     const snapBefore = snapshotTree(chain.pid as number);
-    const decoyPid = scanPidByCmdlinePrefix('B1REG-DECOY-SAME-GROUP-B1REG=DECOYX');
+    const decoyPid = scanPidByCmdlinePrefix('OSREG-DECOY-SAME-GROUP-OSREG=DECOYX');
     check('04x-a. same-group decoy exists, reparented to init (PPID 1)', decoyPid > 0 && ppidOf(decoyPid) === 1 && isAlive(decoyPid), `decoy pid=${decoyPid} ppid=${decoyPid > 0 ? ppidOf(decoyPid) : -1}`);
     check('04x-b. decoy shares the chain process group (PGID == sudo PID)', decoyPid > 0 && pgidOf(decoyPid) === chain.pid, `decoy pgid=${decoyPid > 0 ? pgidOf(decoyPid) : -1} chain pgid=${chain.pid}`);
     check('04x-c. decoy is NOT a snapshot descendant (not in the helper tree)', decoyPid > 0 && !snapBefore.has(decoyPid), `decoy pid=${decoyPid} snapshot-size=${snapBefore.size}`);
     check('04x-d. leaf alive before stop', leafPid > 0 && isAlive(leafPid), `leaf pid=${leafPid}`);
-    const res = await stopSpawnedOwner(chain, { expect: 'B1REG=DECOYX' });
+    const res = await stopSpawnedOwner(chain, { expect: 'OSREG=DECOYX' });
     check('04x-e. chain stops (treeDead && verified) via exact-PID delivery', res.treeDead === true && res.verified === true && leafPid > 0 && !isAlive(leafPid), `treeDead=${res.treeDead} verified=${res.verified} leaf=${leafPid}`);
     check('04x-f. SAME-GROUP DECOY IS STILL ALIVE after the exact-PID-only stop', decoyPid > 0 && isAlive(decoyPid), `decoy pid=${decoyPid}`);
     check('04x-g. no signal was sent to the decoy (it is in neither signal list)', decoyPid > 0 && !res.signaledViaSudo.includes(decoyPid) && !res.signaledDirect.includes(decoyPid), `signaledViaSudo=${res.signaledViaSudo.join(',')} signaledDirect=${res.signaledDirect.join(',')}`);
@@ -408,11 +408,11 @@ if (!sudoChainAvailable) {
   // this suite runs as root on the VM. The point is the group signal's
   // blast radius as such, which v3 removes entirely.
   {
-    const chain = spawnSudoChain('B1REG=DECOYY', { mode: 'decoy-same-group' });
+    const chain = spawnSudoChain('OSREG=DECOYY', { mode: 'decoy-same-group' });
     const leafPid = await waitForLeaf(chain.pid as number);
     await sleep(800);
     const snapBefore = snapshotTree(chain.pid as number);
-    const decoyPid = scanPidByCmdlinePrefix('B1REG-DECOY-SAME-GROUP-B1REG=DECOYY');
+    const decoyPid = scanPidByCmdlinePrefix('OSREG-DECOY-SAME-GROUP-OSREG=DECOYY');
     check('04y-a. control decoy alive before the group signal', decoyPid > 0 && isAlive(decoyPid), `decoy pid=${decoyPid}`);
     spawnSync('sudo', ['-n', 'kill', '-TERM', `-${chain.pid as number}`], { stdio: 'ignore' });
     await sleep(1500);
@@ -536,7 +536,7 @@ if (!sudoChainAvailable) {
   // helper must send NO signal at all — not even to the root handle.
   // v3: the chain stays alive on EVERY runner (v2's ungated group
   // signal killed it as root; v3 has no group signal to leak through).
-  const chainA = spawnSudoChain('B1REG=WRONG');
+  const chainA = spawnSudoChain('OSREG=WRONG');
   const leafA = await waitForLeaf(chainA.pid as number);
   const resA = await stopSpawnedOwner(chainA, { expect: 'scripts/does-not-exist-xyz.mts' });
   check('07a. wrong marker reports unverified + ambiguous', resA.verified === false && resA.ambiguous === true, `verified=${resA.verified} ambiguous=${resA.ambiguous}`);
@@ -544,12 +544,12 @@ if (!sudoChainAvailable) {
   check('07c. chain is STILL ALIVE after the wrong-marker stop (any runner)', leafA > 0 && isAlive(leafA), `leaf pid=${leafA}`);
   check('07c2. sudo handle is ALSO still alive (no signal was sent to it either)', chainA.exitCode === null && chainA.signalCode === null, `exitCode=${chainA.exitCode} signalCode=${chainA.signalCode}`);
   // Clean up with a CORRECT-marker stop (the helper itself, not a raw kill).
-  const resA2 = await stopSpawnedOwner(chainA, { expect: 'B1REG=WRONG' });
+  const resA2 = await stopSpawnedOwner(chainA, { expect: 'OSREG=WRONG' });
   check('07c3. the same chain dies with the CORRECT marker', leafA > 0 && !isAlive(leafA) && resA2.treeDead === true && resA2.verified === true, `treeDead=${resA2.treeDead} verified=${resA2.verified}`);
   // Correct marker on a fresh chain: the helper verifies and kills it.
-  const chainB = spawnSudoChain('B1REG=RIGHT');
+  const chainB = spawnSudoChain('OSREG=RIGHT');
   const leafB = await waitForLeaf(chainB.pid as number);
-  const resB = await stopSpawnedOwner(chainB, { expect: 'B1REG=RIGHT' });
+  const resB = await stopSpawnedOwner(chainB, { expect: 'OSREG=RIGHT' });
   check('07d. a fresh chain dies with the CORRECT marker', leafB > 0 && !isAlive(leafB) && resB.treeDead === true && resB.verified === true, `treeDead=${resB.treeDead} verified=${resB.verified}`);
 }
 
@@ -587,9 +587,9 @@ if (!sudoChainAvailable) {
 // comparator, and live via the wrong-marker (§07a–07c) and orphan (§05)
 // checks, which exercise the same fail-safe path end to end.
 {
-  const base = { pid: 1234, ppid: 100, pgrp: 100, session: 100, uid: 997, cmdline: 'node /x/leaf.mts B1REG', exe: '' };
+  const base = { pid: 1234, ppid: 100, pgrp: 100, session: 100, uid: 997, cmdline: 'node /x/leaf.mts OSREG', exe: '' };
   check('07g-a. identical identity matches', identityMatches({ ...base }, base), 'same fields');
-  check('07g-b. changed cmdline is rejected', !identityMatches({ ...base, cmdline: 'node /x/other.mts B1REG' }, base), 'cmdline differs');
+  check('07g-b. changed cmdline is rejected', !identityMatches({ ...base, cmdline: 'node /x/other.mts OSREG' }, base), 'cmdline differs');
   check('07g-c. changed exe is rejected', !identityMatches({ ...base, exe: '/usr/bin/node' }, base), 'exe differs');
   check('07g-d. changed ppid is rejected (reparented target)', !identityMatches({ ...base, ppid: 1 }, base), 'ppid differs (reparented)');
   check('07g-e. changed uid is rejected', !identityMatches({ ...base, uid: 1001 }, base), 'uid differs');
@@ -598,11 +598,11 @@ if (!sudoChainAvailable) {
   check('07g-h. empty cmdline never matches (unverifiable target)', !identityMatches({ ...base, cmdline: '' }, base), 'cmdline unreadable');
 }
 
-// 07h. R1: a mid-chain PID that is already exiting when its turn comes
+// 07h. Already-exiting PID: a mid-chain PID that is already exiting when its turn comes
 // is recorded in `exitedDuringStop`, NOT reported as ambiguous. Proven
-// by reproduction (r4-r1-evidence/r1/real-chain-40.log: 39/40 stops
-// ambiguous pre-fix, all AMBIGUOUS-MISMATCH with diff=cmdline-empty,
-// state R/Z, zero AMBIGUOUS-NULL; zombie-3.log 3/3): a process in
+// by reproduction (real chains: 39/40 stops ambiguous pre-fix, all
+// with diff=cmdline-empty, state R/Z, zero null-identity events;
+// 3/3 in a zombie-chain reproduction): a process in
 // do_exit (or a zombie) still has a /proc entry so isAlive is true,
 // but its cmdline is already empty, so identityMatches fails — the
 // helper correctly skips signalling it, and now classifies it as
@@ -612,15 +612,15 @@ if (!sudoChainAvailable) {
 // ambiguity is attributable (identity-unreadable only — no
 // identity-changed event may hide, given directKillFailed is empty).
 // The event itself is timing-dependent (0 or 1 per stop), so no check
-// demands exitedDuringStop be non-empty here; the R1 probe is the
+// demands exitedDuringStop be non-empty here; the already-exiting-PID probe is the
 // proof the event occurs and is classified correctly.
 if (!sudoChainAvailable) {
-  check('07h. R1 exiting-PID classification (SKIPPED — no passwordless sudo to authowner)', true, 'skipped');
+  check('07h. exiting-PID classification (SKIPPED — no passwordless sudo to authowner)', true, 'skipped');
 } else {
-  const chain = spawnSudoChain('B1REG=R1H');
+  const chain = spawnSudoChain('OSREG=EXITING');
   const leafPid = await waitForLeaf(chain.pid as number);
-  const res = await stopSpawnedOwner(chain, { expect: 'B1REG=R1H' });
-  check('07h-a. R1 stop: tree dead and verified', leafPid > 0 && res.treeDead === true && res.verified === true, `leaf pid=${leafPid} treeDead=${res.treeDead} verified=${res.verified}`);
+  const res = await stopSpawnedOwner(chain, { expect: 'OSREG=EXITING' });
+  check('07h-a. exiting-PID stop: tree dead and verified', leafPid > 0 && res.treeDead === true && res.verified === true, `leaf pid=${leafPid} treeDead=${res.treeDead} verified=${res.verified}`);
   check('07h-b. every exitedDuringStop PID was a snapshot target', res.exitedDuringStop.every((pid) => res.targets.includes(pid)), `exitedDuringStop=${res.exitedDuringStop.join(',')} targets=${res.targets.join(',')}`);
   check('07h-c. every exitedDuringStop PID is dead afterwards', res.exitedDuringStop.every((pid) => !isAlive(pid)), `exitedDuringStop=${res.exitedDuringStop.join(',')}`);
   check('07h-d. no direct delivery failed (no hidden ambiguous source)', res.directKillFailed.length === 0, `directKillFailed=${res.directKillFailed.join(',')}`);

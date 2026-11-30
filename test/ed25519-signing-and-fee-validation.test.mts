@@ -22,7 +22,7 @@ import { digestHexToArrayBuffer } from '../src/ipc/digest.js';
 import { createSdkSponsorSigner, validateSponsorContext } from '../services/facilitator/src/sdkSponsorSigner.js';
 import type { OwnerAuthorizationCertificate } from '../services/facilitator/src/ownerAuthorization.js';
 import { certFieldsForTx, issueTestCertificate, makeTestOwner, makeTestOwnerKey, ownerRepoFor, recomputedEnergyOf } from './owner-authz-helper.mts';
-import { signalTreeExactSync } from './r4-exact-pid-stop.mts';
+import { signalTreeExactSync } from './exact-pid-stop.mts';
 import { stopSpawnedOwner } from './owner-stop.mts';
 import { GrpcAccountInfoProvider } from '../services/facilitator/src/grpcAccountInfoProvider.js';
 import { makeFakeAccountInfo } from '../services/facilitator/src/senderVerifier.js';
@@ -535,7 +535,7 @@ if (!hasIpc) {
     const env = { ...process.env };
     if (key) {
       env['TEST_SIGNING_SEED_HEX'] = key.privateKeyHex;
-      // Explicit test-mode marker (security hardening, d52042c4): the
+      // Explicit test-mode marker (security hardening): the
       // launcher refuses a set TEST_SIGNING_SEED_HEX without one.
       env['AGENTTRUST_TEST_MODE'] = '1';
     }
@@ -563,7 +563,7 @@ if (!hasIpc) {
     // via stopSpawnedOwner — a handle-only SIGTERM alone only reaches
     // npx, which forwards one level to sh, and sh dies without
     // forwarding, so tsx + the socket-holding node leaf survived
-    // (audit AUDIT-MEMO.md §3, strace-proven, 4/4 leaked). rmSync
+    // (strace-proven, 4/4 leaked). rmSync
     // stays AFTER the await: needed when SIGKILL escalation kills the
     // leaf without graceful close, or the handle was already dead.
     const res = await stopSpawnedOwner(proc, { expect: serviceScript, termMs: 5000 });
@@ -745,7 +745,7 @@ if (!hasIpc) {
     });
     await stop(proc, esock);
     // ed25519-stop remediation (30 Nov 2026): E06d never called erm()
-    // — 16 empty /tmp/t48-e06d-*/ dirs were left behind (audit §8).
+    // — 16 empty /tmp/t48-e06d-*/ dirs were left behind.
     // Minimal finally cleanup; the assertion inside is unchanged.
     try {
       msg = '';
@@ -833,7 +833,7 @@ if (!hasIpc) {
 
   process.on('exit', () => {
     // Best-effort: stop the suite-scoped Owner before removing the
-    // socket/db dirs it serves from. R4 (29 Nov 2026): exact-PID-only
+    // socket/db dirs it serves from. Exact-PID-only
     // SIGTERM to the verified snapshot tree via the synchronous helper
     // — this handler cannot await the shared async helper (the event
     // loop is ending), and the old group SIGTERM also hit any

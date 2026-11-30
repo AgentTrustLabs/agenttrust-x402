@@ -1,6 +1,6 @@
 /**
- * B-1 (29 Nov 2026) — stop ONLY a test's own spawned Owner process tree.
- * v3 (29 Nov 2026): EXACT-PID-ONLY delivery — the group signal is gone.
+ * Stop ONLY a test's own spawned Owner process tree.
+ * v3: EXACT-PID-ONLY delivery — the group signal is gone.
  *
  * Replaces the old pattern-match kill: the old stopOwner in
  * test/ipc-protocol.test.mts ran a broad pattern search for
@@ -72,8 +72,7 @@
  *      never signalled — that is the point of v3, and the regression
  *      suite proves it with a reparented same-group decoy.
  *
- * R1 note (29 Nov 2026, PROVEN by reproduction — see
- * audit/security-hardening-r4-r1/FINAL-REPORT.md): a stop can report
+ * Already-exiting-PID note (proven by reproduction): a stop can report
  * `ambiguous:true` together with `treeDead:true, verified:true` when a
  * mid-chain PID is already exiting between the `isAlive` check and the
  * re-verification read: its /proc entry still exists, but its cmdline
@@ -94,7 +93,7 @@
  * never signalled. The same applies to an unverified snapshot: no
  * signal is sent at all, not even to the root handle.
  *
- * Fixture note (29 Nov 2026, proven in the Phase 1 audit): the B-1
+ * Fixture note (proven by reproduction): the owner-stop
  * regression's 42/45 residual was NOT a helper regression. The fixture
  * file `test/owner-stop-chain-fixture.mts` had mode 0660 locally
  * (umask 0007) and landed in the sandbox as 0640 after a tarball
@@ -143,13 +142,13 @@ export interface StopResult {
    * PIDs skipped at signal time because they were already exiting:
    * cmdline non-empty at snapshot, empty at re-verification, /proc
    * state Z (zombie) or R with mm released (in do_exit). Never
-   * signalled (as before); recorded here instead of `ambiguous` (R1).
+   * signalled (as before); recorded here instead of `ambiguous`.
    */
   exitedDuringStop: number[];
   /**
    * Attributable ambiguity detail, one entry per ambiguous event:
    * `<where>:<pid>:<reason>` (`deliver`/`root`, `identity-unreadable`
-   * or `identity-changed`). Empty when nothing was ambiguous (R1).
+   * or `identity-changed`). Empty when nothing was ambiguous.
    */
   ambiguousDetail: string[];
 }
@@ -237,7 +236,7 @@ export const identityMatches = (now: ProcIdentity, was: ProcIdentity): boolean =
 };
 
 /**
- * R1: a PID whose cmdline was non-empty at snapshot but is empty now,
+ * Already-exiting PID: a PID whose cmdline was non-empty at snapshot but is empty now,
  * with /proc state Z (zombie) or R-with-empty-cmdline (mm released in
  * do_exit), is already exiting — not a changed identity. It must still
  * never be signalled; it is only not called ambiguous. Any other state
@@ -486,7 +485,7 @@ export const stopSpawnedOwner = async (
         continue;
       }
       if (!identityMatches(now, was)) {
-        // R1: already exiting (empty cmdline, state Z or R) — never
+        // Already exiting (empty cmdline, state Z or R) — never
         // signalled, but not ambiguous; any other mismatch stays
         // ambiguous and is recorded with the PID and branch.
         if (isExiting(now)) {
@@ -525,7 +524,7 @@ export const stopSpawnedOwner = async (
       return;
     }
     if (!identityMatches(now, was)) {
-      // R1: see deliver() — already-exiting root is recorded, not
+      // See deliver() — already-exiting root is recorded, not
       // ambiguous; any other mismatch stays ambiguous.
       if (isExiting(now)) {
         result.exitedDuringStop.push(rootPid);

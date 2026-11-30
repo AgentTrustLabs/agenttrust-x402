@@ -1,21 +1,21 @@
 /**
- * stopW5Owner regression (29 Nov 2026) — the prebroadcast W5 Owner stop.
+ * Prebroadcast owner-stop regression — the prebroadcast Owner stop.
  *
- * The old stopW5Owner (deleted from test/prebroadcast.test.mts, same
- * mandate) signalled ONLY the tracked sudo process group and waited for
+ * The old prebroadcast owner stop (deleted from test/prebroadcast.test.mts)
+ * signalled ONLY the tracked sudo process group and waited for
  * the sudo handle to exit. From a uid-1001 runner that group signal is
  * silently EPERM-skipped for every uid-997 member of the Owner chain,
  * and sudo's forwarding cascade stops at sh — so the tsx wrapper and
  * the node Owner survived, still holding their socket, while the stop
- * reported success (sudo dead). The W5 call site now uses the shared
+ * reported success (sudo dead). The prebroadcast call site now uses the shared
  * test/owner-stop.mts v3 helper (stopSpawnedOwner, EXACT-PID-ONLY —
  * no group signal anywhere) with the absolute Owner script path as the
  * identity marker.
  *
- * This file carries its own minimal W5-chain launcher (prebroadcast
+ * This file carries its own minimal prebroadcast-chain launcher (prebroadcast
  * .test.mts is a top-level script and cannot be imported). The fixture
- * is the PROVEN minimal Owner setup from the Phase 1 live probe
- * (/tmp/stopw5-audit/probe-w5-run1.log): fresh ed25519 key (0600,
+ * is the proven minimal Owner setup from a live probe run:
+ * fresh ed25519 key (0600,
  * ownerDir 0700 chown -R authowner), empty settlement DB file (0644),
  * sockDir 0755 chown authowner, env AUTHZ_OWNER_LOG /
  * AUTHZ_OWNER_PEERCRED_BIN / AUTHZ_SPONSOR_ADDRESS / AUTHZ_NETWORK /
@@ -28,7 +28,7 @@
  * substring ONLY (cmdline contains `scripts/authz-owner.mts` plus the
  * tsx loader marker). NEVER by /proc/<pid>/exe readlink: readlink
  * fails EACCES for foreign-UID processes, which is exactly the bug
- * that made the Phase 1 probe's final VERDICT line wrong (leaf
+ * that made an earlier probe's final summary line wrong (leaf
  * undefined while the Owner was alive per /proc + socket CONNECTED).
  *
  * BASE-DIR TRAVERSAL: the Owner runs as authowner (997) and must
@@ -37,11 +37,11 @@
  * file is not readable"). The fixture chmods BASE 0777, exactly like
  * prebroadcast chmods its ws dir 0777.
  *
- * Sections (mandate items 1–8 + audit additions R2/R4/R7):
- *   01 cross-UID real W5 chain stops (R1+R2: treeDead separate from exited)
+ * Sections:
+ *   01 cross-UID real prebroadcast chain stops (treeDead separate from exited)
  *   02 negative control: the OLD group-kill logic reports exited=true
  *      while the Owner lives (documents the false assurance)
- *   03 foreign decoy outside the tree survives (B-1 §02 shape)
+ *   03 foreign decoy outside the tree survives (owner-stop §02 shape)
  *   04 detached / non-descendant process untouched
  *   05 orphan / reparented child fails safe, no wild signal
  *   06 wrong marker / identity change fails safe + double-stop guard
@@ -52,16 +52,16 @@
  *      v2 residual: a same-group non-descendant decoy used to DIE with
  *      the group signal — now it lives, and a control group signal
  *      proves it is in the group and would have died under v2)
- *   11 start-failure path does not leak (R7 / F10)
+ *   11 start-failure path does not leak
  *
  * Cross-UID sections need passwordless sudo to `authowner`; where that
  * is unavailable they SKIP (logged) instead of failing. Runner-aware
- * expectations (root vs uid 1001) follow B-1 §04g/§07c — except the
+ * expectations (root vs uid 1001) follow owner-stop §04g/§07c — except the
  * checks v3 collapsed (01h, 06c: exact-PID delivery works the same on
  * every runner, so there is no root branch any more): the sandbox
  * uid-1001 run is the decisive one — local root runs mask the flaw.
  *
- * Run: npx tsx test/stopw5owner-regression.test.mts
+ * Run: npx tsx test/prebroadcast-owner-stop-regression.test.mts
  */
 
 import { spawn, spawnSync } from 'node:child_process';
@@ -84,7 +84,7 @@ const OWNER_SCRIPT = join(root, 'scripts', 'authz-owner.mts');
 const PEERCRED_BIN = join(root, 'scripts', 'authz-peercred');
 const FAC_UID = Number(process.env.TEST_FACILITATOR_UID ?? 1001);
 const OWNER_USER = 'authowner';
-const W5_SPONSOR = '3xRV448QMiTDyeAdiS9FfzZLWFUnKqTJZ2bx2aNd44zksrSxUK';
+const PREBROADCAST_SPONSOR = '3xRV448QMiTDyeAdiS9FfzZLWFUnKqTJZ2bx2aNd44zksrSxUK';
 const CAIP2 = 'ccd:4221332d34e1694168c2a0c0b3fd0f27';
 const IS_ROOT = process.getuid() === 0;
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -197,7 +197,7 @@ const socketState = (sock: string): Promise<string> =>
     s.on('error', (e: NodeJS.ErrnoException) => { clearTimeout(t); resolve(`ERROR ${e.code}`); });
   });
 
-interface W5Fixture {
+interface PrebroadcastOwnerFixture {
   proc: ReturnType<typeof spawn>;
   base: string;
   ownerDir: string;
@@ -234,16 +234,16 @@ const waitForLeaf = async (rootPid: number, timeoutMs = 20_000): Promise<{ leaf:
 };
 
 /**
- * Minimal W5 Owner launcher — the proven fixture from the Phase 1
- * probe. `readyTimeoutMs` bounds the wait for `owner listening`;
- * on !ready it runs the F10 best-effort stop (shared helper) and then
- * throws, exactly like the fixed startW5Owner in prebroadcast.
+ * Minimal prebroadcast Owner launcher — the proven fixture from a live
+ * probe run. `readyTimeoutMs` bounds the wait for `owner listening`;
+ * on !ready it runs the best-effort stop (shared helper) and then
+ * throws, exactly like the fixed startPrebroadcastOwner in prebroadcast.
  */
-const startW5OwnerFixture = async (
+const startPrebroadcastOwnerFixture = async (
   tag: string,
   opts: { readyTimeoutMs?: number; blockSocketPath?: boolean } = {},
-): Promise<W5Fixture> => {
-  const base = mkdtempSync(join(tmpdir(), `agenttrust-stopw5reg-${process.pid}-${tag}-`));
+): Promise<PrebroadcastOwnerFixture> => {
+  const base = mkdtempSync(join(tmpdir(), `agenttrust-prebroadcast-stop-reg-${process.pid}-${tag}-`));
   const ownerDir = join(base, 'owner');
   const sockDir = join(base, 'sock');
   const settleDir = join(base, 'settle');
@@ -269,7 +269,7 @@ const startW5OwnerFixture = async (
   const env = {
     AUTHZ_OWNER_LOG: join(ownerDir, 'owner.log'),
     AUTHZ_OWNER_PEERCRED_BIN: PEERCRED_BIN,
-    AUTHZ_SPONSOR_ADDRESS: W5_SPONSOR,
+    AUTHZ_SPONSOR_ADDRESS: PREBROADCAST_SPONSOR,
     AUTHZ_NETWORK: CAIP2,
     AUTHZ_POLICY_VERSION: 'local-v1',
     AUTHZ_DB_FILE: ownerDb,
@@ -291,11 +291,11 @@ const startW5OwnerFixture = async (
   const snapshot = snapshotTree(proc.pid as number);
   trackSnapshot(snapshot);
   if (!ready) {
-    // F10: best-effort stop of the live-but-never-ready chain, then throw.
+    // Best-effort stop of the live-but-never-ready chain, then throw.
     try { await stopSpawnedOwner(proc, { expect: OWNER_SCRIPT }); } catch { /* best-effort */ }
     const after = snapshotTree(proc.pid as number);
     trackSnapshot(after);
-    const err = new Error(`W5 fixture failed to start (${tag}): ${stderr.trim().split('\n').slice(-5).join(' | ')}`);
+    const err = new Error(`Prebroadcast fixture failed to start (${tag}): ${stderr.trim().split('\n').slice(-5).join(' | ')}`);
     (err as unknown as { fixtureBase: string }).fixtureBase = base;
     throw err;
   }
@@ -321,19 +321,19 @@ const sweepTracked = (label: string) => {
 {
   const pre = readFileSync(join(root, 'test', 'prebroadcast.test.mts'), 'utf8');
   check(
-    '00a. stopW5Owner is gone from prebroadcast (no definition, no call)',
-    !pre.includes('async function stopW5Owner') && !pre.includes('await stopW5Owner('),
+    '00a. old prebroadcast owner stop is gone (no definition, no call)',
+    !pre.includes('async function stopPrebroadcastOwner') && !pre.includes('await stopPrebroadcastOwner('),
     'the deleted helper must not be defined or called',
   );
   check(
-    '00b. prebroadcast W5 stop uses the shared helper with the script marker',
+    '00b. prebroadcast stop uses the shared helper with the script marker',
     pre.includes("stopSpawnedOwner(ownerProc.proc, { expect: OWNER_SCRIPT })"),
     'call site must pass { expect: OWNER_SCRIPT }',
   );
   check(
     '00c. prebroadcast asserts the stop result (treeDead && verified)',
-    pre.includes("check('W5 owner fully stopped (tree dead, verified)'"),
-    'the W5 finally must assert treeDead && verified',
+    pre.includes("check('prebroadcast owner fully stopped (tree dead, verified)'"),
+    'the prebroadcast finally must assert treeDead && verified',
   );
   const helper = readFileSync(join(root, 'test', 'owner-stop.mts'), 'utf8');
   const names = ['p' + 'grep', 'p' + 'kill', 'kill' + 'all'];
@@ -341,16 +341,16 @@ const sweepTracked = (label: string) => {
   check('00d. shared helper invokes no pattern search and no negative-PID kill', !invoked && !helper.includes('process.kill(-') && helper.includes('export const stopSpawnedOwner'), 'helper must contain no pattern-search invocation and no process.kill(-…)');
 }
 
-// ═══ 01. cross-UID real W5 chain stops (R1 + R2) ════════════════════════
+// ═══ 01. cross-UID real prebroadcast chain stops ════════════════════════
 
 if (!sudoChainAvailable) {
-  check('01. cross-UID W5 chain (SKIPPED — no passwordless sudo to authowner)', true, 'skipped: decisive run needs the sandbox');
+  check('01. cross-UID prebroadcast chain (SKIPPED — no passwordless sudo to authowner)', true, 'skipped: decisive run needs the sandbox');
 } else {
-  const fx = await startW5OwnerFixture('s01');
+  const fx = await startPrebroadcastOwnerFixture('s01');
   try {
     const { leaf, snap } = await waitForLeaf(fx.proc.pid as number);
     trackSnapshot(snap);
-    check('01a. W5 Owner leaf is alive before stop (cmdline-identified)', leaf > 0 && isAlive(leaf), `leaf pid=${leaf}`);
+    check('01a. prebroadcast Owner leaf is alive before stop (cmdline-identified)', leaf > 0 && isAlive(leaf), `leaf pid=${leaf}`);
     check('01b. leaf really runs as a FOREIGN uid (the barrier exists)', leaf > 0 && uidOf(leaf) !== process.getuid(), `leaf uid=${uidOf(leaf)} runner uid=${process.getuid()}`);
     check('01c. socket CONNECTED before stop', (await socketState(fx.sock)) === 'CONNECTED', fx.sock);
     // The esbuild service child spawns with the leaf; wait briefly for
@@ -362,7 +362,7 @@ if (!sudoChainAvailable) {
     }
     trackSnapshot(before);
     const res = await stopSpawnedOwner(fx.proc, { expect: OWNER_SCRIPT });
-    check('01d. stop reports exited AND treeDead AND verified, separately (R2)', res.exited === true && res.treeDead === true && res.verified === true, `exited=${res.exited} treeDead=${res.treeDead} verified=${res.verified}`);
+    check('01d. stop reports exited AND treeDead AND verified, separately', res.exited === true && res.treeDead === true && res.verified === true, `exited=${res.exited} treeDead=${res.treeDead} verified=${res.verified}`);
     await sleep(300);
     const survivors = [...before.keys()].filter((p) => isAlive(p));
     check('01e. ALL chain PIDs dead per /proc after stop (sudo, npm, sh, tsx, node, esbuild)', survivors.length === 0, survivors.length ? `survivors=${survivors.join(',')}` : `${before.size} pids dead`);
@@ -382,7 +382,7 @@ if (!sudoChainAvailable) {
   sweepTracked('§01');
 }
 
-// ═══ 02. negative control: OLD group-kill logic, false assurance (R2) ═══
+// ═══ 02. negative control: OLD group-kill logic, false assurance ═══
 // The verbatim deleted logic, run in this scratch harness only: group
 // SIGTERM, wait on the sudo handle, escalate with group SIGKILL. It must
 // report exited=true while the Owner lives (non-root) — the exact false
@@ -391,13 +391,13 @@ if (!sudoChainAvailable) {
 if (!sudoChainAvailable) {
   check('02. old-logic negative control (SKIPPED — no passwordless sudo to authowner)', true, 'skipped');
 } else {
-  const fx = await startW5OwnerFixture('s02');
+  const fx = await startPrebroadcastOwnerFixture('s02');
   try {
     const { leaf, snap } = await waitForLeaf(fx.proc.pid as number);
     trackSnapshot(snap);
-    // --- verbatim old stopW5Owner body (prebroadcast.test.mts:196-214
+    // --- verbatim old prebroadcast owner-stop body (prebroadcast.test.mts:196-214
     // as deleted), with its return value captured for the assertion. ---
-    const oldStopW5Owner = async (o: { proc: ReturnType<typeof spawn> }): Promise<boolean> => {
+    const oldGroupKillStop = async (o: { proc: ReturnType<typeof spawn> }): Promise<boolean> => {
       const pid = o.proc.pid;
       if (pid !== undefined) { try { process.kill(-pid, 'SIGTERM'); } catch { o.proc.kill('SIGTERM'); } } else o.proc.kill('SIGTERM');
       const exited = await new Promise<boolean>((resolve) => {
@@ -411,7 +411,7 @@ if (!sudoChainAvailable) {
       }
       return exited;
     };
-    const exited = await oldStopW5Owner({ proc: fx.proc });
+    const exited = await oldGroupKillStop({ proc: fx.proc });
     await sleep(500);
     check('02a. OLD logic reports exited=true (sudo handle dead)', exited === true, `exited=${exited}`);
     if (IS_ROOT) {
@@ -440,7 +440,7 @@ if (!sudoChainAvailable) {
 } else {
   const decoy = spawn('bash', ['-c', 'exec -a "scripts/authz-owner.mts /tmp/decoy-not-owned" sleep 60'], { stdio: 'ignore', detached: true });
   trackedPids.add(decoy.pid as number);
-  const fx = await startW5OwnerFixture('s03');
+  const fx = await startPrebroadcastOwnerFixture('s03');
   try {
     await sleep(500);
     const decoyPid = decoy.pid as number;
@@ -481,7 +481,7 @@ if (!sudoChainAvailable) {
       check('04b. chain stop beside outsiders (SKIPPED — no passwordless sudo to authowner)', true, 'skipped');
       check('04c. outsider untouched (SKIPPED — no chain ran)', true, 'skipped');
     } else {
-      const fx = await startW5OwnerFixture('s04');
+      const fx = await startPrebroadcastOwnerFixture('s04');
       try {
         const { leaf } = await waitForLeaf(fx.proc.pid as number);
         const res = await stopSpawnedOwner(fx.proc, { expect: OWNER_SCRIPT });
@@ -508,7 +508,7 @@ if (!sudoChainAvailable) {
 if (!sudoChainAvailable) {
   check('05. orphan fail-safe (SKIPPED — no passwordless sudo to authowner)', true, 'skipped');
 } else {
-  const fx = await startW5OwnerFixture('s05');
+  const fx = await startPrebroadcastOwnerFixture('s05');
   try {
     const { leaf, snap } = await waitForLeaf(fx.proc.pid as number);
     trackSnapshot(snap);
@@ -543,7 +543,7 @@ if (!sudoChainAvailable) {
   check('06. wrong marker (SKIPPED — no passwordless sudo to authowner)', true, 'skipped');
 } else {
   // (a) Wrong expect marker.
-  const fxA = await startW5OwnerFixture('s06a');
+  const fxA = await startPrebroadcastOwnerFixture('s06a');
   try {
     const { leaf, snap } = await waitForLeaf(fxA.proc.pid as number);
     trackSnapshot(snap);
@@ -565,13 +565,13 @@ if (!sudoChainAvailable) {
   // (b) Double-stop / PGID-recycle guard: a second stop on the dead
   // handle must not signal anything (in particular not a recycled
   // PGID), and a chain spawned right after must be unaffected.
-  const fxB = await startW5OwnerFixture('s06b');
+  const fxB = await startPrebroadcastOwnerFixture('s06b');
   const { leaf: leafB } = await waitForLeaf(fxB.proc.pid as number);
   const resB1 = await stopSpawnedOwner(fxB.proc, { expect: OWNER_SCRIPT });
   check('06d. first stop kills the chain', resB1.treeDead === true && leafB > 0 && !isAlive(leafB), `treeDead=${resB1.treeDead} leaf=${leafB}`);
   const resB2 = await stopSpawnedOwner(fxB.proc, { expect: OWNER_SCRIPT });
   check('06e. second stop on the dead handle is a silent no-op (no signal, no throw)', resB2.exited === true && resB2.signaledViaSudo.length === 0 && resB2.signaledDirect.length === 0 && resB2.ambiguous === true, `exited=${resB2.exited} signaledViaSudo=${resB2.signaledViaSudo.join(',')} signaledDirect=${resB2.signaledDirect.join(',')} ambiguous=${resB2.ambiguous}`);
-  const fxC = await startW5OwnerFixture('s06c');
+  const fxC = await startPrebroadcastOwnerFixture('s06c');
   try {
     const { leaf: leafC } = await waitForLeaf(fxC.proc.pid as number);
     check('06f. a chain spawned after the double-stop is alive (recycled PGID not hit)', leafC > 0 && isAlive(leafC), `leaf pid=${leafC}`);
@@ -589,7 +589,7 @@ if (!sudoChainAvailable) {
 if (!sudoChainAvailable) {
   check('07. stale socket (SKIPPED — no passwordless sudo to authowner)', true, 'skipped');
 } else {
-  const fx = await startW5OwnerFixture('s07');
+  const fx = await startPrebroadcastOwnerFixture('s07');
   try {
     const { leaf } = await waitForLeaf(fx.proc.pid as number);
     check('07a. socket CONNECTED while the Owner lives', (await socketState(fx.sock)) === 'CONNECTED', fx.sock);
@@ -630,7 +630,7 @@ if (!sudoChainAvailable) {
 if (!sudoChainAvailable) {
   check('09. permission failure (SKIPPED — no passwordless sudo to authowner)', true, 'skipped');
 } else {
-  const fx = await startW5OwnerFixture('s09');
+  const fx = await startPrebroadcastOwnerFixture('s09');
   try {
     const { leaf } = await waitForLeaf(fx.proc.pid as number);
     // (a) The liveness lie, demonstrated: kill(pid,0) throws EPERM for
@@ -738,43 +738,43 @@ sweepTracked('§09');
   sweepTracked('§10-control');
 }
 
-// ═══ 11. start-failure path does not leak (R7 / F10) ════════════════════
+// ═══ 11. start-failure path does not leak ════════════════════════════
 
 if (!sudoChainAvailable) {
   check('11. start-failure no-leak (SKIPPED — no passwordless sudo to authowner)', true, 'skipped');
 } else {
   // (a) Blocking non-socket file at the socket path: the Owner cannot
-  // bind, ready never arrives, the F10 stop runs, the throw lands —
+  // bind, ready never arrives, the best-effort stop runs, the throw lands —
   // and no chain process may survive the throw.
   let threwA = false;
   let baseA = '';
   try {
-    const fx = await startW5OwnerFixture('s11a', { blockSocketPath: true });
+    const fx = await startPrebroadcastOwnerFixture('s11a', { blockSocketPath: true });
     baseA = fx.base; // unreachable on the throw path; kept for cleanup
     check('11a. blocked-socket start throws (ready failure)', false, 'start unexpectedly succeeded');
   } catch (e) {
     threwA = true;
     baseA = (e as unknown as { fixtureBase?: string }).fixtureBase ?? '';
-    const stragglers = scanPidsWithCmdline('stopw5reg-');
+    const stragglers = scanPidsWithCmdline('prebroadcast-stop-reg-');
     check('11a. blocked-socket start throws (ready failure)', threwA, 'start must throw');
     check('11b. no chain process survives the failed start (cmdline scan)', stragglers.length === 0, stragglers.length ? `stragglers=${stragglers.join(',')}` : 'none');
   }
   if (baseA) cleanupBase(baseA);
   // (b) Live chain that never reports ready: spawn a valid chain and
-  // run the F10 best-effort stop ~300 ms in — sudo is provably still
+  // run the best-effort stop ~300 ms in — sudo is provably still
   // alive (npx startup takes seconds) and ready has not arrived —
   // then assert no chain process survives.
   let threwB = false;
   let baseB = '';
   try {
-    const fxB = await startW5OwnerFixture('s11b', { readyTimeoutMs: 300 });
+    const fxB = await startPrebroadcastOwnerFixture('s11b', { readyTimeoutMs: 300 });
     baseB = fxB.base;
-    check('11c. live-but-never-ready chain: F10 stop ran and the start threw', false, 'start unexpectedly succeeded within 300 ms');
+    check('11c. live-but-never-ready chain: best-effort stop ran and the start threw', false, 'start unexpectedly succeeded within 300 ms');
   } catch (e) {
     threwB = true;
     baseB = (e as unknown as { fixtureBase?: string }).fixtureBase ?? '';
-    check('11c. live-but-never-ready chain: F10 stop ran and the start threw', threwB, 'fixture threw after the best-effort stop');
-    const stragglers = scanPidsWithCmdline('stopw5reg-');
+    check('11c. live-but-never-ready chain: best-effort stop ran and the start threw', threwB, 'fixture threw after the best-effort stop');
+    const stragglers = scanPidsWithCmdline('prebroadcast-stop-reg-');
     check('11d. no chain process survives the never-ready start', stragglers.length === 0, stragglers.length ? `stragglers=${stragglers.join(',')}` : 'none');
   }
   if (baseB) cleanupBase(baseB);
@@ -786,5 +786,5 @@ if (!sudoChainAvailable) {
 sweepTracked('whole file (final)');
 
 const failed = results.filter((r) => !r[1]).length;
-console.log(`\nstopw5owner-regression: ${results.length - failed}/${results.length} passed, ${failed} failed`);
+console.log(`\nprebroadcast-owner-stop-regression: ${results.length - failed}/${results.length} passed, ${failed} failed`);
 process.exit(failed ? 1 : 0);

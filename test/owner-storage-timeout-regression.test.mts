@@ -1,7 +1,7 @@
 /**
  * owner-storage timeout & startup cleanup regression (30 Nov 2026).
  *
- * Residual R1 of the test-13 mandate: the watchdog `run()` and the
+ * Residual issue from the test-13 fix: the watchdog `run()` and the
  * three startup probes in test/owner-storage-isolation.test.mts still
  * killed only the tracked wrapper on timeout. A timed-out chain is
  * `npx -> sh -> tsx -> (esbuild + node leaf)` (plus a sudo layer for

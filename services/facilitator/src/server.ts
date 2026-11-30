@@ -367,7 +367,7 @@ export async function startFacilitator(
             ledgerPath: config.submitLedgerPath,
             network: config.network,
             // same mock-sponsor override as the plain mock
-            // signer below (W5's recovery process counts submissions
+            // signer below (the prebroadcast recovery process counts submissions
             // through the ledger, so it takes this branch).
             ...(config.mockSponsorAddress ? { placeholderAddress: config.mockSponsorAddress } : {}),
             ...(config.processLabel ? { label: config.processLabel } : {}),
@@ -377,7 +377,7 @@ export async function startFacilitator(
             network: config.network,
             // mock-mode test hook (see config): lets a mock-mode
             // facilitator present a valid sponsor address so a real Owner
-            // can authorize its simulated settlements (prebroadcast W5).
+            // can authorize its simulated settlements (prebroadcast).
             // Unset, the mock signer derives its own placeholder as before.
             ...(config.mockSponsorAddress ? { placeholderAddress: config.mockSponsorAddress } : {}),
             ...(behaviour ? { behaviour } : {}),
@@ -498,8 +498,7 @@ export async function startFacilitator(
     },
     opts.now ? { now: opts.now } : {},
   );
-  // Bearer gate for POST /settle and POST /verify (security hardening,
-  // d52042c4; see buildSettleAuth for the design note). Real mode
+  // Bearer gate for POST /settle and POST /verify (security hardening; see buildSettleAuth for the design note). Real mode
   // requires the token; mock mode enforces it only when configured.
   // The previous-token pair comes from the environment directly
   // (FACILITATOR_SETTLE_TOKEN_PREVIOUS_SHA256 /
@@ -531,8 +530,8 @@ export async function startFacilitator(
       const url = req.url ?? '/';
       const method = req.method ?? 'GET';
 
-      // Defence in depth behind the loopback bind (security hardening,
-      // d52042c4): a request that did not arrive on a loopback socket is
+      // Defence in depth behind the loopback bind (security hardening):
+      // a request that did not arrive on a loopback socket is
       // refused even if the bind was somehow widened. Applied to every
       // state-changing or verification route; the read-only metadata
       // routes (/healthz, /supported, /payments, /payment/:id) stay

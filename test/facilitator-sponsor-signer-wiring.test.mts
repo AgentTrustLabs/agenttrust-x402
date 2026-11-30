@@ -68,7 +68,7 @@ const realEnv = (over: Record<string, string> = {}) => ({
   FACILITATOR_SIGNING_SERVICE_UID: String(SVC_UID),
   FACILITATOR_AUTHZ_SOCKET: '/tmp/t46-authz.sock',
   // Real-mode facilitators require a settle bearer token (security
-  // hardening, d52042c4); this fixture token stands in for the
+  // hardening); this fixture token stands in for the
   // operator-configured shared secret.
   FACILITATOR_SETTLE_TOKEN_SHA256: hashOperatorToken('test-settle-token'),
   ...over,
@@ -574,7 +574,7 @@ if (!hasIpc) {
     return proc;
   };
 
-  /** R4 (29 Nov 2026): exact-PID-only stop via the shared helper.
+  /** Exact-PID-only stop via the shared helper.
    * The old group SIGTERM/SIGKILL also hit any non-descendant sharing
    * the service's process group. The helper snapshots the tree from
    * the tracked handle, verifies the service script marker, and
@@ -668,7 +668,7 @@ if (!hasIpc) {
     return proc;
   };
   const stopOwner = async (proc: ReturnType<typeof spawn>) => {
-    // R4 (29 Nov 2026): exact-PID-only stop via the shared helper
+    // Exact-PID-only stop via the shared helper
     // (was group SIGTERM with no SIGKILL escalation). The helper
     // verifies the Owner script marker and signals verified exact
     // PIDs only, escalating to SIGKILL after the same 5 s grace when

@@ -29,18 +29,18 @@
 // tarball re-extraction, so the uid-997 leaf crashed at startup with
 // EACCES opening it and the whole chain exited upward — which looked
 // exactly like a "full cascade" and broke the 04d/04g/07c premise
-// checks (29 Nov 2026, proven in the Phase 1 audit). The regression
+// checks (proven by reproduction). The regression
 // suite preflights readability by authowner before spawning.
 import { createServer } from 'node:net';
 import { spawn } from 'node:child_process';
 
-const marker = process.argv[2] ?? 'B1REG';
+const marker = process.argv[2] ?? 'OSREG';
 const sockPath = process.argv[3] ?? '-';
 const mode = process.argv[4] ?? 'plain';
 
 if (sockPath !== '-') {
   const server = createServer((c) => {
-    c.end('b1-fixture');
+    c.end('owner-stop-fixture');
   });
   // A bind failure must not crash the leaf (that would mimic the old
   // EACCES cascade); the TEST asserts the bind separately and fails
@@ -53,7 +53,7 @@ if (sockPath !== '-') {
 
 if (mode === 'decoy-same-group') {
   // Intermediate bash backgrounds the decoy and exits immediately.
-  spawn('bash', ['-c', `exec -a "B1REG-DECOY-SAME-GROUP-${marker}" sleep 120 &`], {
+  spawn('bash', ['-c', `exec -a "OSREG-DECOY-SAME-GROUP-${marker}" sleep 120 &`], {
     stdio: 'ignore',
   });
 }

@@ -36,7 +36,7 @@ if (!socketPath || !sponsor || !network || !allowedUidRaw) {
 }
 const allowedUid = Number(allowedUidRaw);
 
-// TEST_SIGNING_SEED_HEX gate (security hardening, d52042c4): a real
+// TEST_SIGNING_SEED_HEX gate (security hardening): a real
 // Ed25519 seed must never be activated outside an explicitly-marked
 // test mode. The seed is test-fixture key material, but the signer it
 // enables is real — if this launcher ever ran in production with the

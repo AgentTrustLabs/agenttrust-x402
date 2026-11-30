@@ -110,7 +110,7 @@ const SIGNING_UID = uidOf('authsigner') as number;
 // (async fn, or a setTimeout callback inside a Promise executor that
 // can await before resolving), so the async helper is used
 // everywhere; the sync helper signalTreeExactSync
-// (test/r4-exact-pid-stop.mts) is reserved for sync-only contexts
+// (test/exact-pid-stop.mts) is reserved for sync-only contexts
 // (process.on('exit')) and is NOT needed here.
 const run = (cmd: string, args: string[], as?: string, timeout = 30000) =>
   new Promise<{ code: number; stdout: string; stderr: string }>((resolve) => {
@@ -302,7 +302,7 @@ const startOwner = async (dir: string, sockPath: string, crashAt = 0): Promise<O
   return { proc };
 };
 const stopOwner = async (o: OwnerProc) => {
-  // R4 (29 Nov 2026): exact-PID-only stop via the shared helper
+  // Exact-PID-only stop via the shared helper
   // (owner-stop.mts v3). The old group SIGTERM/SIGKILL also hit any
   // non-descendant sharing the sudo child's process group. The helper
   // snapshots the tree from the tracked handle, verifies the Owner
@@ -706,7 +706,7 @@ test('13. signing service rejects an Owner IPC peer with the wrong UID', async (
     // the sudo handle killed sudo only; sudo dies without forwarding, npm forwards
     // SIGTERM one level to sh, sh (dash) dies without forwarding, and
     // tsx + esbuild + the socket-holding node leaf survive reparented
-    // to PPID 1 (B-6 run: 268706 npm, 268718 sh, 268719 tsx, 268727
+    // to PPID 1 (observed run: 268706 npm, 268718 sh, 268719 tsx, 268727
     // esbuild, 268737 leaf — same wrapper-survival shape as the
     // ed25519 stop() leak). `stopSpawnedOwner` snapshots the
     // handle-derived tree, verifies the marker, and signals verified
@@ -714,7 +714,7 @@ test('13. signing service rejects an Owner IPC peer with the wrong UID', async (
     // escalation only to still-alive verified PIDs — no group kill.
     // Call-site choice: this finally runs inside an async test fn, so
     // await IS possible — the async helper is used. The sync helper
-    // `signalTreeExactSync` (test/r4-exact-pid-stop.mts) is reserved
+    // `signalTreeExactSync` (test/exact-pid-stop.mts) is reserved
     // for sync-only contexts (process.on('exit')) and is NOT used here.
     // `expect: fakeSock` — the full socket path is interpolated into
     // the -e source, so it appears verbatim in the cmdline of every

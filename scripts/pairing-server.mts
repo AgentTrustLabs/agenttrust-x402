@@ -46,7 +46,7 @@ import { AgentRegistryMcp } from '../src/registry/mcpClient.js';
 import { isLoopbackHost, isLoopbackPeerAddress } from '../services/facilitator/src/loopback.js';
 
 const HOST = process.env.AGENTTRUST_PAIRING_HOST ?? '127.0.0.1';
-// Loopback enforcement (security hardening, d52042c4): the pairing
+// Loopback enforcement (security hardening): the pairing
 // server is a single-user local service — the same rule the facilitator
 // enforces in all modes. A non-loopback bind is a startup error, before
 // any network I/O or node verification happens.

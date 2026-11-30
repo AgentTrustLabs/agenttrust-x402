@@ -104,7 +104,7 @@ const startOwner = (maxEnergy: string, crashAt = 0): Promise<Owner> =>
     });
   });
 const stopOwner = async (o: Owner) => {
-  // R4 (29 Nov 2026): exact-PID-only stop via the shared helper
+  // Exact-PID-only stop via the shared helper
   // (owner-stop.mts v3). The old group SIGTERM/SIGKILL also hit any
   // non-descendant sharing the `npx` child's process group. The
   // helper snapshots the tree from the tracked handle, verifies the

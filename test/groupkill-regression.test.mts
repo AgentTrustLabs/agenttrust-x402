@@ -1,5 +1,5 @@
 /**
- * R4 group-kill regression (29 Nov 2026).
+ * Group-kill regression.
  *
  * Proves the remediated stop patterns in the sibling suites never
  * signal a process group:
@@ -15,10 +15,10 @@
  *   deliberate; see the §05 header.)
  *
  * Fixtures are synthetic `sleep` chains only, with the distinct
- * marker prefix R4REG, so leak sweeps never confuse them with the
- * parallel R1 worker's R1PROBE markers or the B-1/W5 fixtures.
+ * marker prefix GKREG, so leak sweeps never confuse them with other
+ * suites' fixture markers.
  *
- * Run standalone: npx tsx test/r4-groupkill-regression.test.mts
+ * Run standalone: npx tsx test/groupkill-regression.test.mts
  * Exit 0 when every check passes, 1 otherwise.
  */
 
@@ -32,7 +32,7 @@ import {
   procIdentity,
   processGroupId,
 } from './owner-stop.mts';
-import { signalTreeExactSync } from './r4-exact-pid-stop.mts';
+import { signalTreeExactSync } from './exact-pid-stop.mts';
 
 const results: Array<[string, boolean, string]> = [];
 const check = (name: string, pass: boolean, detail = '') => {
@@ -53,14 +53,14 @@ const ppidOf = (pid: number): number => {
   return ident === null ? -1 : ident.ppid;
 };
 
-/** PIDs whose cmdline contains the R4REG marker (excluding this process). */
-const scanR4Reg = (): number[] => {
+/** PIDs whose cmdline contains the GKREG marker (excluding this process). */
+const scanGkReg = (): number[] => {
   const out: number[] = [];
   for (const name of readdirSync('/proc')) {
     if (!/^\d+$/.test(name)) continue;
     const pid = Number(name);
     if (pid === process.pid) continue;
-    if (cmdlineOf(pid).includes('R4REG')) out.push(pid);
+    if (cmdlineOf(pid).includes('GKREG')) out.push(pid);
   }
   return out;
 };
@@ -73,12 +73,12 @@ const scanR4Reg = (): number[] => {
  * processes their marker argv[0] so the marker is in the cmdline.
  */
 const spawnChain = (tag: string, decoy: boolean) => {
-  const leaf = `R4REG-${tag}-LEAF`;
+  const leaf = `GKREG-${tag}-LEAF`;
   const script = decoy
-    ? `bash -c 'exec -a "R4REG-${tag}-DECOY" sleep 120 &' ; exec -a "${leaf}" sleep 120 & wait`
+    ? `bash -c 'exec -a "GKREG-${tag}-DECOY" sleep 120 &' ; exec -a "${leaf}" sleep 120 & wait`
     : `exec -a "${leaf}" sleep 120 & wait`;
   const proc = spawn('bash', ['-c', script], { stdio: 'ignore', detached: true });
-  return { proc, leaf, decoyMarker: `R4REG-${tag}-DECOY` };
+  return { proc, leaf, decoyMarker: `GKREG-${tag}-DECOY` };
 };
 
 /** Wait until a non-root snapshot descendant carries `marker`. */
@@ -107,11 +107,11 @@ const scanPidByMarker = (marker: string): number => {
 
 /**
  * Defensive exact-PID cleanup for a fixture PID: signal only when the
- * live cmdline still carries the R4REG marker (identity re-verified
+ * live cmdline still carries the GKREG marker (identity re-verified
  * immediately before the signal, never a group, never by name alone).
  */
 const cleanupExact = (pid: number): void => {
-  if (pid > 0 && isAlive(pid) && cmdlineOf(pid).includes('R4REG')) {
+  if (pid > 0 && isAlive(pid) && cmdlineOf(pid).includes('GKREG')) {
     try {
       process.kill(pid, 'SIGKILL');
     } catch {
@@ -132,7 +132,7 @@ const cleanupExact = (pid: number): void => {
     'test/sponsor-wallet-service-owner.test.mts',
     'test/ed25519-signing-and-fee-validation.test.mts',
     'scripts/verify-authz-owner.mts',
-    'test/r4-exact-pid-stop.mts',
+    'test/exact-pid-stop.mts',
   ];
   let clean = true;
   let detail = '';
@@ -150,7 +150,7 @@ const cleanupExact = (pid: number): void => {
   // helper — owner-stop.mts:421 has a latent strict error
   // (`process.getuid()` unguarded) that CI's typecheck:launcher
   // surfaces; the sync helper is self-contained for exactly this
-  // reason (see test/r4-exact-pid-stop.mts header). If that line is
+  // reason (see test/exact-pid-stop.mts header). If that line is
   // ever guarded, this check may be dropped and the test re-unified
   // on stopSpawnedOwner.
   const sponsorSrc = readFileSync(join(root, 'test/sponsor-wallet-service-owner.test.mts'), 'utf8');
@@ -171,7 +171,7 @@ const cleanupExact = (pid: number): void => {
   check('02e. handle exited', proc.exitCode !== null || proc.signalCode !== null, `exitCode=${proc.exitCode} signalCode=${proc.signalCode}`);
   check('02f. leaf was signalled by exact PID', leafPid > 0 && (res.signaledDirect.includes(leafPid) || res.signaledViaSudo.includes(leafPid)), `signaledDirect=${res.signaledDirect.join(',')} signaledViaSudo=${res.signaledViaSudo.join(',')}`);
   await sleep(300);
-  check('02g. no R4REG process remains from §02', scanR4Reg().length === 0, `remaining=${scanR4Reg().join(',')}`);
+  check('02g. no GKREG process remains from §02', scanGkReg().length === 0, `remaining=${scanGkReg().join(',')}`);
 }
 
 // ═══ §03. (a) a non-descendant in the SAME process group is not hit ═══
@@ -205,7 +205,7 @@ const cleanupExact = (pid: number): void => {
   const rootPid = proc.pid as number;
   const leafPid = await waitForLeaf(rootPid, leaf);
   check('04a. chain leaf alive before wrong-marker stop', leafPid > 0 && isAlive(leafPid), `leaf pid=${leafPid}`);
-  const wrong = await stopSpawnedOwner(proc, { expect: 'R4REG-NO-SUCH-MARKER', termMs: 2_000 });
+  const wrong = await stopSpawnedOwner(proc, { expect: 'GKREG-NO-SUCH-MARKER', termMs: 2_000 });
   check('04b. wrong-marker stop is unverified and sends no signal', wrong.verified === false && wrong.signaledViaSudo.length === 0 && wrong.signaledDirect.length === 0, `verified=${wrong.verified} signaledViaSudo=${wrong.signaledViaSudo.join(',')} signaledDirect=${wrong.signaledDirect.join(',')}`);
   check('04c. chain is STILL ALIVE after the wrong-marker stop', leafPid > 0 && isAlive(leafPid) && (proc.exitCode === null && proc.signalCode === null), `leaf pid=${leafPid}`);
   const right = await stopSpawnedOwner(proc, { expect: leaf, termMs: 5_000 });
@@ -217,7 +217,7 @@ const cleanupExact = (pid: number): void => {
   const rootPid = proc.pid as number;
   const leafPid = await waitForLeaf(rootPid, leaf);
   check('04e. chain leaf alive before wrong-marker sync stop', leafPid > 0 && isAlive(leafPid), `leaf pid=${leafPid}`);
-  const wrong = signalTreeExactSync(rootPid, 'R4REG-NO-SUCH-MARKER', 'SIGTERM');
+  const wrong = signalTreeExactSync(rootPid, 'GKREG-NO-SUCH-MARKER', 'SIGTERM');
   check('04f. wrong-marker sync stop is unverified and sends no signal', wrong.verified === false && wrong.signaledViaSudo.length === 0 && wrong.signaledDirect.length === 0, `verified=${wrong.verified} signaledDirect=${wrong.signaledDirect.join(',')}`);
   check('04g. chain is STILL ALIVE after the wrong-marker sync stop', leafPid > 0 && isAlive(leafPid), `leaf pid=${leafPid}`);
   const snapBefore = snapshotTree(rootPid);
@@ -231,7 +231,7 @@ const cleanupExact = (pid: number): void => {
     cleanupExact(rootPid);
     await sleep(300);
   }
-  check('04j. no R4REG process remains from §04', scanR4Reg().length === 0, `remaining=${scanR4Reg().join(',')}`);
+  check('04j. no GKREG process remains from §04', scanGkReg().length === 0, `remaining=${scanGkReg().join(',')}`);
 }
 
 // ═══ §05. CONTROL: a group signal DOES kill the same-group decoy ═══
@@ -259,19 +259,19 @@ const cleanupExact = (pid: number): void => {
   cleanupExact(decoyPid);
   cleanupExact(leafPid);
   await sleep(300);
-  check('05e. no R4REG process remains from §05', scanR4Reg().length === 0, `remaining=${scanR4Reg().join(',')}`);
+  check('05e. no GKREG process remains from §05', scanGkReg().length === 0, `remaining=${scanGkReg().join(',')}`);
 }
 
 // ═══ §06. (d) no fixture processes leak after a normal run ═══
 
 {
-  const remaining = scanR4Reg();
-  check('06a. no R4REG fixture process is alive at the end of the run', remaining.length === 0, `remaining=${remaining.join(',')}`);
+  const remaining = scanGkReg();
+  check('06a. no GKREG fixture process is alive at the end of the run', remaining.length === 0, `remaining=${remaining.join(',')}`);
   // A second sweep after a short settle, excluding this process itself
-  // (scanR4Reg already excludes it) — catches slow exits.
+  // (scanGkReg already excludes it) — catches slow exits.
   await sleep(500);
-  const remaining2 = scanR4Reg();
-  check('06b. re-sweep after settle still finds no R4REG process', remaining2.length === 0, `remaining=${remaining2.join(',')}`);
+  const remaining2 = scanGkReg();
+  check('06b. re-sweep after settle still finds no GKREG process', remaining2.length === 0, `remaining=${remaining2.join(',')}`);
 }
 
 // ═══ runner ═══
@@ -279,7 +279,7 @@ const cleanupExact = (pid: number): void => {
 {
   const passed = results.filter(([, ok]) => ok).length;
   const failed = results.length - passed;
-  console.log(`\nr4-groupkill-regression: ${passed}/${results.length} passed, ${failed} failed`);
+  console.log(`\ngroupkill-regression: ${passed}/${results.length} passed, ${failed} failed`);
   if (failed > 0) {
     for (const [name, ok, detail] of results) {
       if (!ok) console.log(`FAILED: ${name} — ${detail}`);

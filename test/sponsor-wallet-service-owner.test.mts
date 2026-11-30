@@ -46,7 +46,7 @@ import {
   type OwnerAuthorizationFields,
 } from '../services/facilitator/src/ownerAuthorization.js';
 import { loadSponsorExportSigner } from '../services/facilitator/src/walletExportLoader.js';
-import { signalTreeExactSync } from './r4-exact-pid-stop.mts';
+import { signalTreeExactSync } from './exact-pid-stop.mts';
 import {
   createSigningService,
   signingDigestOf,
@@ -144,7 +144,7 @@ function certFieldsForTx(tx: Record<string, unknown>): OwnerAuthorizationFields 
   };
 }
 
-// ── process helpers (detached spawn + exact-PID-only stop, R4 29 Nov 2026:
+// ── process helpers (detached spawn + exact-PID-only stop:
 // SIGTERM to the npx wrapper alone never reaches the node grandchild, so
 // the stop must reach the whole chain — but NEVER by group signal, which
 // would also hit any non-descendant sharing the group. Stops here go
@@ -157,8 +157,8 @@ function certFieldsForTx(tx: Record<string, unknown>): OwnerAuthorizationFields 
 // strict error (`process.getuid()` unguarded, owner-stop.mts:421, vs
 // @types/node 26 where `getuid` is optional) which CI's
 // `typecheck:launcher` surfaces the moment it enters that program,
-// and owner-stop.mts must not be touched in this mandate (parallel
-// worker, read-only). The sync helper is self-contained for exactly
+// and owner-stop.mts must not be touched here (parallel work in
+// progress, read-only). The sync helper is self-contained for exactly
 // this reason — see its header. Re-unify on `stopSpawnedOwner` once
 // owner-stop.mts:421 is guarded.) ────────────────────────────────────────
 interface Spawned {
@@ -209,7 +209,7 @@ async function waitListening(s: Spawned, timeoutMs = 30_000): Promise<boolean> {
 
 async function stopLauncher(s: Spawned): Promise<number | null> {
   if (s.proc.exitCode !== null || s.proc.signalCode !== null) return s.proc.exitCode;
-  // R4: exact-PID-only stop via the synchronous helper — SIGTERM to the
+  // Exact-PID-only stop via the synchronous helper — SIGTERM to the
   // verified snapshot tree (deepest first, npx wrapper last), SIGKILL
   // after the same 5 s grace only to still-verified exact PIDs, from
   // the one pre-signal snapshot (so a wrapper that dies on SIGTERM

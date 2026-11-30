@@ -98,7 +98,7 @@ void settlementHolder;
 
 const ownerScript = join(process.cwd(), 'scripts/authz-owner.mts');
 const peercredBin = join(process.cwd(), 'scripts/authz-peercred');
-const owner = spawn('sudo', ['-u', OWNER_USER, 'env', `AUTHZ_OWNER_LOG=${logPath}`, `AUTHZ_OWNER_PEERCRED_BIN=${peercredBin}`, `AUTHZ_DB_FILE=${join(dbDir, 'authz.db')}`, `AUTHZ_SETTLEMENT_DB_FILE=${settlementDb}`, `AUTHZ_AUTHORIZATION_KEY_FILE=${ownerKeyFile}`, 'npx', 'tsx', ownerScript, dbDir, sock, String(FACILITATOR_UID)], { stdio: ['ignore', 'pipe', 'pipe'], detached: true }); // B-1: own process group — teardown signals this group only
+const owner = spawn('sudo', ['-u', OWNER_USER, 'env', `AUTHZ_OWNER_LOG=${logPath}`, `AUTHZ_OWNER_PEERCRED_BIN=${peercredBin}`, `AUTHZ_DB_FILE=${join(dbDir, 'authz.db')}`, `AUTHZ_SETTLEMENT_DB_FILE=${settlementDb}`, `AUTHZ_AUTHORIZATION_KEY_FILE=${ownerKeyFile}`, 'npx', 'tsx', ownerScript, dbDir, sock, String(FACILITATOR_UID)], { stdio: ['ignore', 'pipe', 'pipe'], detached: true }); // own process group — teardown signals this group only
 let ownerErr = '';
 let ready = false;
 owner.stderr.on('data', (c) => (ownerErr += c));
@@ -156,7 +156,7 @@ try {
   check('07. re-authorize is refused (no second approval)', reauth.outcome === 'rejected', `${reauth.outcome}/${reauth.reason}`);
   eq(reauth.reason, 'authorization_already_recorded', 'durable gate refused');
 } finally {
-  // B-1 v2 (29 Nov 2026): cross-UID delivery — the group signal alone
+  // Cross-UID delivery — the group signal alone
   // cannot reach the uid-997 Owner chain from a uid-1001 runner
   // (per-member EPERM, silent). The helper now walks the handle-derived
   // tree and delivers to verified survivors; `expect` is the identity

@@ -164,7 +164,7 @@ export function hashOperatorToken(token: string): string {
 }
 
 /**
- * Bearer gate for POST /settle and POST /verify (security hardening, d52042c4).
+ * Bearer gate for POST /settle and POST /verify (security hardening).
  *
  * Design note — residual question, stated explicitly rather than solved
  * silently: the x402 protocol defines NO caller credential for the
