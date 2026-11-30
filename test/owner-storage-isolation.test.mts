@@ -30,11 +30,12 @@
  * Run: npx tsx test/owner-storage-isolation.test.mts
  */
 import { spawn, spawnSync, execSync } from 'node:child_process';
-import { mkdtempSync, mkdirSync, chmodSync, writeFileSync, readFileSync, rmSync, existsSync, statSync, copyFileSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, chmodSync, writeFileSync, readFileSync, readdirSync, rmSync, existsSync, statSync, copyFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
+import { stopSpawnedOwner } from './owner-stop.mts';
 import { eq, ok } from './helpers.mjs';
 import { signingDigestOf } from '../services/facilitator/src/signingService.js';
 import type { SigningRequest } from '../services/facilitator/src/signingService.js';
@@ -87,6 +88,30 @@ const FAC_UID = uidOf('ubuntu') as number;
 const SIGNING_UID = uidOf('authsigner') as number;
 
 // ── helpers ──────────────────────────────────────────────────────────────────
+// TIMEOUT FIX (30 Nov 2026) — the watchdog below used to do
+// `p.kill('SIGKILL')` on the tracked handle only. That kills sudo/npx
+// alone: sudo dies without forwarding, npm forwards one level to sh,
+// sh (dash) dies without forwarding, and tsx + the node leaf survive
+// reparented to PPID 1 (proven live in the sandbox probe: 5 survivors
+// per timed-out chain, same shape as the test-13 and ed25519 leaks).
+// The timeout path now tree-stops via stopSpawnedOwner and only then
+// resolves, so a timed-out run() can never return while descendants
+// are still alive. `expect` is derived from the spawn args: every
+// npx/tsx call passes its .mts script path, which the probe proved
+// appears in 5/6 descendant cmdlines (all but esbuild, which is in
+// the handle-derived snapshot and signalled by its own verified PID).
+// Calls without a .mts arg (chown/chmod/cp: single process, no
+// children) pass no marker — the snapshot is still handle-derived
+// only, so the helper can only ever signal this spawn's own tree.
+// If the snapshot cannot be verified the helper sends NO signal
+// (fail-safe); the fallback is then the exact-PID kill of the handle
+// itself only, never a group/name kill, so the promise still settles.
+// All five timeout/startup paths in this file are async-capable
+// (async fn, or a setTimeout callback inside a Promise executor that
+// can await before resolving), so the async helper is used
+// everywhere; the sync helper signalTreeExactSync
+// (test/r4-exact-pid-stop.mts) is reserved for sync-only contexts
+// (process.on('exit')) and is NOT needed here.
 const run = (cmd: string, args: string[], as?: string, timeout = 30000) =>
   new Promise<{ code: number; stdout: string; stderr: string }>((resolve) => {
     const full = as ? ['sudo', '-u', as, cmd, ...args] : [cmd, ...args];
@@ -94,10 +119,35 @@ const run = (cmd: string, args: string[], as?: string, timeout = 30000) =>
     let out = '', err = '';
     p.stdout.on('data', (c) => (out += c));
     p.stderr.on('data', (c) => (err += c));
-    const t = setTimeout(() => p.kill('SIGKILL'), timeout);
-    p.on('close', (code) => {
+    let settled = false;
+    let stopping = false;
+    const finish = (code: number) => {
+      if (settled) return;
+      settled = true;
       clearTimeout(t);
-      resolve({ code: code ?? -1, stdout: out.trim(), stderr: err.trim() });
+      resolve({ code, stdout: out.trim(), stderr: err.trim() });
+    };
+    const t = setTimeout(() => {
+      // Timeout fired while the child is still running: tree-stop
+      // first (handle alive, so the helper can snapshot), then settle
+      // with the timeout code. The 'close' handler is suppressed
+      // while stopping so run() cannot resolve before the tree is dead.
+      if (p.exitCode !== null || p.signalCode !== null) { finish(p.exitCode ?? -1); return; }
+      stopping = true;
+      void (async () => {
+        try {
+          const expect = args.find((a) => a.endsWith('.mts'));
+          const res = await stopSpawnedOwner(p, { expect, termMs: 5000 });
+          if (!res.verified) p.kill('SIGKILL'); // fail-safe fallback: handle PID only
+        } catch {
+          try { p.kill('SIGKILL'); } catch { /* already dead */ }
+        }
+        finish(-1);
+      })();
+    }, timeout);
+    p.on('close', (code) => {
+      if (stopping) return; // timeout path owns the settle from here
+      finish(code ?? -1);
     });
   });
 
@@ -117,6 +167,28 @@ const isoClient = async (sock: string, op: string, digest: string, context?: Rec
     parsed = JSON.parse(r.stdout.split('\n').filter(Boolean).pop() ?? '');
   } catch { /* non-JSON output */ }
   return { ...r, parsed };
+};
+
+/**
+ * PIDs (other than this process) whose /proc cmdline contains `marker` —
+ * read-only /proc sweep over this suite's own marker only. Used ONLY to
+ * assert zero leftovers after a stop, never as a kill selector: every
+ * signal in this suite goes through stopSpawnedOwner on a tracked handle.
+ */
+const sweepCmdline = (marker: string): number[] => {
+  const out: number[] = [];
+  for (const name of readdirSync('/proc')) {
+    if (!/^\d+$/.test(name)) continue;
+    const pid = Number(name);
+    if (pid === process.pid) continue;
+    try {
+      const cmd = readFileSync(`/proc/${pid}/cmdline`, 'utf8').split('\0').join(' ').trim();
+      if (cmd.includes(marker)) out.push(pid);
+    } catch {
+      /* raced with exit */
+    }
+  }
+  return out.sort((a, b) => a - b);
 };
 
 const dumpAsOwner = async (ownerDb: string, keyFile: string) => {
@@ -201,41 +273,46 @@ const startOwner = async (dir: string, sockPath: string, crashAt = 0): Promise<O
   let ready = false;
   let stderr = '';
   proc.stderr.on('data', (c) => { stderr += c.toString(); });
+  // TIMEOUT FIX (30 Nov 2026) — the 40 s not-ready path used to just
+  // resolve and throw, leaving a hung-but-alive Owner chain running
+  // (sudo -> npx -> sh -> tsx -> node leaf) with nobody owning it.
+  // The timeout now tree-stops via stopSpawnedOwner before resolving,
+  // so a failed start never leaks the chain it created. The 'exit'
+  // path needs no stop: a dead handle's tree is dead by construction
+  // for this spawn shape (proven by the natural-exit probe: exit(3)
+  // leaves 0 marker PIDs), and the helper fail-safes on a dead handle
+  // anyway. startOwner is an async fn, so the async helper is used;
+  // no sync helper is needed here.
+  let startStop: Awaited<ReturnType<typeof stopSpawnedOwner>> | null = null;
   await new Promise<void>((resolve) => {
-    const t = setTimeout(() => resolve(), 40000);
+    const t = setTimeout(() => {
+      void (async () => {
+        try { startStop = await stopSpawnedOwner(proc, { expect: ownerScript, termMs: 5000 }); } catch { /* helper never throws on fail-safe */ }
+        resolve();
+      })();
+    }, 40000);
     proc.stdout.on('data', (c) => {
       if (c.toString().includes('owner listening')) { ready = true; clearTimeout(t); resolve(); }
     });
     proc.on('exit', () => { clearTimeout(t); resolve(); });
   });
-  if (!ready) throw new Error(`owner failed to start: ${stderr.trim().split('\n').slice(-3).join(' | ')}`);
+  if (!ready) throw new Error(`owner failed to start: ${stderr.trim().split('\n').slice(-3).join(' | ')} (tree stop: treeDead=${startStop?.treeDead} verified=${startStop?.verified})`);
   await run('chgrp', ['authclients', sockPath], 'root');
   await run('chmod', ['660', sockPath], 'root');
   return { proc };
 };
 const stopOwner = async (o: OwnerProc) => {
-  // Kill the whole process GROUP (detached spawn above): SIGTERM to the
-  // sudo process alone never reaches the node child through the
-  // sudo → npx → sh → node chain, which is why earlier runs leaked Owner
-  // processes (50+ found alive after their suites had finished).
-  const pid = o.proc.pid;
-  if (pid !== undefined) {
-    try { process.kill(-pid, 'SIGTERM'); } catch { o.proc.kill('SIGTERM'); }
-  } else o.proc.kill('SIGTERM');
-  // Wait for the process to actually exit: the Owner checkpoints its WAL
-  // on close (SIGTERM handler), and a backup taken while it is still alive
-  // would miss rows still in the -wal. SIGKILL only after a grace period.
-  const exited = await new Promise<boolean>((resolve) => {
-    if (o.proc.exitCode !== null) return resolve(true);
-    const t = setTimeout(() => resolve(false), 10000);
-    o.proc.on('exit', () => { clearTimeout(t); resolve(true); });
-  });
-  if (!exited) {
-    if (pid !== undefined) {
-      try { process.kill(-pid, 'SIGKILL'); } catch { o.proc.kill('SIGKILL'); }
-    } else o.proc.kill('SIGKILL');
-    await new Promise((r) => setTimeout(r, 500));
-  }
+  // R4 (29 Nov 2026): exact-PID-only stop via the shared helper
+  // (owner-stop.mts v3). The old group SIGTERM/SIGKILL also hit any
+  // non-descendant sharing the sudo child's process group. The helper
+  // snapshots the tree from the tracked handle, verifies the Owner
+  // script marker, and signals verified exact PIDs only — SIGTERM
+  // first (the Owner checkpoints its WAL on close), SIGKILL only
+  // after the same 10 s grace the old code waited, and only to
+  // still-verified exact PIDs. It waits for the handle AND the whole
+  // tree to die before returning, so a backup taken after this stop
+  // cannot miss rows still in the -wal.
+  await stopSpawnedOwner(o.proc, { expect: ownerScript, termMs: 10_000 });
 };
 
 // Owner dir ownership must be the Owner UID before the first start.
@@ -398,8 +475,25 @@ test('09. Owner still performs legitimate authorization operations', async () =>
 // ═══ startup misconfiguration refuses ────────────────────────────────────────
 
 test('10. startup misconfiguration prevents production startup', async () => {
+  // TIMEOUT FIX (30 Nov 2026) — both kills below used to be
+  // wrapper-only: the 20 s timeout did proc.kill('SIGKILL') on the
+  // npx handle, and the exit handler did the same after the handle
+  // was already dead (a no-op there). A timed-out probe left tsx +
+  // the node leaf alive (probe: 5 survivors per chain). The timeout
+  // now tree-stops via stopSpawnedOwner (handle alive, snapshot
+  // works) before resolving, and every exit path settles 500 ms and
+  // then sweeps /proc for the probe's own unique scratch-dir marker
+  // (the dir path is in every chain member's cmdline) and reports
+  // the leftover PIDs — check 10g fails loudly if any survive,
+  // instead of leaking silently. A natural exit needs no tree stop:
+  // the leaf exits first and the wrappers follow it up, so by the
+  // time the handle exits the tree is dead (probe case C: exit(3)
+  // leaves 0 marker PIDs); the sweep is the proof. startScratch
+  // runs inside an async test fn and its timeout callback can await
+  // before resolving, so the async helper is used; no sync helper
+  // is needed here.
   const startScratch = (envOver: Record<string, string | undefined>, dirMode: number, dirOwner?: string) =>
-    new Promise<{ code: number; stderr: string }>((resolve) => {
+    new Promise<{ code: number; stderr: string; leftover: number[] }>((resolve) => {
       const dir = mkdtempSync(join(tmpdir(), 't111-miscfg-'));
       const sockPath = join(dir, 'authz.sock');
       const key = join(dir, 'owner-key.pem');
@@ -428,12 +522,38 @@ test('10. startup misconfiguration prevents production startup', async () => {
       });
       let stderr = '';
       proc.stderr.on('data', (c) => { stderr += c.toString(); });
-      const t = setTimeout(() => { proc.kill('SIGKILL'); resolve({ code: -1, stderr: 'timeout' }); }, 20000);
-      proc.on('exit', (code) => {
+      let settled = false;
+      const finish = (code: number, leftover: number[]) => {
+        if (settled) return;
+        settled = true;
         clearTimeout(t);
-        proc.kill('SIGKILL');
         try { rmSync(dir, { recursive: true, force: true }); } catch { /* e.g. nobody-owned dir */ }
-        resolve({ code: code ?? -1, stderr });
+        resolve({ code, stderr, leftover });
+      };
+      const t = setTimeout(() => {
+        // Timeout: the chain is hung — tree-stop it, then sweep.
+        // Already exited: leave the settle to the 'exit' path, which
+        // carries the real exit code (finishing -1 here would lie
+        // about a natural exit(3) that raced the 20 s boundary).
+        if (proc.exitCode !== null || proc.signalCode !== null) return;
+        void (async () => {
+          try {
+            const res = await stopSpawnedOwner(proc, { expect: ownerScript, termMs: 5000 });
+            if (!res.verified) proc.kill('SIGKILL'); // fail-safe fallback: handle PID only
+          } catch {
+            try { proc.kill('SIGKILL'); } catch { /* already dead */ }
+          }
+          finish(-1, sweepCmdline(dir));
+        })();
+      }, 20000);
+      proc.on('exit', (code) => {
+        // Natural exit: no tree stop is possible or needed (dead
+        // handle cannot be snapshotted, and the wrappers follow the
+        // leaf up) — but the sweep must prove nothing survived.
+        void (async () => {
+          await new Promise((r) => setTimeout(r, 500));
+          finish(code ?? -1, sweepCmdline(dir));
+        })();
       });
     });
 
@@ -465,11 +585,39 @@ test('10. startup misconfiguration prevents production startup', async () => {
     } as Record<string, string>,
     stdio: ['ignore', 'pipe', 'pipe'],
   });
-  const dRes = await new Promise<{ code: number; stderr: string }>((resolve) => {
+  // TIMEOUT FIX (30 Nov 2026) — same wrapper-only timeout kill as
+  // startScratch (:443 pre-fix); replaced with a tree stop + a
+  // post-exit /proc sweep over this probe's own dir marker, reported
+  // as dRes.leftover and asserted by check 10g. Async-capable (the
+  // timeout callback awaits before resolving); no sync helper needed.
+  const dRes = await new Promise<{ code: number; stderr: string; leftover: number[] }>((resolve) => {
     let stderr = '';
     dProc.stderr.on('data', (x) => { stderr += x.toString(); });
-    const t = setTimeout(() => { dProc.kill('SIGKILL'); resolve({ code: -1, stderr: 'timeout' }); }, 20000);
-    dProc.on('exit', (code) => { clearTimeout(t); resolve({ code: code ?? -1, stderr }); });
+    let settled = false;
+    const finish = (code: number, leftover: number[]) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(t);
+      resolve({ code, stderr, leftover });
+    };
+    const t = setTimeout(() => {
+      if (dProc.exitCode !== null || dProc.signalCode !== null) return; // let the 'exit' path carry the real code
+      void (async () => {
+        try {
+          const res = await stopSpawnedOwner(dProc, { expect: ownerScript, termMs: 5000 });
+          if (!res.verified) dProc.kill('SIGKILL'); // fail-safe fallback: handle PID only
+        } catch {
+          try { dProc.kill('SIGKILL'); } catch { /* already dead */ }
+        }
+        finish(-1, sweepCmdline(dirD));
+      })();
+    }, 20000);
+    dProc.on('exit', (code) => {
+      void (async () => {
+        await new Promise((r) => setTimeout(r, 500));
+        finish(code ?? -1, sweepCmdline(dirD));
+      })();
+    });
   });
   rmSync(dirD, { recursive: true, force: true });
   check('10d. key file 0644 refuses startup', dRes.code === 3 && /authorization key/i.test(dRes.stderr), `exit=${dRes.code} ${dRes.stderr.slice(0, 120)}`);
@@ -490,6 +638,13 @@ test('10. startup misconfiguration prevents production startup', async () => {
   const f = await startScratch({ AUTHZ_SETTLEMENT_DB_FILE: legacyDb }, 0o700);
   rmSync(legacyDir, { recursive: true, force: true });
   check('10f. settlement DB with legacy authorization rows refuses startup', f.code === 3 && /legacy sign_events/.test(f.stderr), `exit=${f.code} ${f.stderr.slice(0, 120)}`);
+  // 10g. No startup-probe process survives (timeout tree stop +
+  // post-exit sweep, TIMEOUT FIX 30 Nov 2026). Each probe reports
+  // the PIDs whose /proc cmdline still contains its own scratch-dir
+  // marker after it settled; any survivor fails loudly here instead
+  // of leaking silently. dRes is the 10d probe (own dir t111-miscfg-d-).
+  const leftover10 = [...a.leftover, ...b.leftover, ...c.leftover, ...dRes.leftover, ...e.leftover, ...f.leftover];
+  check('10g. no startup-probe process survives (tree stop + sweep)', leftover10.length === 0, `leftover=${leftover10.join(',')} (a=${a.leftover.join(',')} b=${b.leftover.join(',')} c=${c.leftover.join(',')} d=${dRes.leftover.join(',')} e=${e.leftover.join(',')} f=${f.leftover.join(',')})`);
 });
 
 // ═══ authorization integrity through the real Owner ──────────────────────────
@@ -545,7 +700,45 @@ test('13. signing service rejects an Owner IPC peer with the wrong UID', async (
     });
     check('13. signing service rejects an Owner IPC peer with the wrong UID', res.outcome === 'protocol_error' && res.reason === 'unauthorized_peer', `${res.outcome}/${res.reason ?? '-'}`);
   } finally {
-    fakeProc.kill('SIGKILL');
+    // TEST-13 FIX (30 Nov 2026) — exact-PID-only tree stop, never a
+    // wrapper-only kill. Root cause of the leak: `fakeProc` is the
+    // `sudo -u ubuntu` process, so the old wrapper-only SIGKILL on
+    // the sudo handle killed sudo only; sudo dies without forwarding, npm forwards
+    // SIGTERM one level to sh, sh (dash) dies without forwarding, and
+    // tsx + esbuild + the socket-holding node leaf survive reparented
+    // to PPID 1 (B-6 run: 268706 npm, 268718 sh, 268719 tsx, 268727
+    // esbuild, 268737 leaf — same wrapper-survival shape as the
+    // ed25519 stop() leak). `stopSpawnedOwner` snapshots the
+    // handle-derived tree, verifies the marker, and signals verified
+    // exact PIDs only, deepest first, SIGTERM first with SIGKILL
+    // escalation only to still-alive verified PIDs — no group kill.
+    // Call-site choice: this finally runs inside an async test fn, so
+    // await IS possible — the async helper is used. The sync helper
+    // `signalTreeExactSync` (test/r4-exact-pid-stop.mts) is reserved
+    // for sync-only contexts (process.on('exit')) and is NOT used here.
+    // `expect: fakeSock` — the full socket path is interpolated into
+    // the -e source, so it appears verbatim in the cmdline of every
+    // wrapper descendant (npm/sh/tsx/leaf); the esbuild service child
+    // carries no marker but IS in the handle-derived snapshot and is
+    // signalled by its own verified exact PID.
+    let stopRes: Awaited<ReturnType<typeof stopSpawnedOwner>> | null = null;
+    let stopErr = '';
+    try {
+      stopRes = await stopSpawnedOwner(fakeProc, { expect: fakeSock, termMs: 5000 });
+    } catch (e) {
+      stopErr = (e as Error).message;
+    }
+    const sweepLeft = sweepCmdline(fakeSock);
+    check(
+      '13b. fake-Owner chain fully stopped (exact-PID tree stop)',
+      stopRes !== null && stopRes.treeDead === true && stopRes.verified === true,
+      stopErr || `treeDead=${stopRes?.treeDead} verified=${stopRes?.verified} ambiguous=${stopRes?.ambiguous} escalated=${stopRes?.escalated} targets=${stopRes?.targets.join(',')} signaledDirect=${stopRes?.signaledDirect.join(',')} signaledViaSudo=${stopRes?.signaledViaSudo.join(',')}`,
+    );
+    check(
+      '13c. zero fake-Owner PIDs remain after the stop',
+      stopRes !== null && stopRes.targets.every((p) => !existsSync(`/proc/${p}`)) && sweepLeft.length === 0,
+      `targets=${stopRes?.targets.join(',')} sweep=${sweepLeft.join(',')}`,
+    );
     rmSync(fakeSock, { force: true });
   }
 });
@@ -582,12 +775,47 @@ test('14. Owner database unavailable or corrupted fails closed', async () => {
     } as Record<string, string>,
     stdio: ['ignore', 'pipe', 'pipe'],
   });
+  // TIMEOUT FIX (30 Nov 2026) — the 20 s timeout below used to do
+  // proc.kill('SIGKILL') on the npx handle only (same wrapper-only
+  // shape as startScratch: 5 survivors per timed-out chain in the
+  // probe). Timeout now tree-stops via stopSpawnedOwner before
+  // resolving null, and the exit path settles 500 ms then sweeps
+  // /proc for this probe's own corrupt-dir marker; check 14c fails
+  // loudly if any process survives. Async-capable (the timeout
+  // callback awaits before resolving); no sync helper needed.
+  let leftover14b: number[] = [];
   const code = await new Promise<number | null>((resolve) => {
-    const t = setTimeout(() => { proc.kill('SIGKILL'); resolve(null); }, 20000);
-    proc.on('exit', (c) => { clearTimeout(t); resolve(c); });
+    let settled = false;
+    const finish = (c: number | null) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(t);
+      resolve(c);
+    };
+    const t = setTimeout(() => {
+      if (proc.exitCode !== null || proc.signalCode !== null) return; // let the 'exit' path carry the real code
+      void (async () => {
+        try {
+          const res = await stopSpawnedOwner(proc, { expect: ownerScript, termMs: 5000 });
+          if (!res.verified) proc.kill('SIGKILL'); // fail-safe fallback: handle PID only
+        } catch {
+          try { proc.kill('SIGKILL'); } catch { /* already dead */ }
+        }
+        leftover14b = sweepCmdline(corruptDir);
+        finish(null);
+      })();
+    }, 20000);
+    proc.on('exit', (c) => {
+      void (async () => {
+        await new Promise((r) => setTimeout(r, 500));
+        leftover14b = sweepCmdline(corruptDir);
+        finish(c);
+      })();
+    });
   });
   rmSync(corruptDir, { recursive: true, force: true });
   check('14b. corrupted Owner database refuses startup', code !== 0, `exit=${code}`);
+  check('14c. no corrupted-DB probe process survives (tree stop + sweep)', leftover14b.length === 0, `leftover=${leftover14b.join(',')}`);
 });
 
 // ═══ concurrency and recovery ────────────────────────────────────────────────
