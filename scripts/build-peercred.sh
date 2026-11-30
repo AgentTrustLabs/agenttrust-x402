@@ -33,9 +33,111 @@
 # toolchain compromise is outside this script's reach); it removes the
 # environment-variable redirection that an unprivileged attacker with
 # control of the install env could previously use.
+#
+# PATH / compiler-env hardening: the allowlist above is necessary
+# but not sufficient. The gcc driver honours GCC_EXEC_PREFIX,
+# COMPILER_PATH, CPATH, C_INCLUDE_PATH, LIBRARY_PATH, LD_LIBRARY_PATH
+# and friends when it looks for its subprograms (cc1, as, ld) and
+# headers, and this script itself resolves its helpers (mv, dirname, …)
+# through PATH — so an attacker who controls the install environment
+# could redirect the build without ever touching $CC (proven vectors
+# V1–V5). The sanitisation block immediately
+# after `set -eu` therefore pins PATH and unsets every compiler-relevant
+# variable before any lookup happens, and every helper is then called
+# by absolute path. See test/build-peercred-env.test.mts.
 set -eu
 
-ROOT=$(cd "$(dirname "$0")/.." && pwd)
+# ── Environment sanitisation ──────────────────────────────────────
+# The $CC allowlist below stops a *named* rogue compiler, but the gcc
+# driver also honours the process environment when it looks for its
+# subprograms (assembler, cc1) and headers, and this script itself
+# resolves every helper (mv, dirname, …) through PATH. An attacker who
+# controls the install environment could therefore redirect the build
+# without ever touching $CC (proven vectors V1–V5):
+#   V1  fake `as` first on PATH is invoked by the gcc driver;
+#   V2  COMPILER_PATH redirects the driver's cc1 lookup;
+#   V3  fake `mv`/`chmod`/`dirname`/… first on PATH are invoked by the
+#       script itself (ROOT is computed with `dirname "$0"`, so a fake
+#       dirname also redirects which C file gets compiled — V5);
+#   V4  CPATH/C_INCLUDE_PATH redirect <stdio.h> to an attacker header.
+# So, before anything else in this script runs:
+#   1. PATH is pinned to the two root-owned system directories. No
+#      attacker-writable directory can ever win a lookup again.
+#   2. Every compiler-relevant environment variable the gcc driver (and
+#      the runtime loader, which loads the compiler's own shared
+#      libraries) honours is unset, so no caller-supplied value can
+#      reach a child process. $CC is NOT unset: it is the operator's
+#      explicit choice and is validated by the allowlist below.
+# Unset list, with the mechanism each one controls:
+#   GCC_EXEC_PREFIX, COMPILER_PATH — gcc driver subprogram search
+#     (cc1, as, ld); these override the driver's compiled-in paths.
+#   CPATH, C_INCLUDE_PATH, CPLUS_INCLUDE_PATH, OBJC_INCLUDE_PATH,
+#   OBJCPLUS_INCLUDE_PATH — gcc include search; CPATH is searched
+#     before the system headers for every language.
+#   LIBRARY_PATH — gcc link-time library search.
+#   LD_LIBRARY_PATH, LD_PRELOAD, LD_AUDIT — the runtime loader's
+#     search/preload/audit channels for every dynamically linked
+#     binary this script runs, compiler included. Note LD_PRELOAD is
+#     honoured by the loader for `sh` itself before this script ever
+#     runs, so the unset here protects the compiler children, not
+#     this interpreter; a caller that can set LD_PRELOAD on the
+#     script's own invocation already controls this process.
+#   DYLD_LIBRARY_PATH, DYLD_INSERT_LIBRARIES, DYLD_FRAMEWORK_PATH —
+#     the macOS loader equivalents (this script also supports macOS
+#     toolchains via /opt/homebrew/bin).
+#   TMPDIR — gcc writes its temporary files there; unsetting restores
+#     the compiled-in default (/tmp).
+#   COLLECT_GCC_OPTIONS — internal gcc driver → collect2 channel.
+# Deliberately NOT unset: CFLAGS/CPPFLAGS/LDFLAGS — the gcc driver
+# never reads them (they are a make(1) convention); this script
+# invokes the driver directly, never via make.
+PATH=/usr/bin:/bin
+export PATH
+unset GCC_EXEC_PREFIX COMPILER_PATH CPATH C_INCLUDE_PATH CPLUS_INCLUDE_PATH \
+  OBJC_INCLUDE_PATH OBJCPLUS_INCLUDE_PATH LIBRARY_PATH LD_LIBRARY_PATH \
+  LD_PRELOAD LD_AUDIT DYLD_LIBRARY_PATH DYLD_INSERT_LIBRARIES \
+  DYLD_FRAMEWORK_PATH TMPDIR COLLECT_GCC_OPTIONS
+
+# ── Resolve every external utility AFTER the PATH is fixed ───────
+# Each helper is resolved once, from the pinned PATH only, into an
+# absolute-path variable, and the script calls the variable — never a
+# bare name — from here on. A bare name after this point would be a bug:
+# it would re-introduce the PATH lookup this block exists to remove.
+# Approach: re-resolution via `command -v` AFTER sanitisation, rather
+# than hardcoded /usr/bin/… paths. The two are equivalent in trust —
+# `command -v` can now only return entries from /usr/bin and /bin,
+# both root-owned system directories — but re-resolution stays correct
+# on systems where a tool lives in /bin rather than /usr/bin (and vice
+# versa), where a hardcoded path would break the legitimate build.
+# The compiler is the one exception to the pinned PATH: its allowlist
+# also spans /usr/local/bin and /opt/homebrew/bin (Homebrew toolchains),
+# but those directories are probed by explicit absolute path in
+# resolve_compiler() below, never by widening PATH — a planted `mv`
+# or `as` there must never win a lookup.
+# readlink/realpath are optional (canonical_path falls back to the
+# input path when neither exists); every other utility is required and
+# its absence fails the build loudly here, not mid-compile.
+resolve_util() {
+  p=$(command -v "$1" 2>/dev/null) || {
+    echo "build-peercred: required utility '$1' not found in trusted PATH ($PATH)" >&2
+    exit 1
+  }
+  [ -n "$p" ] || {
+    echo "build-peercred: required utility '$1' not found in trusted PATH ($PATH)" >&2
+    exit 1
+  }
+  printf '%s' "$p"
+}
+MV=$(resolve_util mv)
+CHMOD=$(resolve_util chmod)
+BASENAME=$(resolve_util basename)
+DIRNAME=$(resolve_util dirname)
+UNAME=$(resolve_util uname)
+RM=$(resolve_util rm)
+READLINK=$(command -v readlink 2>/dev/null || true)
+REALPATH=$(command -v realpath 2>/dev/null || true)
+
+ROOT=$(cd "$("$DIRNAME" "$0")/.." && pwd)
 SRC="$ROOT/scripts/authz-peercred.c"
 OUT="$ROOT/scripts/authz-peercred"
 
@@ -52,11 +154,11 @@ ALLOWED_CC_DIRS="/usr/bin /bin /usr/local/bin /opt/homebrew/bin"
 # canonical_path <path>: follow symlinks; fall back to the input when no
 # canonicaliser exists. Prints the result on stdout.
 canonical_path() {
-  if command -v readlink >/dev/null 2>&1; then
-    p=$(readlink -f "$1" 2>/dev/null) && [ -n "$p" ] && { printf '%s' "$p"; return 0; }
+  if [ -n "$READLINK" ]; then
+    p=$("$READLINK" -f "$1" 2>/dev/null) && [ -n "$p" ] && { printf '%s' "$p"; return 0; }
   fi
-  if command -v realpath >/dev/null 2>&1; then
-    p=$(realpath "$1" 2>/dev/null) && [ -n "$p" ] && { printf '%s' "$p"; return 0; }
+  if [ -n "$REALPATH" ]; then
+    p=$("$REALPATH" "$1" 2>/dev/null) && [ -n "$p" ] && { printf '%s' "$p"; return 0; }
   fi
   printf '%s' "$1"
 }
@@ -77,7 +179,7 @@ canonical_path() {
 # not grant.
 validate_compiler() {
   cand="$1"
-  cand_base=$(basename "$cand")
+  cand_base=$("$BASENAME" "$cand")
   ok_name=0
   for n in $ALLOWED_CC_NAMES; do
     if [ "$cand_base" = "$n" ]; then ok_name=1; break; fi
@@ -87,8 +189,8 @@ validate_compiler() {
     exit 1
   fi
   real=$(canonical_path "$cand")
-  real_base=$(basename "$real")
-  dir=$(dirname "$real")
+  real_base=$("$BASENAME" "$real")
+  dir=$("$DIRNAME" "$real")
   case "$real_base" in
     cc|gcc|clang|cc-*|gcc-*|clang-*|*-cc|*-gcc|*-clang|*-cc-*|*-gcc-*|*-clang-*) ;;
     *)
@@ -111,11 +213,24 @@ validate_compiler() {
   printf '%s' "$real"
 }
 
-# resolve_compiler <bare-name>: PATH lookup via `command -v`, then validate.
+# resolve_compiler <bare-name>: trusted-PATH lookup via `command -v`,
+# then validate. The PATH lookup can only see /usr/bin and /bin (pinned
+# above); compilers in the remaining allowlisted toolchain directories
+# (/usr/local/bin, /opt/homebrew/bin) are probed by explicit absolute
+# path, so a bare name still resolves there without widening PATH.
 resolve_compiler() {
-  p=$(command -v "$1" 2>/dev/null) || return 1
-  [ -n "$p" ] || return 1
-  validate_compiler "$p"
+  if p=$(command -v "$1" 2>/dev/null) && [ -n "$p" ]; then
+    validate_compiler "$p"
+    return $?
+  fi
+  for d in $ALLOWED_CC_DIRS; do
+    cand="$d/$1"
+    if [ -f "$cand" ] && [ -x "$cand" ]; then
+      validate_compiler "$cand"
+      return $?
+    fi
+  done
+  return 1
 }
 
 CC_BIN=""
@@ -152,12 +267,12 @@ if [ -z "$CC_BIN" ]; then
 fi
 
 TMP="$OUT.tmp.$$"
-trap 'rm -f "$TMP"' EXIT INT TERM
+trap '"$RM" -f "$TMP"' EXIT INT TERM
 
 # -O2 only; no arch flags, so the host toolchain targets the host by default.
 "$CC_BIN" -O2 -o "$TMP" "$SRC"
-chmod 0755 "$TMP"
-mv -f "$TMP" "$OUT"
+"$CHMOD" 0755 "$TMP"
+"$MV" -f "$TMP" "$OUT"
 trap - EXIT INT TERM
 
-echo "build-peercred: built $OUT with $CC_BIN for $(uname -m)"
+echo "build-peercred: built $OUT with $CC_BIN for $("$UNAME" -m)"
