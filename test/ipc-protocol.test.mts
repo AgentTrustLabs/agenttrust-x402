@@ -9,7 +9,12 @@
  * Verifies framing, strict validation, SO_PEERCRED authentication, durable idempotency,
  * and crash recovery. Test-only; never touches production settlement code or data.
  *
- * Run as root-capable user: npx tsx test/ipc-protocol.test.mts
+ * Run as root-capable user with the authclients group:
+ *   node test/run.mjs   (invokes this suite as the facilitator user)
+ * Running it directly as a user outside that group fails at the
+ * stale-socket holder below: the holder is spawned directly, inherits
+ * the suite process identity, and cannot bind inside the
+ * Owner-owned, group-gated socket directory.
  */
 
 import { spawn } from 'node:child_process';
@@ -430,11 +435,22 @@ console.log('\n── socket path safety ──');
   // leaves a real stale SOCKET, so bind one with a dummy holder and
   // SIGKILL only that tracked child (no pattern search): the socket
   // file survives with no listener behind it.
-  const holder = spawn(process.execPath, ['-e', `require('node:net').createServer().listen(${JSON.stringify(sock)}, () => console.log('bound'))`], { stdio: ['ignore', 'pipe', 'ignore'] });
+  // The holder inherits the suite process identity, so this bind only
+  // succeeds when the suite runs with the authclients group (see the
+  // header note and test/run.mjs). Its stderr is captured: a bind
+  // failure reports the real errno instead of a bare "exited" error.
+  const holder = spawn(process.execPath, ['-e', `require('node:net').createServer().listen(${JSON.stringify(sock)}, () => console.log('bound'))`], { stdio: ['ignore', 'pipe', 'pipe'] });
+  let holderStderr = '';
+  holder.stderr.on('data', (c) => { holderStderr += c.toString(); });
   await new Promise<void>((resolve, reject) => {
     const t = setTimeout(() => reject(new Error('stale-socket holder did not bind in 10s')), 10_000);
     holder.stdout.on('data', (c) => { if (c.toString().includes('bound')) { clearTimeout(t); resolve(); } });
-    holder.on('exit', () => { clearTimeout(t); reject(new Error('stale-socket holder exited before binding')); });
+    holder.on('exit', (code) => {
+      clearTimeout(t);
+      const errLine = holderStderr.split('\n').find((l) => l.includes('Error: listen'))
+        ?? holderStderr.trim().split('\n').slice(-2).join(' | ');
+      reject(new Error(`stale-socket holder exited before binding (code=${code})${errLine ? `: ${errLine}` : ''}`));
+    });
   });
   holder.kill('SIGKILL');
   await new Promise((resolve) => holder.once('exit', resolve));
