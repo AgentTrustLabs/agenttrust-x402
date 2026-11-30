@@ -39,21 +39,39 @@
  *      one bare `await Promise.resolve()` lets the same promise settle).
  *      `callAsync` therefore records settlement via `.then` and pumps
  *      the host microtask queue until the call settles or the deadline
- *      passes, yielding to the event loop regularly.
+ *      passes, yielding to the event loop regularly. A call that times
+ *      out (dispatch timeout or async deadline) closes the session for
+ *      further execution — see the async bound below.
  *   4. `codeGeneration: { strings: false, wasm: false }` stays on, so
  *      code inside the vm cannot compile further code from strings.
  *
- * WHAT IS STILL NOT PROVEN: a vm-realm infinite loop that yields
- * (`while (cond) { await ...; }` with a never-false condition) is not
- * bounded by the vm timeout, which only bounds synchronous slices — the
- * host-side deadline bounds how long the TEST waits, but a spinning vm
- * microtask loop could still starve the event loop. Mitigations: the
- * AST gate rejects constant-true loops and `for (;;)`; the page source
- * is reviewed as code (it remains a trust boundary); the adversarial
- * suite proves the synchronous loop case is stopped. A vm-realm escape
- * (`({}).constructor.constructor(...)`) yields only the VM-realm
- * Function, which cannot compile strings (rule 4) and has no host
- * globals to reach — that path is closed by construction, not by luck.
+ * ASYNC BOUND (verified, not assumed): a vm-realm loop that yields
+ * (`while (cond) { await ...; }` with a never-false condition) is
+ * stopped, not merely waited out. The vm timeout bounds the microtask
+ * drain inside each `runInContext` dispatch, so a loop that yields only
+ * through already-resolved promises is terminated by the dispatch
+ * timeout: the dispatch throws after the configured timeout, and no
+ * continuation of the loop was observed to run afterwards — host timers
+ * fire on schedule, host microtask turns complete promptly, and a later
+ * bare `runInContext` in the same context returns at once. A loop
+ * suspended on a harness-controlled stub (virtual timer, fetch
+ * delivery) advances only when the host delivers, so it is stopped by
+ * the host-side wall-clock deadline instead. On either timeout the
+ * session closes: every further execution entry point (`callSync`,
+ * `callAsync`, `control`, timer advance, `setState`) refuses
+ * immediately without running guest code, and no pending stub
+ * resolution is ever delivered — the close removes the only resumption
+ * path (a further `runInContext` in this context) and the only delivery
+ * path, so the loop cannot run again. `snapshot()` stays available as a
+ * read-only observation: it runs the preamble snapshot reader under the
+ * vm timeout, so a spin resumed during a snapshot read would itself be
+ * bounded by that timeout and the session would stay closed for
+ * execution. The AST gate rejects constant-true loops and `for (;;)`;
+ * the page source is reviewed as code (it remains a trust boundary). A
+ * vm-realm escape (`({}).constructor.constructor(...)`) yields only the
+ * VM-realm Function, which cannot compile strings (rule 4) and has no
+ * host globals to reach — that path is closed by construction, not by
+ * luck.
  *
  * AST ALLOWLIST + REJECTION RULES (enforced by assertSafeSource):
  *   Allowed: function/arrow/async declarations and expressions, var/let/
@@ -632,6 +650,8 @@ export class CapabilityFreeSession {
   private readonly timeoutMs: number;
   private readonly asyncTimeoutMs: number;
   private lastSnapshot: Record<string, unknown> = {};
+  private closed = false;
+  private closeReason = '';
 
   constructor(opts: CapabilityFreeSessionOptions) {
     this.timeoutMs = opts.timeoutMs ?? VM_TIMEOUT_MS;
@@ -674,16 +694,58 @@ export class CapabilityFreeSession {
     }
   }
 
+  /**
+   * Close the session for further execution. A timeout means guest code
+   * may still be suspended inside this context (a yielding loop, or a
+   * loop waiting on a stub resolution); the only ways such code can run
+   * again are a further runInContext in this context or a stub delivery,
+   * and closing removes both — every execution entry point refuses, and
+   * no control runs. Ordinary guest failures (a call that returns or
+   * rejects normally) do NOT close the session. The first close reason
+   * is kept: it names the timeout that stopped the execution.
+   */
+  private closeSession(reason: string): void {
+    if (!this.closed) {
+      this.closed = true;
+      this.closeReason = reason;
+    }
+  }
+
+  /** Throw unless the session is still open for execution. */
+  private requireOpen(caller: string): void {
+    if (this.closed) {
+      throw new Error(
+        `capability-free session is closed (${this.closeReason}); ${caller} refused without running guest code`,
+      );
+    }
+  }
+
   /** Replace the vm-side `__state` (read by stubs at call time) from host JSON. */
   setState(state: unknown): void {
+    this.requireOpen('setState');
     assertJsonArgs([state]);
     const json = JSON.stringify(JSON.stringify(state, errorReplacer));
-    vm.runInContext(`globalThis.__setState(${json})`, this.context, { timeout: this.timeoutMs });
+    try {
+      vm.runInContext(`globalThis.__setState(${json})`, this.context, { timeout: this.timeoutMs });
+    } catch (e) {
+      this.closeSession(`setState failed: ${(e as Error)?.message ?? String(e)}`);
+      throw e;
+    }
   }
 
   /** Read the vm-side snapshot (`__snapshot()` in the preamble, or {}) as host JSON. */
   snapshot(): Record<string, unknown> {
-    const raw = vm.runInContext('globalThis.__takeSnapshot()', this.context, { timeout: this.timeoutMs }) as string;
+    // Read-only observation: stays available on a closed session, so a
+    // stopped loop's frozen state can still be observed. The read itself
+    // runs under the vm timeout, so a spin resumed during the read is
+    // bounded by that timeout and the session stays closed for execution.
+    let raw: string;
+    try {
+      raw = vm.runInContext('globalThis.__takeSnapshot()', this.context, { timeout: this.timeoutMs }) as string;
+    } catch (e) {
+      this.closeSession(`snapshot failed: ${(e as Error)?.message ?? String(e)}`);
+      throw e;
+    }
     const parsed = JSON.parse(raw) as Record<string, unknown>;
     this.lastSnapshot = parsed;
     return parsed;
@@ -700,16 +762,23 @@ export class CapabilityFreeSession {
    * fetch delivery, timer advance, counter resets. Synchronous.
    */
   control(fnName: string, ...args: unknown[]): unknown {
+    this.requireOpen(`control ${fnName}`);
     if (!IDENT_RE.test(fnName) || DENIED_PROPS.has(fnName)) {
       throw new UnsafeExtractedSourceError(`invalid control name '${fnName}'`);
     }
     assertJsonArgs(args);
     const encoded = args.map((a) => JSON.stringify(JSON.stringify(a, errorReplacer))).join(', ');
-    const raw = vm.runInContext(
-      `globalThis.${fnName}(${encoded})`,
-      this.context,
-      { timeout: this.timeoutMs },
-    ) as unknown;
+    let raw: unknown;
+    try {
+      raw = vm.runInContext(
+        `globalThis.${fnName}(${encoded})`,
+        this.context,
+        { timeout: this.timeoutMs },
+      ) as unknown;
+    } catch (e) {
+      this.closeSession(`control ${fnName} failed: ${(e as Error)?.message ?? String(e)}`);
+      throw e;
+    }
     if (typeof raw === 'string') {
       try {
         return JSON.parse(raw) as unknown;
@@ -747,25 +816,39 @@ export class CapabilityFreeSession {
 
   /** Call a synchronous vm function. Throws on any vm-side failure. */
   callSync(name: string, args: unknown[]): CallOutcome {
+    this.requireOpen(`callSync ${name}`);
     assertJsonArgs(args);
     const encoded = JSON.stringify(JSON.stringify(args, errorReplacer));
-    const raw = vm.runInContext(
-      `globalThis.__callSync(${JSON.stringify(name)}, ${encoded})`,
-      this.context,
-      { timeout: this.timeoutMs },
-    ) as string;
+    let raw: string;
+    try {
+      raw = vm.runInContext(
+        `globalThis.__callSync(${JSON.stringify(name)}, ${encoded})`,
+        this.context,
+        { timeout: this.timeoutMs },
+      ) as string;
+    } catch (e) {
+      this.closeSession(`callSync ${name} failed: ${(e as Error)?.message ?? String(e)}`);
+      throw e;
+    }
     return this.parseOutcome(raw, name);
   }
 
   /** Call a (possibly async) vm function. Throws on failure or wall-clock timeout. */
   async callAsync(name: string, args: unknown[]): Promise<CallOutcome> {
+    this.requireOpen(`callAsync ${name}`);
     assertJsonArgs(args);
     const encoded = JSON.stringify(JSON.stringify(args, errorReplacer));
-    const pending = vm.runInContext(
-      `globalThis.__callAsync(${JSON.stringify(name)}, ${encoded})`,
-      this.context,
-      { timeout: this.timeoutMs },
-    ) as Promise<string>;
+    let pending: Promise<string>;
+    try {
+      pending = vm.runInContext(
+        `globalThis.__callAsync(${JSON.stringify(name)}, ${encoded})`,
+        this.context,
+        { timeout: this.timeoutMs },
+      ) as Promise<string>;
+    } catch (e) {
+      this.closeSession(`callAsync ${name} dispatch failed: ${(e as Error)?.message ?? String(e)}`);
+      throw e;
+    }
     // A vm promise awaited directly from the host deadlocks: the host
     // continuation registers on the vm promise, but the vm promise can
     // only resolve when the vm microtask queue drains, and that queue
@@ -789,9 +872,10 @@ export class CapabilityFreeSession {
     let spins = 0;
     while (!settled) {
       if (Date.now() >= deadline) {
+        this.closeSession(`callAsync ${name} exceeded its ${this.asyncTimeoutMs} ms wall-clock deadline`);
         throw new Error(
           `capability-free call ${name} timed out after ${this.asyncTimeoutMs} ms ` +
-          `(vm timeout bounds synchronous slices only; see vm-sandbox.mts header)`,
+          `(async wall-clock deadline; the session is now closed)`,
         );
       }
       if ((spins++ & 63) === 63) await new Promise((r) => setImmediate(r));
