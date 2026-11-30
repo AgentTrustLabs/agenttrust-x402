@@ -22,6 +22,8 @@ import { digestHexToArrayBuffer } from '../src/ipc/digest.js';
 import { createSdkSponsorSigner, validateSponsorContext } from '../services/facilitator/src/sdkSponsorSigner.js';
 import type { OwnerAuthorizationCertificate } from '../services/facilitator/src/ownerAuthorization.js';
 import { certFieldsForTx, issueTestCertificate, makeTestOwner, makeTestOwnerKey, ownerRepoFor, recomputedEnergyOf } from './owner-authz-helper.mts';
+import { signalTreeExactSync } from './r4-exact-pid-stop.mts';
+import { stopSpawnedOwner } from './owner-stop.mts';
 import { GrpcAccountInfoProvider } from '../services/facilitator/src/grpcAccountInfoProvider.js';
 import { makeFakeAccountInfo } from '../services/facilitator/src/senderVerifier.js';
 import { startFacilitator } from '../services/facilitator/src/server.js';
@@ -557,10 +559,16 @@ if (!hasIpc) {
   };
 
   const stop = async (proc: ReturnType<typeof spawn>, socketPath?: string) => {
-    if (proc.exitCode === null && proc.signalCode === null) {
-      const exited = new Promise<void>((resolve) => proc.once('exit', () => resolve()));
-      proc.kill('SIGTERM');
-      await Promise.race([exited, new Promise<void>((r) => setTimeout(r, 5_000))]);
+    // ed25519-stop remediation (30 Nov 2026): exact-PID-only tree stop
+    // via stopSpawnedOwner — a handle-only SIGTERM alone only reaches
+    // npx, which forwards one level to sh, and sh dies without
+    // forwarding, so tsx + the socket-holding node leaf survived
+    // (audit AUDIT-MEMO.md §3, strace-proven, 4/4 leaked). rmSync
+    // stays AFTER the await: needed when SIGKILL escalation kills the
+    // leaf without graceful close, or the handle was already dead.
+    const res = await stopSpawnedOwner(proc, { expect: serviceScript, termMs: 5000 });
+    if (!res.treeDead || res.ambiguous) {
+      console.log(`[ed25519-stop] incomplete: treeDead=${res.treeDead} verified=${res.verified} ambiguous=${res.ambiguous} targets=${res.targets.length} signaledDirect=${res.signaledDirect.length} signaledViaSudo=${res.signaledViaSudo.length} escalated=${res.escalated}`);
     }
     if (socketPath) rmSync(socketPath, { force: true });
   };
@@ -736,9 +744,16 @@ if (!hasIpc) {
       expectedUid: FACILITATOR_UID, maxEnergy: 100_000n, maxFeeMicroCcd: 10_000_000n, timeoutMs: 1_500,
     });
     await stop(proc, esock);
-    msg = '';
-    try { await signer.addSponsorSignature(sponsoredTx(1), { authorization: auth.certificate, paymentDigest: auth.paymentDigest }); } catch (e) { msg = (e as Error).message; }
-    ok(/unavailable|timeout|closed the connection/i.test(msg), `no local fallback: "${msg}"`);
+    // ed25519-stop remediation (30 Nov 2026): E06d never called erm()
+    // — 16 empty /tmp/t48-e06d-*/ dirs were left behind (audit §8).
+    // Minimal finally cleanup; the assertion inside is unchanged.
+    try {
+      msg = '';
+      try { await signer.addSponsorSignature(sponsoredTx(1), { authorization: auth.certificate, paymentDigest: auth.paymentDigest }); } catch (e) { msg = (e as Error).message; }
+      ok(/unavailable|timeout|closed the connection/i.test(msg), `no local fallback: "${msg}"`);
+    } finally {
+      erm();
+    }
   });
 
   test('E07. the transaction crosses the socket and the digest matches it', async () => {
@@ -817,9 +832,15 @@ if (!hasIpc) {
   });
 
   process.on('exit', () => {
-    // Best-effort: stop the suite-scoped Owner (a detached process group)
-    // before removing the socket/db dirs it serves from.
-    try { if (ownerProc?.pid !== undefined) process.kill(-ownerProc.pid, 'SIGTERM'); } catch { /* already gone */ }
+    // Best-effort: stop the suite-scoped Owner before removing the
+    // socket/db dirs it serves from. R4 (29 Nov 2026): exact-PID-only
+    // SIGTERM to the verified snapshot tree via the synchronous helper
+    // — this handler cannot await the shared async helper (the event
+    // loop is ending), and the old group SIGTERM also hit any
+    // non-descendant sharing the Owner's process group. No escalation
+    // here by design (same as the old handler, which sent one group
+    // SIGTERM only); the normal path stops services per-test above.
+    if (ownerProc?.pid !== undefined) signalTreeExactSync(ownerProc.pid, ownerScript, 'SIGTERM');
     try { testOwner.close(); } catch { /* already closed */ }
     rmSync(base, { recursive: true, force: true });
   });
