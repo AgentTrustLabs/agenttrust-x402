@@ -3098,6 +3098,38 @@
       border-radius: var(--radius-md);
     }
 
+    /* Live-settlements filter bar (Transactions page): two pickers plus a
+       clear-all action. The pickers share the width and wrap onto their
+       own lines on narrow screens, so the bar never overflows. */
+    .tx-filter-bar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: flex-start;
+      gap: 10px;
+    }
+
+    .tx-filter-bar .at-dropdown {
+      flex: 1 1 200px;
+      width: auto;
+      min-width: 0;
+    }
+
+    .tx-filter-bar .btn-sm-ghost {
+      flex: none;
+      align-self: center;
+    }
+
+    .tx-filter-active {
+      margin: 0;
+      font-size: 12px;
+      font-family: var(--font-mono);
+      color: var(--text-secondary);
+    }
+
+    .tx-filter-active[hidden] {
+      display: none;
+    }
+
     .tx-table-wrap {
       overflow-x: auto;
     }
@@ -5329,6 +5361,30 @@
             <span class="card-title">Live Settlements — Facilitator Records</span>
           </div>
           <p id="live-payment-summary" role="status" aria-live="polite">Loading payment records from GET /api/payments… Counts are not yet available. This read-only request does not make a payment.</p>
+          <div class="tx-filter-bar" id="live-tx-filter-bar">
+            <div class="at-dropdown" data-at-dropdown id="live-tx-agent-filter">
+              <input type="hidden" id="live-tx-agent-filter-input" value="">
+              <button type="button" class="at-dropdown-btn" aria-haspopup="listbox" aria-expanded="false" aria-label="Filter by Agent">
+                <span class="at-dropdown-value">All agents</span>
+                <span class="at-dropdown-chevron" aria-hidden="true"></span>
+              </button>
+              <div class="at-dropdown-menu" role="listbox" hidden>
+                <div class="at-dropdown-option" role="option" data-value="" aria-selected="true">All agents</div>
+              </div>
+            </div>
+            <div class="at-dropdown" data-at-dropdown id="live-tx-wallet-filter">
+              <input type="hidden" id="live-tx-wallet-filter-input" value="">
+              <button type="button" class="at-dropdown-btn" aria-haspopup="listbox" aria-expanded="false" aria-label="Filter by Agent Wallet">
+                <span class="at-dropdown-value">All wallets</span>
+                <span class="at-dropdown-chevron" aria-hidden="true"></span>
+              </button>
+              <div class="at-dropdown-menu" role="listbox" hidden>
+                <div class="at-dropdown-option" role="option" data-value="" aria-selected="true">All wallets</div>
+              </div>
+            </div>
+            <button type="button" class="btn-sm-ghost" id="live-tx-clear-filters" hidden>Clear all</button>
+          </div>
+          <p class="tx-filter-active" id="live-tx-active-filters" role="status" aria-live="polite" hidden></p>
           <div class="tx-table-wrap" id="live-tx-table-mount"></div>
         </div>
 
@@ -7016,6 +7072,123 @@
       const detail = liveTxRestoreFailedDetail ? ' (cause: ' + liveTxRestoreFailedDetail + ')' : '';
       setLivePaymentStatus('RENDER ERROR — live payment table could not be rendered. RESTORE FAILED (' + failedStep + ') — the displayed payment surfaces may be mixed; the previous snapshot was NOT fully restored.' + detail);
     }
+    /* Live-settlements filters: Agent and Wallet pickers that send the
+       selected values as GET /api/payments query parameters. The API is
+       the only source of truth for attribution: the option lists are
+       derived from the most recent unfiltered response, a filtered
+       response never narrows them, and a record without attribution is
+       never given one here — it simply does not match any filter value.
+       An empty value means "no filter". */
+    let liveTxFilters = { agent: '', wallet: '' };
+    let liveTxFilterOptionsCache = { agents: [], wallets: [] };
+
+    function liveTxPaymentsPath() {
+      const params = [];
+      if (liveTxFilters.agent !== '') params.push('agent=' + encodeURIComponent(liveTxFilters.agent));
+      if (liveTxFilters.wallet !== '') params.push('wallet=' + encodeURIComponent(liveTxFilters.wallet));
+      return params.length ? '/api/payments?' + params.join('&') : '/api/payments';
+    }
+
+    function liveTxFilterOptions(payments) {
+      const agents = [];
+      const wallets = [];
+      for (const p of payments || []) {
+        if (!p || typeof p !== 'object') continue;
+        const a = p.agentId;
+        if ((typeof a === 'string' && a !== '') || typeof a === 'number') {
+          const s = String(a);
+          if (agents.indexOf(s) === -1) agents.push(s);
+        }
+        const w = p.walletId;
+        if (typeof w === 'string' && w !== '') {
+          if (wallets.indexOf(w) === -1) wallets.push(w);
+        }
+      }
+      agents.sort();
+      wallets.sort();
+      return { agents, wallets };
+    }
+
+    function liveTxActiveFilterText() {
+      const parts = [];
+      if (liveTxFilters.agent !== '') parts.push('Agent #' + liveTxFilters.agent);
+      if (liveTxFilters.wallet !== '') parts.push('Wallet ' + liveTxFilters.wallet);
+      return parts.length ? 'Filtered by ' + parts.join(' \u00b7 ') + '.' : '';
+    }
+
+    function renderLiveTxFilterMenu(kind, values, allLabel) {
+      const menu = document.querySelector('#live-tx-' + kind + '-filter .at-dropdown-menu');
+      if (!menu) return;
+      const current = liveTxFilters[kind];
+      const options = [{ value: '', label: allLabel }];
+      for (const v of values) options.push({ value: v, label: kind === 'agent' ? 'Agent #' + v : v });
+      // Only rewrite the menu when its options or the selection actually
+      // changed, so a refresh never disturbs an open menu.
+      const key = current + '\n' + options.map(o => o.value).join('\n');
+      if (menu.getAttribute('data-options-key') === key) return;
+      menu.setAttribute('data-options-key', key);
+      menu.innerHTML = options.map(o =>
+        '<div class="at-dropdown-option" role="option" data-value="' + escapeHtml(o.value) + '" aria-selected="' + (o.value === current ? 'true' : 'false') + '">' + escapeHtml(o.label) + '</div>'
+      ).join('');
+    }
+
+    function renderLiveTxFilters(payments) {
+      // Refresh the option cache only from an unfiltered response: a
+      // filtered response is a subset, and deriving options from it
+      // would silently drop values the user could still pick. A null
+      // payload (a control-only re-render) never touches the cache.
+      if (Array.isArray(payments) && liveTxFilters.agent === '' && liveTxFilters.wallet === '') {
+        liveTxFilterOptionsCache = liveTxFilterOptions(payments);
+      }
+      renderLiveTxFilterMenu('agent', liveTxFilterOptionsCache.agents, 'All agents');
+      renderLiveTxFilterMenu('wallet', liveTxFilterOptionsCache.wallets, 'All wallets');
+      const active = document.getElementById('live-tx-active-filters');
+      if (active) {
+        const text = liveTxActiveFilterText();
+        active.textContent = text;
+        active.hidden = text === '';
+      }
+      const clearBtn = document.getElementById('live-tx-clear-filters');
+      if (clearBtn) clearBtn.hidden = liveTxFilters.agent === '' && liveTxFilters.wallet === '';
+    }
+
+    function liveTxFilterChanged(kind, value) {
+      const next = typeof value === 'string' ? value : '';
+      if (liveTxFilters[kind] === next) return false;
+      liveTxFilters[kind] = next;
+      try { renderLiveTxFilters(null); } catch { /* filter UI never blocks the reload */ }
+      // Return the in-flight load (false when nothing changed), so a
+      // caller can await the reload; the page listeners ignore the return.
+      return loadLiveTxTable(false);
+    }
+
+    function liveTxClearFilters() {
+      if (liveTxFilters.agent === '' && liveTxFilters.wallet === '') return false;
+      liveTxFilters.agent = '';
+      liveTxFilters.wallet = '';
+      const agentInput = document.getElementById('live-tx-agent-filter-input');
+      if (agentInput) agentInput.value = '';
+      const walletInput = document.getElementById('live-tx-wallet-filter-input');
+      if (walletInput) walletInput.value = '';
+      const agentLabel = document.querySelector('#live-tx-agent-filter .at-dropdown-value');
+      if (agentLabel) agentLabel.textContent = 'All agents';
+      const walletLabel = document.querySelector('#live-tx-wallet-filter .at-dropdown-value');
+      if (walletLabel) walletLabel.textContent = 'All wallets';
+      try { renderLiveTxFilters(null); } catch { /* filter UI never blocks the reload */ }
+      // Return the in-flight load (false when nothing changed), so a
+      // caller can await the reload; the page listeners ignore the return.
+      return loadLiveTxTable(false);
+    }
+
+    function initLiveTxFilters() {
+      const agentInput = document.getElementById('live-tx-agent-filter-input');
+      if (agentInput) agentInput.addEventListener('change', () => { liveTxFilterChanged('agent', agentInput.value); });
+      const walletInput = document.getElementById('live-tx-wallet-filter-input');
+      if (walletInput) walletInput.addEventListener('change', () => { liveTxFilterChanged('wallet', walletInput.value); });
+      const clearBtn = document.getElementById('live-tx-clear-filters');
+      if (clearBtn) clearBtn.addEventListener('click', () => { liveTxClearFilters(); });
+    }
+
     async function loadLiveTxTable(isRefresh) {
       const mount = document.getElementById('live-tx-table-mount');
       if (!mount) return;
@@ -7031,7 +7204,10 @@
          API calls — a hung request must end in the error state, never in
          a permanent "Loading..." line. Implemented as a race (not an
          AbortController signal) so the fetch call keeps its exact
-         one-argument form, which two suites assert on the loader source. A timed-out race rejects with a named TimeoutError;
+         one-argument form, which two suites assert on the loader source.
+         The request path comes from liveTxPaymentsPath(), which appends
+         the active Agent/Wallet filter parameters (or nothing when no
+         filter is set). A timed-out race rejects with a named TimeoutError;
          the underlying GET is side-effect-free, so letting it finish
          unseen is harmless. */
       let txTimeoutId;
@@ -7044,7 +7220,7 @@
       });
       let res;
       try {
-        res = await Promise.race([fetch(apiUrl('/api/payments')), txTimeout]);
+        res = await Promise.race([fetch(apiUrl(liveTxPaymentsPath())), txTimeout]);
         clearTimeout(txTimeoutId);
       } catch (err) {
         clearTimeout(txTimeoutId);
@@ -7070,11 +7246,12 @@
           else setLivePaymentStatus(lastLivePaymentSummary ? 'STALE — refresh failed: network unavailable. Last displayed records and counts are retained.' : 'ERROR — payment API could not be reached; counts unavailable.');
         }
         if (isRefresh) return;
-        mount.innerHTML = isConfigError
+        mount.innerHTML = (isConfigError
           ? '<p style="padding:16px;font-size:13px;color:var(--text-secondary);">Live settlements unavailable — the resource API is not configured. The historical archive below is unaffected.</p>'
           : isTimeout
             ? '<p style="padding:16px;font-size:13px;color:var(--text-secondary);">Live settlements unavailable — the payment API request timed out. The historical archive below is unaffected.</p>'
-            : '<p style="padding:16px;font-size:13px;color:var(--text-secondary);">Live settlements unavailable — the facilitator could not be reached. The historical archive below is unaffected.</p>';
+            : '<p style="padding:16px;font-size:13px;color:var(--text-secondary);">Live settlements unavailable — the facilitator could not be reached. The historical archive below is unaffected.</p>')
+          + '<p><button type="button" class="btn-sm-ghost" onclick="loadLiveTxTable(false)">Retry</button></p>';
         const wsErrEl = document.getElementById('wallet-settlement-summary');
         if (wsErrEl) wsErrEl.textContent = 'Settlement counts unavailable — the live payment records could not be loaded.';
         const wlErrEl = document.getElementById('wallet-latest-settlements');
@@ -7086,7 +7263,7 @@
         // PM-01 follow-up: same repair-warning guard as the network path.
         if (!liveTxDisplayRepairRequired) setLivePaymentStatus((lastLivePaymentSummary ? 'STALE — last displayed records and counts retained. ' : 'ERROR — counts unavailable. ') + 'Payment API returned HTTP ' + res.status + '.');
         if (isRefresh) return;
-        mount.innerHTML = '<p style="padding:16px;font-size:13px;color:var(--text-secondary);">Live settlements unavailable (HTTP ' + res.status + '). The historical archive below is unaffected.</p>';
+        mount.innerHTML = '<p style="padding:16px;font-size:13px;color:var(--text-secondary);">Live settlements unavailable (HTTP ' + res.status + '). The historical archive below is unaffected.</p>' + '<p><button type="button" class="btn-sm-ghost" onclick="loadLiveTxTable(false)">Retry</button></p>';
         const wsErrEl = document.getElementById('wallet-settlement-summary');
         if (wsErrEl) wsErrEl.textContent = 'Settlement counts unavailable — the live payment records could not be loaded.';
         const wlErrEl = document.getElementById('wallet-latest-settlements');
@@ -7102,7 +7279,7 @@
         // PM-01 follow-up: same repair-warning guard as the network path.
         if (!liveTxDisplayRepairRequired) setLivePaymentStatus((lastLivePaymentSummary ? 'STALE — last displayed records and counts retained. ' : 'Counts unavailable. ') + 'MALFORMED RESPONSE — payment API returned unreadable JSON.');
         if (isRefresh) return;
-        mount.innerHTML = '<p style="padding:16px;font-size:13px;color:var(--text-secondary);">Live settlements unavailable — the facilitator returned an unreadable response. The historical archive below is unaffected.</p>';
+        mount.innerHTML = '<p style="padding:16px;font-size:13px;color:var(--text-secondary);">Live settlements unavailable — the facilitator returned an unreadable response. The historical archive below is unaffected.</p>' + '<p><button type="button" class="btn-sm-ghost" onclick="loadLiveTxTable(false)">Retry</button></p>';
         const wsErrEl = document.getElementById('wallet-settlement-summary');
         if (wsErrEl) wsErrEl.textContent = 'Settlement counts unavailable — the live payment records could not be loaded.';
         const wlErrEl = document.getElementById('wallet-latest-settlements');
@@ -7121,14 +7298,25 @@
         // PM-01 follow-up: same repair-warning guard as the network path.
         if (!liveTxDisplayRepairRequired) setLivePaymentStatus((lastLivePaymentSummary ? 'STALE — last displayed records and counts retained. ' : 'Counts unavailable. ') + 'MALFORMED RESPONSE — unexpected payment list or record shape.');
         if (isRefresh) return;
-        mount.innerHTML = '<p style="padding:16px;font-size:13px;color:var(--text-secondary);">Live settlements unavailable — unexpected response shape. The historical archive below is unaffected.</p>';
+        mount.innerHTML = '<p style="padding:16px;font-size:13px;color:var(--text-secondary);">Live settlements unavailable — unexpected response shape. The historical archive below is unaffected.</p>' + '<p><button type="button" class="btn-sm-ghost" onclick="loadLiveTxTable(false)">Retry</button></p>';
         const wsErrEl = document.getElementById('wallet-settlement-summary');
         if (wsErrEl) wsErrEl.textContent = 'Settlement counts unavailable — the live payment records could not be loaded.';
         const wlErrEl = document.getElementById('wallet-latest-settlements');
         if (wlErrEl) wlErrEl.textContent = 'Latest settlements unavailable — the live payment records could not be loaded.';
         return;
       }
+      // Refresh the filter option lists from this response (unfiltered
+      // loads only) and re-render the filter controls. Best-effort: the
+      // filter UI never fails the list load.
+      try { renderLiveTxFilters(payments); } catch { /* filter UI never fails the list load */ }
       if (payments.length === 0) {
+        const filtersActive = liveTxFilters.agent !== '' || liveTxFilters.wallet !== '';
+        const emptyText = filtersActive
+          ? 'No payment records match the selected filters.'
+          : 'No live settlements recorded yet.';
+        const emptyStatus = filtersActive
+          ? 'EMPTY — No payment records match the selected filters.'
+          : 'EMPTY — API returned no payment records.';
         // PM-01 follow-up: while the display is repair-required, an empty
         // response must perform a complete empty-state rendering — empty
         // live markup, KPI, and a full archive rebuild — to clear the
@@ -7139,7 +7327,7 @@
         if (liveTxDisplayRepairRequired) {
           const prev = captureLiveTxSnapshot();
           try {
-            mount.innerHTML = '<p style="padding:16px;font-size:13px;color:var(--text-secondary);">No live settlements recorded yet.</p>';
+            mount.innerHTML = '<p style="padding:16px;font-size:13px;color:var(--text-secondary);">' + emptyText + '</p>';
             updateLiveTxKpi(payments);
             hasSuccessfulLiveTxSnapshot = true;
             renderArchive(realTransactionsData);
@@ -7160,7 +7348,7 @@
           // PM-01-R1: publish the EMPTY status only after the complete
           // empty rendering and the repair-state clearance, never
           // mid-repair.
-          setLivePaymentStatus('EMPTY — API returned no payment records.');
+          setLivePaymentStatus(emptyStatus);
           return;
         }
         if (isRefresh && hasSuccessfulLiveTxSnapshot) {
@@ -7178,7 +7366,7 @@
         // status are all applied; a failure restores the previous display.
         const prev = captureLiveTxSnapshot();
         try {
-          mount.innerHTML = '<p style="padding:16px;font-size:13px;color:var(--text-secondary);">No live settlements recorded yet.</p>';
+          mount.innerHTML = '<p style="padding:16px;font-size:13px;color:var(--text-secondary);">' + emptyText + '</p>';
           updateLiveTxKpi(payments);
           hasSuccessfulLiveTxSnapshot = true;
         } catch (err) {
@@ -7189,7 +7377,7 @@
         }
         // PM-01-R1: publish the EMPTY status only after the empty markup
         // and KPI are applied — never before, and never after a failure.
-        setLivePaymentStatus('EMPTY — API returned no payment records.');
+        setLivePaymentStatus(emptyStatus);
         return;
       }
       // Detail enrichment (Agent A evidence): the stored list carries no
@@ -10007,6 +10195,7 @@
     document.getElementById('revoke-permissions-btn').addEventListener('click', () => permissionControl('revoke'));
     document.getElementById('perm-agent-select').addEventListener('change', () => loadPermissionsPage());
     atDropdownInit();
+    initLiveTxFilters();
     loadPermissionsPage();
 
     // Real Concordium Browser Wallet connection (T5). The Connect Wallet

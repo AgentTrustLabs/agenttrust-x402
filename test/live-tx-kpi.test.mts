@@ -82,7 +82,7 @@ test('01. the beacon KPI is a live element, not a hardcoded count', () => {
 });
 
 test('02. the KPI adds no API request', () => {
-  const fetches = (html.match(/fetch\(apiUrl\('\/api\/payments'\)\)/g) ?? []).length;
+  const fetches = (html.match(/fetch\(apiUrl\(liveTxPaymentsPath\(\)\)\)/g) ?? []).length;
   eq(fetches, 1, 'one list fetch in the whole page');
   ok(html.includes('function updateLiveTxKpi'), 'KPI updater exists');
   const updater = extractFunctionSource('updateLiveTxKpi');
@@ -163,6 +163,7 @@ const LOADER_MODULE_VARS = [
   'liveTxRequestSeq', 'liveTxDisplayRepairRequired', 'liveTxRestoreFailedStep',
   'liveTxRestoreFailedDetail', 'ARCHIVE_SURFACE_IDS', 'boundLiveTxRows',
   'boundArchiveRows', 'liveTxListenersNeedRebind', 'archiveListenersNeedRebind',
+  'liveTxFilters', 'liveTxFilterOptionsCache',
 ];
 
 type FetchDelivery =
@@ -355,6 +356,13 @@ function __snapshot() {
       'const boundArchiveRows = new WeakSet();',
       'let liveTxListenersNeedRebind = false;',
       'let archiveListenersNeedRebind = false;',
+      "let liveTxFilters = { agent: '', wallet: '' };",
+      'let liveTxFilterOptionsCache = { agents: [], wallets: [] };',
+      extractFunctionSource('liveTxPaymentsPath'),
+      extractFunctionSource('liveTxFilterOptions'),
+      extractFunctionSource('liveTxActiveFilterText'),
+      extractFunctionSource('renderLiveTxFilterMenu'),
+      extractFunctionSource('renderLiveTxFilters'),
       extractFunctionSource('escapeHtml'),
       extractFunctionSource('ccdscanTxUrl'),
       extractFunctionSource('liveProofProgress'),
@@ -375,7 +383,9 @@ function __snapshot() {
       'updateLiveTxKpi', 'bindLiveTxRowListeners', 'bindArchiveRowListeners',
       'captureLiveTxSnapshot', 'restoreLiveTxSnapshot',
       'reportLiveTxRenderError', 'reportLiveTxRestoreError',
-      'loadLiveTxTable', 'refreshLiveTxTable', 'escapeHtml', 'ccdscanTxUrl',
+      'loadLiveTxTable', 'refreshLiveTxTable',
+      'liveTxPaymentsPath', 'liveTxFilterOptions', 'liveTxActiveFilterText',
+      'renderLiveTxFilterMenu', 'renderLiveTxFilters', 'escapeHtml', 'ccdscanTxUrl',
     ],
     data: { location: { hash: '' } },
     free: [
@@ -564,6 +574,13 @@ function __snapshot() {
       'const boundArchiveRows = new WeakSet();',
       'let liveTxListenersNeedRebind = false;',
       'let archiveListenersNeedRebind = false;',
+      "let liveTxFilters = { agent: '', wallet: '' };",
+      'let liveTxFilterOptionsCache = { agents: [], wallets: [] };',
+      extractFunctionSource('liveTxPaymentsPath'),
+      extractFunctionSource('liveTxFilterOptions'),
+      extractFunctionSource('liveTxActiveFilterText'),
+      extractFunctionSource('renderLiveTxFilterMenu'),
+      extractFunctionSource('renderLiveTxFilters'),
       ...rendererFns,
       extractFunctionSource('liveTxTableSignature'),
       extractFunctionSource('setLivePaymentStatus'),
@@ -587,6 +604,8 @@ function __snapshot() {
       'bindArchiveRowListeners', 'captureLiveTxSnapshot',
       'restoreLiveTxSnapshot', 'reportLiveTxRenderError',
       'reportLiveTxRestoreError', 'loadLiveTxTable', 'refreshLiveTxTable',
+      'liveTxPaymentsPath', 'liveTxFilterOptions', 'liveTxActiveFilterText',
+      'renderLiveTxFilterMenu', 'renderLiveTxFilters',
     ],
     data: { location: { hash: '' }, TESTNET_NETWORK_LABELS },
     free: [
@@ -818,6 +837,13 @@ function __snapshot() {
       'const boundArchiveRows = new WeakSet();',
       'let liveTxListenersNeedRebind = false;',
       'let archiveListenersNeedRebind = false;',
+      "let liveTxFilters = { agent: '', wallet: '' };",
+      'let liveTxFilterOptionsCache = { agents: [], wallets: [] };',
+      extractFunctionSource('liveTxPaymentsPath'),
+      extractFunctionSource('liveTxFilterOptions'),
+      extractFunctionSource('liveTxActiveFilterText'),
+      extractFunctionSource('renderLiveTxFilterMenu'),
+      extractFunctionSource('renderLiveTxFilters'),
       'const realTransactionsData = [{ hash: "' + digestA + '" }, { hash: "' + digestB + '" }, { hash: "' + digestOther + '" }];',
       ...rendererFns,
       extractFunctionSource('applyArchiveDedup'),
@@ -844,6 +870,8 @@ function __snapshot() {
       'captureLiveTxSnapshot', 'restoreLiveTxSnapshot',
       'reportLiveTxRenderError', 'reportLiveTxRestoreError',
       'loadLiveTxTable', 'refreshLiveTxTable',
+      'liveTxPaymentsPath', 'liveTxFilterOptions', 'liveTxActiveFilterText',
+      'renderLiveTxFilterMenu', 'renderLiveTxFilters',
     ],
     data: { location: { hash: '' }, TESTNET_NETWORK_LABELS },
     free: [
@@ -1194,6 +1222,13 @@ function __snapshot() {
       'const boundArchiveRows = new WeakSet();',
       'let liveTxListenersNeedRebind = false;',
       'let archiveListenersNeedRebind = false;',
+      "let liveTxFilters = { agent: '', wallet: '' };",
+      'let liveTxFilterOptionsCache = { agents: [], wallets: [] };',
+      extractFunctionSource('liveTxPaymentsPath'),
+      extractFunctionSource('liveTxFilterOptions'),
+      extractFunctionSource('liveTxActiveFilterText'),
+      extractFunctionSource('renderLiveTxFilterMenu'),
+      extractFunctionSource('renderLiveTxFilters'),
       'const realTransactionsData = ' + JSON.stringify(archiveRows) + ';',
       ...rendererFns,
       ...archiveFns,
@@ -1222,6 +1257,8 @@ function __snapshot() {
       'bindLiveTxRowListeners', 'captureLiveTxSnapshot',
       'restoreLiveTxSnapshot', 'reportLiveTxRenderError',
       'reportLiveTxRestoreError', 'loadLiveTxTable', 'refreshLiveTxTable',
+      'liveTxPaymentsPath', 'liveTxFilterOptions', 'liveTxActiveFilterText',
+      'renderLiveTxFilterMenu', 'renderLiveTxFilters',
     ],
     data: { location: { hash: '' }, TESTNET_NETWORK_LABELS },
     free: [
