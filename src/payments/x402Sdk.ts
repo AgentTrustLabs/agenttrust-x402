@@ -75,11 +75,19 @@ export function createHttpFacilitator(opts: HttpFacilitatorOptions): ConsumerFac
         paymentRequirements: requirements,
       });
     },
-    async settle(paymentPayload, requirements) {
+    async settle(paymentPayload, requirements, opts?) {
+      // Attribution rides as top-level `agentId` / `walletId` fields on the
+      // settle envelope, which the facilitator core parses and validates.
+      // Included ONLY when present: without attribution the body is
+      // byte-identical to the historical envelope. The facilitator records
+      // the attribution from the body as presented; it is metadata, not
+      // authorization, and no token is required to record it.
       return post('/settle', {
         x402Version: 2,
         paymentPayload,
         paymentRequirements: requirements,
+        ...(opts?.attribution?.agentId !== undefined ? { agentId: opts.attribution.agentId } : {}),
+        ...(opts?.attribution?.walletId !== undefined ? { walletId: opts.attribution.walletId } : {}),
       });
     },
     async getSupported() {
@@ -110,11 +118,15 @@ export function createHttpFacilitator(opts: HttpFacilitatorOptions): ConsumerFac
         clearTimeout(timer);
       }
     },
-    async listPayments(limit?: number) {
+    async listPayments(limit?: number, filter?: { agentId?: string; walletId?: string }) {
       const ac = new AbortController();
       const timer = setTimeout(() => ac.abort(), timeoutMs);
       try {
-        const query = limit === undefined ? '' : `?limit=${encodeURIComponent(String(limit))}`;
+        const params = new URLSearchParams();
+        if (limit !== undefined) params.set('limit', String(limit));
+        if (filter?.agentId !== undefined) params.set('agent', filter.agentId);
+        if (filter?.walletId !== undefined) params.set('wallet', filter.walletId);
+        const query = params.size > 0 ? `?${params.toString()}` : '';
         const res = await fetch(`${base}/payments${query}`, { headers, signal: ac.signal });
         const text = await res.text();
         let body: unknown;

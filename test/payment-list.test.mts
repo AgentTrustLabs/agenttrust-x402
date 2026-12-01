@@ -9,6 +9,9 @@
  *     public fields only (no requirements key, no rejection counters,
  *     no signatures), and no live verification per item — the route
  *     works with no verifier configured and lists stored state only.
+ *     Each item also carries the recorded attribution (agentId/walletId,
+ *     null when the payment was recorded without attribution) and the
+ *     amount/payTo/network/asset derived from the stored requirements key.
  *
  * Fully offline. Temp SQLite + mock-mode facilitator on port 0.
  * No broadcast, no signing, no network.
@@ -158,10 +161,16 @@ test('04. HTTP list: 200, newest first, public fields only', async () => {
     eq(payments[1]!['paymentDigest'], DIGEST_B, 'tie group second');
     eq(payments[2]!['paymentDigest'], DIGEST_C, 'older row last');
     for (const p of payments) {
-      eq(Object.keys(p).sort().join(','), 'attempted,createdAt,paymentDigest,state,transactionHash,updatedAt', 'public fields only');
+      eq(Object.keys(p).sort().join(','), 'agentId,amount,asset,attempted,createdAt,network,payTo,paymentDigest,state,transactionHash,updatedAt,walletId', 'public fields only');
       ok(typeof p['paymentDigest'] === 'string', 'digest present');
       ok(typeof p['state'] === 'string', 'state present');
       ok(typeof p['updatedAt'] === 'number', 'updatedAt present');
+      eq(p['agentId'], null, 'unattributed row: agentId null');
+      eq(p['walletId'], null, 'unattributed row: walletId null');
+      eq(p['amount'], '1', 'amount from stored requirements key');
+      eq(p['payTo'], PAY_TO, 'payTo from stored requirements key');
+      eq(p['network'], CAIP2, 'network from stored requirements key');
+      eq(p['asset'], 'CCD', 'asset from stored requirements key');
     }
     eq(payments[0]!['state'], 'finalized', 'stored finalized');
     eq(payments[1]!['state'], 'outcome_unknown', 'stored outcome_unknown');

@@ -243,6 +243,44 @@ test('21. two different request ids sharing one hash are rejected', async () => 
   eq(b.status, 409, 'second must be replay');
 });
 
+test('22. envelope attribution is threaded to the facilitator settle call', async () => {
+  const seen: Array<unknown> = [];
+  const p = makeProvider({
+    facilitator: {
+      verify: async () => ({ isValid: true }),
+      settle: async (_payload: unknown, _reqs: unknown, opts?: unknown) => {
+        seen.push(opts);
+        return { success: true, transaction: HASH, network: CAIP2 };
+      },
+    },
+  });
+  const out = await p.handlePayment(JSON.stringify(payload({ agentId: 'agent-1', walletId: 'wlt_1' })));
+  eq(out.status, 200, 'status');
+  eq(seen.length, 1, 'settle called once');
+  const att = (seen[0] as { attribution: { agentId?: string; walletId?: string } }).attribution;
+  eq(att.agentId, 'agent-1', 'agentId threaded');
+  eq(att.walletId, 'wlt_1', 'walletId threaded');
+});
+
+test('23. malformed envelope attribution is refused before settle', async () => {
+  let settled = false;
+  const p = makeProvider({
+    facilitator: {
+      verify: async () => ({ isValid: true }),
+      settle: async () => {
+        settled = true;
+        return { success: true, transaction: HASH, network: CAIP2 };
+      },
+    },
+  });
+  const out = await p.handlePayment(JSON.stringify(payload({ agentId: '' })));
+  eq(out.status, 400, 'empty agentId refused');
+  eq(settled, false, 'settle never called');
+  const out2 = await p.handlePayment(JSON.stringify(payload({ walletId: 'x'.repeat(129) })));
+  eq(out2.status, 400, 'overlong walletId refused');
+  eq(settled, false, 'still never called');
+});
+
 // ── runner ───────────────────────────────────────────────────────────────────
 let failed = 0;
 for (const [name, fn] of tests) {

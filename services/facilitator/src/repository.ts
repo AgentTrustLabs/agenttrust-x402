@@ -63,6 +63,29 @@ export interface PaymentRow {
    * A terminal `rejected` state requires this to reach `REJECTION_CONFIRMATIONS_REQUIRED`.
    */
   rejection_observation_count: number;
+  /**
+   * Agent attribution, recorded at settle time from the caller's settle request.
+   * Null on rows settled before attribution existed, or settled without it.
+   * Caller-asserted (the facilitator has no agent registry): the resource
+   * server / agent pipeline is the trusted party that knows which agent paid.
+   * First-writer-wins — never overwritten once set (see `setAttribution`).
+   */
+  agent_id: string | null;
+  /** Agent wallet that paid, same provenance and semantics as `agent_id`. */
+  wallet_id: string | null;
+}
+
+/**
+ * Agent attribution for a payment: which agent (and which of its wallets)
+ * submitted the payment for settlement. Both fields are optional; at least
+ * one must be present for the attribution to be meaningful. Values are
+ * caller-asserted identifiers, validated as bounded strings at the wire
+ * layer (see `parseAttribution` in core.ts) — the facilitator never
+ * invents them.
+ */
+export interface PaymentAttribution {
+  agentId?: string;
+  walletId?: string;
 }
 
 /** How many consistent rejection observations a terminal rejection requires. */
@@ -266,6 +289,18 @@ export interface SettlementRepository {
   markFailed(paymentDigest: string, reason: string, transaction?: string): void;
   /** Apply verified evidence. The ONLY path to `finalized`. */
   reconcile(input: ReconcileInput): ReconcileResult;
+  /**
+   * Record agent attribution for a payment, first-writer-wins.
+   *
+   * Called by the settle path at settle time (after the atomic claim), never
+   * after finalization and never from a guess: the values come from the
+   * settle request for this exact payment digest. A column that already
+   * holds a value keeps it — a later settle attempt (e.g. a resumable retry
+   * or an idempotent replay) with different attribution cannot rewrite
+   * history. A no-op when the payment does not exist or the attribution is
+   * empty; never throws for a missing row.
+   */
+  setAttribution(paymentDigest: string, attribution: PaymentAttribution): void;
   get(paymentDigest: string): PaymentRow | undefined;
   /** Find a payment by its recorded transaction hash. Read-only. */
   getByTransaction(txHash: string): PaymentRow | undefined;
@@ -279,8 +314,12 @@ export interface SettlementRepository {
    * the deterministic tie-breaker (the digest is the primary key, so the
    * order is total). `limit` is the caller's responsibility: the HTTP
    * route validates it (integer, 1..100) before calling this.
+   *
+   * `filter` restricts to one agent's and/or one wallet's payments. An
+   * absent filter returns all payments; a filter field that is undefined
+   * is not a constraint. Filter values are matched exactly.
    */
-  listPayments(limit: number): PaymentRow[];
+  listPayments(limit: number, filter?: PaymentAttribution): PaymentRow[];
   recoverablePayments(): PaymentRow[];
   pendingCount(): number;
   close(): void;
@@ -301,7 +340,11 @@ CREATE TABLE IF NOT EXISTS payments (
   attempted        INTEGER NOT NULL DEFAULT 0,
   -- bounded confirmation gate for terminal rejection. A single 'failed'/'rejected'
   -- observation does not terminalize; the count must reach 2 consistent observations.
-  rejection_observation_count INTEGER NOT NULL DEFAULT 0
+  rejection_observation_count INTEGER NOT NULL DEFAULT 0,
+  -- agent attribution, recorded at settle time from the settle request.
+  -- Nullable: rows settled before attribution existed (or without it) stay NULL.
+  agent_id         TEXT,
+  wallet_id        TEXT
 );
 
 CREATE TABLE IF NOT EXISTS payment_claims (
@@ -335,6 +378,10 @@ CREATE TABLE IF NOT EXISTS transitions (
 CREATE INDEX IF NOT EXISTS idx_transitions_payment ON transitions(payment_digest, id);
 CREATE INDEX IF NOT EXISTS idx_payments_state ON payments(state);
 `;
+// NOTE: `idx_payments_agent` is created by `migrate()`, not here. SCHEMA runs
+// before migrate(), and on a legacy database the agent columns do not exist
+// yet when SCHEMA executes — creating the index here would fail with
+// "no such column: agent_id" and abort startup on any pre-attribution DB.
 // the old sign_events / sign_attempts tables and the
 // approved-requires-created trigger are GONE from this schema. Owner
 // authorization state lives in the Owner-private database
@@ -394,6 +441,16 @@ export class SqliteSettlementRepository implements SettlementRepository {
     if (!paymentExisting.has('rejection_observation_count')) {
       this.db.exec('ALTER TABLE payments ADD COLUMN rejection_observation_count INTEGER NOT NULL DEFAULT 0');
     }
+    // Agent attribution columns, same additive pattern: existing rows keep NULL,
+    // which is the correct semantics (settled before attribution existed, or without it).
+    // No existing row is rewritten, no history is touched.
+    if (!paymentExisting.has('agent_id')) {
+      this.db.exec('ALTER TABLE payments ADD COLUMN agent_id TEXT');
+    }
+    if (!paymentExisting.has('wallet_id')) {
+      this.db.exec('ALTER TABLE payments ADD COLUMN wallet_id TEXT');
+    }
+    this.db.exec('CREATE INDEX IF NOT EXISTS idx_payments_agent ON payments(agent_id, wallet_id)');
   }
 
   // ─── verification note ───────────────────────────────────────────────
@@ -702,6 +759,24 @@ export class SqliteSettlementRepository implements SettlementRepository {
   }
 
   /**
+   * Record agent attribution, first-writer-wins (see the interface doc).
+   * `COALESCE` keeps an already-recorded value: a later attempt with
+   * different attribution cannot rewrite history, and a retry that fills
+   * in a value the first attempt never wrote (crash between claim and
+   * record) is the only way a NULL becomes non-NULL after the first write.
+   */
+  setAttribution(paymentDigest: string, attribution: PaymentAttribution): void {
+    if (attribution.agentId === undefined && attribution.walletId === undefined) return;
+    this.tx(() => {
+      this.db
+        .prepare(
+          'UPDATE payments SET agent_id = COALESCE(agent_id, ?), wallet_id = COALESCE(wallet_id, ?) WHERE payment_digest = ?',
+        )
+        .run(attribution.agentId ?? null, attribution.walletId ?? null, paymentDigest);
+    });
+  }
+
+  /**
    * Apply reconciliation evidence.
    *
    * The caller supplies an *observation*, not a decision — and this method does not trust it
@@ -823,7 +898,7 @@ export class SqliteSettlementRepository implements SettlementRepository {
   getByTransaction(txHash: string): PaymentRow | undefined {
     return this.db
       .prepare(
-        'SELECT payment_digest, requirements_key, state, tx_hash, created_at, updated_at, attempted, rejection_observation_count FROM payments WHERE tx_hash = ? LIMIT 1',
+        'SELECT payment_digest, requirements_key, state, tx_hash, created_at, updated_at, attempted, rejection_observation_count, agent_id, wallet_id FROM payments WHERE tx_hash = ? LIMIT 1',
       )
       .get(txHash) as unknown as PaymentRow | undefined;
   }
@@ -839,19 +914,30 @@ export class SqliteSettlementRepository implements SettlementRepository {
   listRecoverable(): PaymentRow[] {
     return this.db
       .prepare(
-        "SELECT payment_digest, requirements_key, state, tx_hash, created_at, updated_at, attempted FROM payments WHERE state IN ('submitting','outcome_unknown','observed','recovery_unavailable') AND tx_hash IS NOT NULL ORDER BY updated_at",
+        "SELECT payment_digest, requirements_key, state, tx_hash, created_at, updated_at, attempted, rejection_observation_count, agent_id, wallet_id FROM payments WHERE state IN ('submitting','outcome_unknown','observed','recovery_unavailable') AND tx_hash IS NOT NULL ORDER BY updated_at",
       )
       .all() as unknown as PaymentRow[];
   }
   listOutcomeUnknown(): PaymentRow[] {
     return this.listRecoverable();
   }
-  listPayments(limit: number): PaymentRow[] {
+  listPayments(limit: number, filter?: PaymentAttribution): PaymentRow[] {
+    const conditions: string[] = [];
+    const params: string[] = [];
+    if (filter?.agentId !== undefined) {
+      conditions.push('agent_id = ?');
+      params.push(filter.agentId);
+    }
+    if (filter?.walletId !== undefined) {
+      conditions.push('wallet_id = ?');
+      params.push(filter.walletId);
+    }
+    const where = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
     return this.db
       .prepare(
-        'SELECT payment_digest, requirements_key, state, tx_hash, created_at, updated_at, attempted FROM payments ORDER BY updated_at DESC, payment_digest ASC LIMIT ?',
+        `SELECT payment_digest, requirements_key, state, tx_hash, created_at, updated_at, attempted, rejection_observation_count, agent_id, wallet_id FROM payments ${where} ORDER BY updated_at DESC, payment_digest ASC LIMIT ?`,
       )
-      .all(limit) as unknown as PaymentRow[];
+      .all(...params, limit) as unknown as PaymentRow[];
   }
   recoverablePayments(): PaymentRow[] {
     return this.listRecoverable();
@@ -872,7 +958,7 @@ export class SqliteSettlementRepository implements SettlementRepository {
   private read(paymentDigest: string): PaymentRow | undefined {
     return this.db
       .prepare(
-        'SELECT payment_digest, requirements_key, state, tx_hash, created_at, updated_at, attempted, rejection_observation_count FROM payments WHERE payment_digest = ?',
+        'SELECT payment_digest, requirements_key, state, tx_hash, created_at, updated_at, attempted, rejection_observation_count, agent_id, wallet_id FROM payments WHERE payment_digest = ?',
       )
       .get(paymentDigest) as unknown as PaymentRow | undefined;
   }

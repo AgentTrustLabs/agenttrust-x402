@@ -18,7 +18,7 @@
 import type { SponsorSigner } from './signer.js';
 import { computeFinalizedTransactionHash } from './signer.js';
 import { paymentDigest, requirementsKey } from './store.js';
-import { SqliteSettlementRepository, evidenceDigestOf, type SettlementRepository } from './repository.js';
+import { SqliteSettlementRepository, evidenceDigestOf, type SettlementRepository, type PaymentAttribution } from './repository.js';
 import type { AuthorizationClient, AuthorizationRequest } from './authorization.js';
 import { LocalAuthorizationClient } from './authorization.js';
 import {
@@ -67,6 +67,53 @@ export interface SettleBody {
   transaction: string;
   network: string;
   extra?: Record<string, unknown>;
+}
+
+/**
+ * Attribution field validation (shared by the settle envelope and the
+ * `GET /payments` filter, which imports this from server.ts).
+ *
+ * An attribution field is a caller-asserted identifier: a non-empty string,
+ * at most 128 characters, with no control characters. Anything else is
+ * refused fail-closed — a caller that sends a malformed attribution must
+ * not silently lose the attribution it believed was recorded.
+ */
+export const MAX_ATTRIBUTION_FIELD_LEN = 128;
+
+export function isAttributionField(v: unknown): v is string {
+  return (
+    typeof v === 'string' &&
+    v.length >= 1 &&
+    v.length <= MAX_ATTRIBUTION_FIELD_LEN &&
+    !/[\u0000-\u001f\u007f]/.test(v)
+  );
+}
+
+/**
+ * Extract optional agent attribution from a request body. Unknown extra
+ * fields are ignored; a present-but-malformed `agentId`/`walletId` is an
+ * error, never silently dropped.
+ */
+export function parseAttribution(
+  body: unknown,
+): { ok: true; attribution?: PaymentAttribution } | { ok: false; reason: string } {
+  if (!body || typeof body !== 'object') return { ok: true };
+  const b = body as Record<string, unknown>;
+  const out: PaymentAttribution = {};
+  if (b['agentId'] !== undefined) {
+    if (!isAttributionField(b['agentId'])) {
+      return { ok: false, reason: 'agentId must be a non-empty string of at most 128 characters' };
+    }
+    out.agentId = b['agentId'];
+  }
+  if (b['walletId'] !== undefined) {
+    if (!isAttributionField(b['walletId'])) {
+      return { ok: false, reason: 'walletId must be a non-empty string of at most 128 characters' };
+    }
+    out.walletId = b['walletId'];
+  }
+  if (out.agentId === undefined && out.walletId === undefined) return { ok: true };
+  return { ok: true, attribution: out };
 }
 
 export interface CoreOptions {
@@ -307,6 +354,19 @@ export class FacilitatorCore {
         payer: this.payerOf(payload),
         extra: { digest, idempotentReplay: true, simulated: this.simulatedFlag() },
       };
+    }
+
+    // Agent attribution is bound here, at settle time, immediately after the
+    // atomic claim: the payment is being established, and the caller (the
+    // resource server / agent pipeline) is the trusted party that knows which
+    // agent submitted it. First-writer-wins in the store: a resumable retry
+    // fills in a value the crashed first attempt never wrote, and never
+    // overwrites one already recorded. Idempotent replays (above) never
+    // reach this: a finalized record is never rewritten. Recording here —
+    // before sender verification — means a payment that fails verification
+    // is still attributable to the agent that attempted it.
+    if (parsed.attribution) {
+      this.store.setAttribution(digest, parsed.attribution);
     }
 
     // A `resumable` claim means the hash is already durable from a previous,
@@ -942,7 +1002,7 @@ export class FacilitatorCore {
   // ─── validation helpers ───────────────────────────────────────────────
 
   private parseEnvelope(body: unknown):
-    | { ok: true; payload: Record<string, any>; requirements: Record<string, any> }
+    | { ok: true; payload: Record<string, any>; requirements: Record<string, any>; attribution?: PaymentAttribution }
     | { ok: false; reason: string } {
     if (!body || typeof body !== 'object') return { ok: false, reason: 'body is not an object' };
     const b = body as Record<string, unknown>;
@@ -956,7 +1016,18 @@ export class FacilitatorCore {
     if (!(payload as Record<string, unknown>)['payload'] || typeof (payload as Record<string, unknown>)['payload'] !== 'object') {
       return { ok: false, reason: 'paymentPayload.payload is missing or not an object' };
     }
-    return { ok: true, payload: payload as Record<string, any>, requirements: requirements as Record<string, any> };
+    // Attribution is optional and validated, never silently dropped: a
+    // malformed agentId/walletId refuses the whole envelope. `verify`
+    // parses it too (same envelope) but does not record it — attribution
+    // is a settle-time fact, bound when the settlement is claimed.
+    const attribution = parseAttribution(body);
+    if (!attribution.ok) return { ok: false, reason: attribution.reason };
+    return {
+      ok: true,
+      payload: payload as Record<string, any>,
+      requirements: requirements as Record<string, any>,
+      ...(attribution.attribution ? { attribution: attribution.attribution } : {}),
+    };
   }
 
   private checkAgreement(payload: Record<string, any>, requirements: Record<string, any>): { ok: true } | { ok: false; reason: string } {

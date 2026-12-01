@@ -28,7 +28,18 @@ import type {
 /** Minimal facilitator surface required by the resource server. */
 export interface ConsumerFacilitator {
   verify(payload: PaymentPayload, requirements: PaymentRequirements): Promise<VerifyResponse>;
-  settle(payload: PaymentPayload, requirements: PaymentRequirements): Promise<SettleResponse>;
+  /**
+   * Settle a verified payment. `opts.attribution` is caller-asserted agent
+   * attribution (which agent / wallet submitted the payment); the
+   * facilitator records it at settle time, first-writer-wins, and returns
+   * it on the payment list/detail. Absent means "no attribution" — the
+   * payment is still settled, only unattributed.
+   */
+  settle(
+    payload: PaymentPayload,
+    requirements: PaymentRequirements,
+    opts?: { attribution?: PaymentAttribution },
+  ): Promise<SettleResponse>;
   getSupported(): Promise<{
     kinds: { x402Version: number; scheme: string; network: string; extra?: Record<string, unknown> }[];
     extensions?: string[];
@@ -49,8 +60,25 @@ export interface ConsumerFacilitator {
    * unavailable", never as an empty list. Returns the facilitator's HTTP
    * status and body so the caller can map 400/404. Stored rows only —
    * no live verification is performed per item.
+   *
+   * `filter` restricts to one agent's and/or one wallet's payments
+   * (exact match on the attribution recorded at settle time).
    */
-  listPayments?(limit?: number): Promise<{ status: number; body: unknown }>;
+  listPayments?(limit?: number, filter?: PaymentAttribution): Promise<{ status: number; body: unknown }>;
+}
+
+/**
+ * Agent attribution for a payment: which agent (and which of its wallets)
+ * submitted the payment for settlement. Both fields are optional; at
+ * least one must be present for the attribution to be meaningful.
+ * Structurally identical to the facilitator's `PaymentAttribution`
+ * (`services/facilitator/src/repository.ts`); the HTTP adapter bridges
+ * the two. Values are caller-asserted identifiers, validated as bounded
+ * strings at the facilitator wire layer — this layer never invents them.
+ */
+export interface PaymentAttribution {
+  agentId?: string;
+  walletId?: string;
 }
 
 export const X402_VERSION = 2;
@@ -314,6 +342,13 @@ export async function authorizePayment(opts: {
   /** Call the settlement interface. Default false: verify only. */
   settle?: boolean;
   audit?: Record<string, unknown>;
+  /**
+   * Agent attribution, threaded to the facilitator's settle request and
+   * recorded there at settle time (first-writer-wins). The agent pipeline
+   * supplies this; the payment is settled with or without it, only the
+   * attribution differs.
+   */
+  attribution?: PaymentAttribution;
   /** Unix seconds; injectable for deterministic expiry tests. */
   nowSeconds?: number;
   /** Permission gate. Runs before preflight and before any facilitator call. */
@@ -386,7 +421,12 @@ export async function authorizePayment(opts: {
 
   let settle: SettleResponse;
   try {
-    settle = await facilitator.settle(payload, requirements);
+    // Attribution is threaded to the facilitator only when present: the
+    // no-attribution call stays byte-identical to the historical two-arg
+    // call, so existing facilitators and mocks see no change.
+    settle = opts.attribution
+      ? await facilitator.settle(payload, requirements, { attribution: opts.attribution })
+      : await facilitator.settle(payload, requirements);
   } catch (e) {
     // Ambiguous: a thrown settle may have submitted. Retain capacity.
     if (reservationId && opts.onAmbiguous) opts.onAmbiguous(reservationId);
