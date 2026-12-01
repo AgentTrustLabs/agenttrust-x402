@@ -14,7 +14,7 @@
  *   - the live section exists above the archive section, with its own
  *     mount; the archive section is headed "Earlier Settlements —
  *     11 November 2026" and labelled HISTORICAL ARCHIVE;
- *   - the list fetches `apiUrl('/api/payments')` from a single call site,
+ *   - the list fetches `apiUrl(liveTxPaymentsPath())` from a single call site,
  *     with no retry-on-failure; the single fetch races a 10-second
  *     timeout (T1.2) that rejects with TimeoutError and never re-fetches.
  *     It re-fetches on a 30-second timer and on navigation to the
@@ -96,7 +96,10 @@ test('01. live section sits above the archive section, each with its own mount',
 });
 
 test('02. the list fetches GET /api/payments from a single call site, with no retry-on-failure', () => {
-  const fetches = (listBody.match(/fetch\(apiUrl\('\/api\/payments'\)\)/g) ?? []).length;
+  // The request path comes from liveTxPaymentsPath(): '/api/payments'
+  // unfiltered, '/api/payments?agent=...&wallet=...' when a filter is set.
+  // The fetch still takes exactly one argument (the configured base).
+  const fetches = (listBody.match(/fetch\(apiUrl\(liveTxPaymentsPath\(\)\)\)/g) ?? []).length;
   eq(fetches, 1, 'one list fetch');
   // The loader races the single fetch against a 10 s timeout (T1.2,
   // ca35dc6): that setTimeout rejects with TimeoutError and never
@@ -107,8 +110,8 @@ test('02. the list fetches GET /api/payments from a single call site, with no re
   ok(listBody.includes('const txTimeout = new Promise'), 'the timer is the fetch-timeout race');
   ok(listBody.includes("timeoutErr.name = 'TimeoutError'"), 'the timer rejects as a timeout, never retries');
   notOk(listBody.includes('setInterval'), 'no timer inside the loader itself');
-  ok(listBody.includes("fetch(apiUrl('/api/payments'))"), 'fetch uses the configured API base, one argument');
-  ok(listBody.includes("Promise.race([fetch(apiUrl('/api/payments')), txTimeout])"), 'fetch races the 10 s timeout');
+  ok(listBody.includes("fetch(apiUrl(liveTxPaymentsPath()))"), 'fetch uses the configured API base, one argument');
+  ok(listBody.includes("Promise.race([fetch(apiUrl(liveTxPaymentsPath())), txTimeout])"), 'fetch races the 10 s timeout');
 });
 
 test('03. no live payment hash is hardcoded in the list code', () => {
