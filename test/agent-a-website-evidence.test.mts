@@ -731,7 +731,10 @@ test('17. transactions auto-populate from the live list; no manual import step e
   notOk(/>Import</.test(txPage), 'no Import button on the Transactions page');
   notOk(/paste/i.test(txPage), 'no paste affordance on the Transactions page');
   const loader = extractFunctionSource('loadLiveTxTable');
-  ok(loader.includes("fetch(apiUrl('/api/payments'))"), 'loader fetches the live list');
+  // The request path comes from liveTxPaymentsPath(): '/api/payments'
+  // unfiltered, '/api/payments?agent=...&wallet=...' when a filter is set.
+  // The fetch still takes exactly one argument (the configured base).
+  ok(loader.includes("fetch(apiUrl(liveTxPaymentsPath()))"), 'loader fetches the live list');
   ok(loader.includes('enrichLiveTxRows(payments)'), 'loader enriches rows from the detail endpoint');
   ok(html.includes('setInterval(refreshLiveTxTable, 30000)'), '30-second auto-refresh');
   const router = extractFunctionSource('handleRouteChange');
