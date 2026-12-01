@@ -43,7 +43,7 @@ import { handleDiscoveryRequest } from '../discovery/http.js';
 import type { ServiceRegistry } from '../discovery/registry.js';
 import { corsHeadersFor, corsPreflight } from './cors.js';
 import { sdkExplorerTxUrl } from '../payments/x402Sdk.js';
-import type { ConsumerFacilitator } from '../payments/x402.js';
+import type { ConsumerFacilitator, PaymentAttribution } from '../payments/x402.js';
 
 export interface X402ResourceServerOptions {
   /** Decides access. Constructed by the caller (facilitator + chain wired in). */
@@ -253,6 +253,21 @@ function json(res: ServerResponse, status: number, body: unknown, extraHeaders: 
 }
 
 /**
+ * Attribution filter field validation. Mirrors the facilitator's
+ * `isAttributionField` (services/facilitator/src/core.ts): a non-empty
+ * string of at most 128 characters, no control characters. Kept local
+ * because this module must not import the facilitator service's internals.
+ */
+function isAttributionField(v: unknown): v is string {
+  return (
+    typeof v === 'string' &&
+    v.length >= 1 &&
+    v.length <= 128 &&
+    !/[\u0000-\u001f\u007f]/.test(v)
+  );
+}
+
+/**
  * Build the request handler. Pure transport: every payment decision comes
  * from the injected provider.
  */
@@ -353,7 +368,8 @@ export function createX402ResourceHandler(opts: X402ResourceServerOptions): (req
       // injected. GET /api/payments forwards to the facilitator's stored
       // payment list (newest first, bounded) and passes its status/body
       // through unchanged. The query string is NOT forwarded verbatim:
-      // only a validated `limit` is passed. A facilitator that is down
+      // only a validated `limit` and validated `agent`/`wallet` filters
+      // are passed. A facilitator that is down
       // yields 503; no port means the route does not exist (404);
       // non-GET is 405.
       if (url === '/api/payments') {
@@ -366,7 +382,8 @@ export function createX402ResourceHandler(opts: X402ResourceServerOptions): (req
           json(res, 404, { error: 'not found' }, cors);
           return;
         }
-        const rawLimit = new URLSearchParams((req.url ?? '').split('?')[1] ?? '').get('limit');
+        const params = new URLSearchParams((req.url ?? '').split('?')[1] ?? '');
+        const rawLimit = params.get('limit');
         let limit: number | undefined;
         if (rawLimit !== null) {
           if (!/^\d+$/.test(rawLimit)) {
@@ -379,8 +396,29 @@ export function createX402ResourceHandler(opts: X402ResourceServerOptions): (req
             return;
           }
         }
+        const filter: PaymentAttribution = {};
+        const rawAgent = params.get('agent');
+        if (rawAgent !== null) {
+          if (!isAttributionField(rawAgent)) {
+            json(res, 400, { error: 'invalid_request', reason: 'agent must be a non-empty string of at most 128 characters without control characters' }, cors);
+            return;
+          }
+          filter.agentId = rawAgent;
+        }
+        const rawWallet = params.get('wallet');
+        if (rawWallet !== null) {
+          if (!isAttributionField(rawWallet)) {
+            json(res, 400, { error: 'invalid_request', reason: 'wallet must be a non-empty string of at most 128 characters without control characters' }, cors);
+            return;
+          }
+          filter.walletId = rawWallet;
+        }
         try {
-          const { status, body } = await listPayments.call(opts.paymentDetail, limit);
+          const { status, body } = await listPayments.call(
+            opts.paymentDetail,
+            limit,
+            Object.keys(filter).length > 0 ? filter : undefined,
+          );
           json(res, status, body, cors);
         } catch {
           json(res, 503, { error: 'payment_list_unavailable' }, cors);
