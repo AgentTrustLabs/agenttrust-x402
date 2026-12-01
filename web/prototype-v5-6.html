@@ -6614,94 +6614,10 @@
       if (typeof addr !== 'string' || addr === '') return 'not available';
       return escapeHtml(addr.length > 16 ? addr.slice(0, 8) + '…' + addr.slice(-8) : addr);
     }
-    // Payment attribution (client-side join). The facilitator's stored
-    // payment list carries no agentId/walletId — the running facilitator
-    // predates the attribution workstream, so its records cannot name the
-    // agent that paid. Derive attribution from the durable records the
-    // website can already read, without a new index and without a server
-    // change: the A2A task store (GET /api/a2a/tasks, public) links a
-    // paymentDigest to callerAgentId + walletId, and the wallet list
-    // (GET /api/wallets, owner session only) links a sender account to
-    // agentId + walletId. Task match wins (it is the payment's own
-    // record); the wallet match is the fallback for direct (non-A2A)
-    // payments. Pure: no fetch, no DOM. A payment matching neither
-    // source keeps whatever attribution it already has (or none) — this
-    // never invents an agent or a wallet.
-    function attributeLivePayments(payments, tasks, wallets) {
-      if (!Array.isArray(payments)) return payments;
-      const byDigest = new Map();
-      if (Array.isArray(tasks)) {
-        for (const t of tasks) {
-          if (!t || typeof t !== 'object') continue;
-          const d = typeof t.paymentDigest === 'string' ? t.paymentDigest : '';
-          const a = typeof t.callerAgentId === 'string' ? t.callerAgentId : '';
-          const w = typeof t.walletId === 'string' ? t.walletId : '';
-          if (d && a && !byDigest.has(d)) byDigest.set(d, { agentId: a, walletId: w || null });
-        }
-      }
-      const bySender = new Map();
-      if (Array.isArray(wallets)) {
-        for (const w of wallets) {
-          if (!w || typeof w !== 'object') continue;
-          // Mirrors confirmedAccountAddress: the deployed account lives
-          // at provisioning.accountAddress, else at accountAddress once
-          // the credential deployment has landed.
-          let addr = null;
-          const p = w.provisioning;
-          if (p && typeof p === 'object' && typeof p.accountAddress === 'string' && p.accountAddress) addr = p.accountAddress;
-          else if ((w.deploymentStatus === 'step1_deployed' || w.deploymentStatus === 'step2_deployed') && typeof w.accountAddress === 'string' && w.accountAddress) addr = w.accountAddress;
-          const a = typeof w.agentId === 'string' ? w.agentId : '';
-          const wid = typeof w.walletId === 'string' ? w.walletId : '';
-          if (addr && a && !bySender.has(addr)) bySender.set(addr, { agentId: a, walletId: wid || null });
-        }
-      }
-      for (const p of payments) {
-        if (!p || typeof p !== 'object') continue;
-        if (typeof p.agentId === 'string' && p.agentId) continue; // already attributed (API may add it later)
-        const d = typeof p.paymentDigest === 'string' ? p.paymentDigest : '';
-        const hit = (d && byDigest.get(d)) || null;
-        if (hit) {
-          p.agentId = hit.agentId;
-          if (hit.walletId) p.walletId = hit.walletId;
-          continue;
-        }
-        const s = typeof p.sender === 'string' ? p.sender : '';
-        const whit = (s && bySender.get(s)) || null;
-        if (whit) {
-          p.agentId = whit.agentId;
-          if (whit.walletId) p.walletId = whit.walletId;
-        }
-      }
-      return payments;
-    }
-    // Best-effort attribution enrichment for the live payment list.
-    // Fetches the A2A task store (public, unauthenticated) and, when the
-    // owner is connected, the wallet list; then attributes each payment
-    // via attributeLivePayments. Never throws: a failed fetch leaves the
-    // rows unattributed ('not recorded'), exactly as before, and can
-    // never fail the list load.
-    async function enrichLiveTxAttribution(payments) {
-      if (!Array.isArray(payments) || payments.length === 0) return payments;
-      let tasks = null;
-      try {
-        const res = await listA2ATasks(fetch, a2aConfigOrThrow(), { limit: 100 });
-        tasks = Array.isArray(res.tasks) ? res.tasks : null;
-      } catch {
-        tasks = null;
-      }
-      let wallets = null;
-      try {
-        wallets = await fetchOwnerWallets();
-      } catch {
-        wallets = null; // not connected / session expired: task attribution still applies
-      }
-      try {
-        attributeLivePayments(payments, tasks, wallets);
-      } catch {
-        /* attribution must never fail the list load */
-      }
-      return payments;
-    }
+    // Payment attribution comes from the facilitator's stored payment
+    // list: GET /api/payments returns agentId/walletId per record. Rows
+    // without attribution render as 'not recorded'; the list never
+    // derives attribution from other sources.
     function formatLiveAmount(p) {
       if (p && (p.amount === null || p.amount === undefined || p.amount === '')) return 'not available';
       const amt = String(p.amount);
@@ -7290,14 +7206,6 @@
         await enrichLiveTxRows(payments);
       } catch {
         /* best-effort enrichment: the stored list still renders */
-      }
-      // Attribution enrichment: fill agentId/walletId from the A2A task
-      // store (by digest) and the wallet list (by sender). Same
-      // best-effort discipline as the detail enrichment above.
-      try {
-        await enrichLiveTxAttribution(payments);
-      } catch {
-        /* best-effort attribution: rows render unattributed */
       }
       if (isStale()) return;
       const signature = liveTxTableSignature(payments);
