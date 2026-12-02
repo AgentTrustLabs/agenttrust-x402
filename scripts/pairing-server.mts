@@ -316,10 +316,10 @@ async function main(): Promise<void> {
     provider: x402Provider,
     chain: x402Chain,
     permissions,
-    isPaired: (agentId, ownerWalletAddress, network) =>
-      store.listPairings(agentId).some(
-        (p) => p.state === 'paired' && p.walletAddress === ownerWalletAddress && p.network === network,
-      ),
+    // Pairing predicate: an ACTIVE pairing exists for (agent, network).
+    // It takes no presented account — the presenter is validated
+    // against the resolved wallet's owner inside the checkout.
+    isPaired: (agentId, network) => store.findPaired(agentId, network) !== undefined,
   });
 
   // Embedded-wallet signing contexts, one per paired session/wallet.

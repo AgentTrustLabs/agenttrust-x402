@@ -423,14 +423,19 @@ export class AgenticWalletManager {
         };
         check();
       });
-      const existing = this.store.find(ownerWalletAddress, agentId, network);
-      if (existing) {
-        const { signer, locked } = this.loadSigner(existing.walletId);
-        if (locked) return { ok: false, reason: 'vault_locked' };
-        if (!signer) return { ok: false, reason: 'signing_identity_missing' };
-        return { ok: true, wallet: existing, created: false, signer };
+      const found = this.store.findByAgent(agentId, network);
+      if (!found.ok) {
+        if (found.reason === 'ambiguous_wallet') return { ok: false, reason: 'ambiguous_wallet' };
+        return { ok: false, reason: 'provisioning_failed' };
       }
-      return { ok: false, reason: 'provisioning_failed' };
+      const existing = found.wallet;
+      if (existing.ownerWalletAddress !== ownerWalletAddress) {
+        return { ok: false, reason: 'owner_mismatch' };
+      }
+      const { signer, locked } = this.loadSigner(existing.walletId);
+      if (locked) return { ok: false, reason: 'vault_locked' };
+      if (!signer) return { ok: false, reason: 'signing_identity_missing' };
+      return { ok: true, wallet: existing, created: false, signer };
     }
     this.inFlight.add(lockKey);
     try {
@@ -472,15 +477,27 @@ export class AgenticWalletManager {
       // replacement path and MUST be checked by the caller before setting
       // ownerAuthorized=true (see server.ts /api/wallet/provision).
       if (!input.ownerAuthorized && this.pairingStore) {
-        const paired = this.pairingStore.listPairings(agentId).some(
-          (p) => p.walletAddress === ownerWalletAddress && p.network === network && p.state === 'paired',
-        );
+        // Pairing gate is existence-only: an ACTIVE pairing for
+        // (agent, network). The pairing's signer need not equal the
+        // provisioning authorizer — the presenter just proved the
+        // provision challenge with the authorizer account above.
+        const paired = this.pairingStore.findPaired(agentId, network) !== undefined;
         if (!paired) return { ok: false, reason: 'agent_not_paired' };
       }
 
       // idempotency: return existing — unless it was revoked, in which case
       // re-provision the same tuple with a FRESH keypair (see reprovision()).
-      const existing = this.store.find(ownerWalletAddress, agentId, network);
+      // Resolved by agent, not by presenter: the wallet belongs to the
+      // agent, and a second owner must never silently create a second
+      // wallet for the same agent (that would make every agent-keyed
+      // lookup ambiguous) nor receive another owner's wallet + signer.
+      const found = this.store.findByAgent(agentId, network);
+      if (!found.ok) {
+        if (found.reason === 'ambiguous_wallet') return { ok: false, reason: 'ambiguous_wallet' };
+      } else if (found.wallet.ownerWalletAddress !== ownerWalletAddress) {
+        return { ok: false, reason: 'owner_mismatch' };
+      }
+      const existing = found.ok ? found.wallet : null;
       if (existing) {
         if (existing.status === 'revoked') {
           // A revoked wallet with an open incident must not be
@@ -549,6 +566,21 @@ export class AgenticWalletManager {
 
   listByOwner(ownerWalletAddress: string): WalletRecord[] {
     return this.store.listByOwner(ownerWalletAddress);
+  }
+
+  listByAgent(agentId: string, network: string): WalletRecord[] {
+    return this.store.listByAgent(agentId, network);
+  }
+
+  /**
+   * The single wallet for (agent, network), or a fail-closed refusal:
+   * `wallet_not_found` on 0 rows, `ambiguous_wallet` on >1 row.
+   */
+  findByAgent(
+    agentId: string,
+    network: string,
+  ): { ok: true; wallet: WalletRecord } | { ok: false; reason: 'wallet_not_found' | 'ambiguous_wallet' } {
+    return this.store.findByAgent(agentId, network);
   }
 
   listAll(): WalletRecord[] {

@@ -121,9 +121,24 @@ export function paymentReadinessReason(missing: string[]): string {
  * `AgenticWalletManager` (see `agentWalletsPort`); the builder never touches a
  * key store, a database, or a key file itself.
  */
+/**
+ * Agent-keyed wallet lookup result. Fails closed on 0 rows
+ * (`wallet_not_found`) and on >1 row (`ambiguous_wallet`): two wallets
+ * for one agent are schema-legal, so the lookup must never silently
+ * pick the first/oldest row.
+ */
+export type AgentWalletLookup =
+  | { ok: true; wallet: AgentWalletRecord }
+  | { ok: false; reason: 'wallet_not_found' | 'ambiguous_wallet' };
+
 export interface AgentWalletSignerPort {
-  /** Resolve the agent wallet for (owner, agent, network). Null when absent. */
-  findWallet(ownerWalletAddress: string, agentId: string, network: string): AgentWalletRecord | null;
+  /**
+   * Resolve the agent wallet for (agent, network) — keyed by the stable
+   * agent id, never by a presented account. The presented account is
+   * validated against the resolved wallet's owner by the caller
+   * (`owner_mismatch`), not by this lookup.
+   */
+  findWallet(agentId: string, network: string): AgentWalletLookup;
   /**
    * Payment readiness for the wallet. The builder
    * refuses a not-ready wallet before any nonce fetch or signing. Optional
@@ -154,11 +169,10 @@ export interface AgentWalletSignerPort {
 /** Adapt a real `AgenticWalletManager` to the port. Type-only dependency on the manager. */
 export function agentWalletsPort(manager: AgenticWalletManager): AgentWalletSignerPort {
   return {
-    findWallet(ownerWalletAddress, agentId, network) {
-      const w = manager
-        .listByOwner(ownerWalletAddress)
-        .find((r) => r.agentId === agentId && r.network === network);
-      return w ?? null;
+    findWallet(agentId, network) {
+      const found = manager.findByAgent(agentId, network);
+      if (!found.ok) return { ok: false as const, reason: found.reason };
+      return { ok: true as const, wallet: found.wallet };
     },
     getPaymentReadiness(walletId, opts) {
       // Delegates to `AgenticWalletManager.getPaymentReadiness`.
@@ -270,6 +284,13 @@ export function createGrpcNonceProvider(opts: GrpcNonceProviderOptions = {}): Ag
 
 export interface AgentPaymentIdentity {
   agentId: string;
+  /**
+   * The presented account: the caller claims to be the wallet's
+   * provisioning authorizer. It is NOT a lookup key — the wallet is
+   * resolved by agent id and this value must equal the resolved
+   * wallet's owner (`owner_mismatch` otherwise). It is also never the
+   * payment sender; the sender is the wallet's `accountAddress`.
+   */
   ownerWalletAddress: string;
   network: string;
   /** Request context bound into the audit trail (e.g. resource URL). */
@@ -334,13 +355,18 @@ export function createAgentPaymentPayloadFactory(deps: AgentPaymentFactoryDeps):
   const factory = ((requirements: PaymentRequirements, agent: AgentPaymentIdentity) =>
     buildAgentPaymentPayload(requirements, agent, deps)) as AgentPaymentPayloadFactory;
   factory.getPaymentReadiness = async (agent, opts) => {
-    let wallet: AgentWalletRecord | null;
+    let found: AgentWalletLookup;
     try {
-      wallet = deps.wallets.findWallet(agent.ownerWalletAddress, agent.agentId, agent.network);
+      found = deps.wallets.findWallet(agent.agentId, agent.network);
     } catch {
       return notReadyReadiness(['readiness_unavailable'], null);
     }
-    if (!wallet) return null;
+    // No wallet → null (the caller reports `wallet_not_found`). An
+    // ambiguous mapping has no single wallet to assess → not ready.
+    if (!found.ok) {
+      return found.reason === 'ambiguous_wallet' ? notReadyReadiness(['readiness_unavailable'], null) : null;
+    }
+    const wallet = found.wallet;
     const portReadiness = deps.wallets.getPaymentReadiness;
     if (typeof portReadiness !== 'function') {
       return notReadyReadiness(['readiness_unavailable'], wallet.accountAddress);
@@ -512,14 +538,23 @@ export async function buildUnsignedAgentPayment(
   const maxTimeoutSeconds = req['maxTimeoutSeconds'] as number;
   const feePayer = (req['extra'] as Record<string, unknown>)['feePayer'] as string;
 
-  // 2. agent wallet resolution + funding/lifecycle gates
-  let wallet: AgentWalletRecord | null;
+  // 2. agent wallet resolution + funding/lifecycle gates. The wallet is
+  // resolved by agent id alone; the presented account is then validated
+  // against the resolved wallet's owner — the pairing's challenge signer
+  // and the provisioning authorizer are different roles and must never
+  // be equated. A presenter who is not the authorizer fails closed here,
+  // before any nonce fetch, transaction build, or signing.
+  let found: AgentWalletLookup;
   try {
-    wallet = deps.wallets.findWallet(agent.ownerWalletAddress, agent.agentId, agent.network);
+    found = deps.wallets.findWallet(agent.agentId, agent.network);
   } catch (e) {
     return { ok: false, reason: `wallet_lookup_failed: ${(e as Error)?.message ?? e}` };
   }
-  if (!wallet) return { ok: false, reason: 'wallet_not_found' };
+  if (!found.ok) return { ok: false, reason: found.reason };
+  const wallet = found.wallet;
+  if (wallet.ownerWalletAddress !== agent.ownerWalletAddress) {
+    return { ok: false, reason: 'owner_mismatch' };
+  }
   if (wallet.accountAddress === null) return { ok: false, reason: 'wallet_not_funded' };
   if (wallet.status === 'revoked') return { ok: false, reason: 'wallet_revoked' };
   if (wallet.status === 'paused') return { ok: false, reason: 'wallet_paused' };

@@ -164,8 +164,13 @@ export interface CheckoutServiceOptions {
   chain?: ChainVerifier;
   /** Permission manager for the payment gate. */
   permissions: PermissionManager;
-  /** Paired check, resolved by the caller from the pairing store. */
-  isPaired: (agentId: string, ownerWalletAddress: string, network: string) => boolean;
+  /**
+   * Paired check, resolved by the caller from the pairing store:
+   * an ACTIVE pairing exists for (agent, network). It takes no
+   * presented account — the presenter is validated against the
+   * resolved wallet's owner below, never against the pairing.
+   */
+  isPaired: (agentId: string, network: string) => boolean;
   /** Clock in milliseconds. Defaults to `Date.now`. Injected for tests. */
   now?: () => number;
   /** Cap on the SDK-recomputed total energy (NRG). Defaults to 100_000. */
@@ -378,8 +383,27 @@ export function createCheckoutService(opts: CheckoutServiceOptions): CheckoutSer
     if (typeof network !== 'string' || network.length === 0) {
       return { ok: false, reason: 'invalid network' };
     }
-    if (!opts.isPaired(agentId, ownerWalletAddress, network)) {
+    if (!opts.isPaired(agentId, network)) {
       return { ok: false, reason: 'agent_not_paired' };
+    }
+
+    // Wallet resolution by agent id, then the presented-account check:
+    // the presenter must be the wallet's provisioning authorizer. This
+    // runs BEFORE any readiness read, reservation, or nonce fetch, so a
+    // wrong presenter learns nothing and reserves nothing. The builder
+    // re-checks the same equality; the permission gate below is keyed by
+    // the resolved wallet's owner (the canonical authorizer), never by
+    // the raw presented account.
+    let found: ReturnType<AgentWalletSignerPort['findWallet']>;
+    try {
+      found = opts.wallets.findWallet(agentId, network);
+    } catch (e) {
+      return { ok: false, reason: `wallet_lookup_failed: ${(e as Error)?.message ?? e}` };
+    }
+    if (!found.ok) return { ok: false, reason: found.reason };
+    const canonicalOwner = found.wallet.ownerWalletAddress;
+    if (canonicalOwner !== ownerWalletAddress) {
+      return { ok: false, reason: 'owner_mismatch' };
     }
 
     // Payment terms: the provider's 402 challenge by default; explicit
@@ -501,7 +525,7 @@ export function createCheckoutService(opts: CheckoutServiceOptions): CheckoutSer
     // reservation is released on every failure after this point, and
     // finalized / retained by the `authorizePayment` callbacks at confirm.
     const gate = createPaymentGate(opts.permissions, {
-      walletAddress: ownerWalletAddress,
+      walletAddress: canonicalOwner,
       agentId,
       network,
       recipient: requirements.payTo,

@@ -157,7 +157,10 @@ export class AgentWalletX402Client {
       return { status: 400, body: { error: 'malformed_requirement' }, reason: 'malformed' };
     }
 
-    // 2. trusted wallet resolution + lifecycle/funding gates
+    // 2. trusted wallet resolution + lifecycle/funding gates. This step
+    // also validates the presented account against the resolved wallet's
+    // owner (`owner_mismatch` when the presenter is not the authorizer),
+    // so by step 3 the executor context carries the canonical owner.
     const status = await this.skills.invoke(ctx, 'wallet_get_status', {});
     if (!status.ok) {
       return { status: 402, body: { error: status.code }, reason: 'unpaid' };
@@ -166,6 +169,7 @@ export class AgentWalletX402Client {
       lifecycle: string;
       onChainAccount: boolean;
       locallyProvisionedOnly: boolean;
+      ownerWalletAddress: string;
     };
     if (wallet.lifecycle !== 'active' || !wallet.onChainAccount || wallet.locallyProvisionedOnly) {
       return {
@@ -175,10 +179,12 @@ export class AgentWalletX402Client {
       };
     }
 
-    // 3. execute through the provider-bound executor (permission gate + authorizePayment)
+    // 3. execute through the provider-bound executor (permission gate + authorizePayment).
+    // The gate is keyed by the resolved wallet's owner (the canonical
+    // authorizer), never by the raw presented account.
     const requestId = this.requestIdFactory();
     const paid = await this.executor.execute({
-      ctx,
+      ctx: { ...ctx, ownerWalletAddress: wallet.ownerWalletAddress },
       requirement: parsed.requirements,
       resourceUrl: parsed.resourceUrl,
       requestId,

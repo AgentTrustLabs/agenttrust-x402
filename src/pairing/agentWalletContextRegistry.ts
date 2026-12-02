@@ -81,10 +81,12 @@ export function createAgentWalletContextRegistry(
   function build(sessionId: string): EmbeddedWalletContext | null {
     const pairing = opts.store.getPairing(sessionId);
     if (!pairing || pairing.state !== 'paired') return null;
-    const wallet = opts.manager
-      .listByOwner(pairing.walletAddress)
-      .find((w) => w.agentId === pairing.agentId && w.network === pairing.network);
-    if (!wallet) return null;
+    // Wallet resolved by agent, never by the pairing's signer address:
+    // the signer and the provisioning authorizer are different roles.
+    // An ambiguous mapping yields no context (fail closed).
+    const found = opts.manager.findByAgent(pairing.agentId, pairing.network);
+    if (!found.ok) return null;
+    const wallet = found.wallet;
     if (wallet.accountAddress === null) return null;
     return createEmbeddedWalletContext({
       allowedOrigins: opts.allowedOrigins,
@@ -94,7 +96,7 @@ export function createAgentWalletContextRegistry(
       signer: managerSignerPort(opts.manager, {
         walletId: wallet.walletId,
         agentId: pairing.agentId,
-        ownerWalletAddress: pairing.walletAddress,
+        ownerWalletAddress: wallet.ownerWalletAddress,
         network: pairing.network,
       }),
       ...(opts.now ? { now: opts.now } : {}),
@@ -111,13 +113,12 @@ export function createAgentWalletContextRegistry(
       contexts.delete(sessionId);
       return null;
     }
-    const wallet = opts.manager
-      .listByOwner(pairing.walletAddress)
-      .find((w) => w.agentId === pairing.agentId && w.network === pairing.network);
-    if (!wallet || wallet.accountAddress === null) {
+    const found = opts.manager.findByAgent(pairing.agentId, pairing.network);
+    if (!found.ok || found.wallet.accountAddress === null) {
       contexts.delete(sessionId);
       return null;
     }
+    const wallet = found.wallet;
     const cached = contexts.get(sessionId);
     if (cached && cached.walletId === wallet.walletId) return cached.context;
     // The wallet for this pairing changed (re-provision): drop the stale

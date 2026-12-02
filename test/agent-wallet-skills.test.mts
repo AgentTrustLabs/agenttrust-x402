@@ -229,7 +229,12 @@ test('07. wrong owner is rejected', async () => {
   const { skills } = await buildStack();
   const r = await skills.invoke(ctx({ ownerWalletAddress: OTHER_OWNER }), 'wallet_get_status', {});
   eq(r.ok, false, 'rejected');
-  eq((r as { code: string }).code, 'no_wallet', 'code');
+  // Behaviour change with agent-keyed wallet resolution: the wallet is
+  // resolved by agent id, so a presenter who is not the wallet's
+  // provisioning authorizer is refused as `owner_mismatch`, not as
+  // `no_wallet` (the old expectation — the wallet exists, the presenter
+  // is simply not its owner).
+  eq((r as { code: string }).code, 'owner_mismatch', 'code');
 });
 
 test('08. wrong network is rejected', async () => {

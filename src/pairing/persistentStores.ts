@@ -78,15 +78,18 @@ export interface PersistentStores {
  * Source of truth for wallet verification at grant time.
  *
  * Satisfied by `AgenticWalletManager` (`src/pairing/agenticWallet.ts`): the
- * wallet record comes from the durable `WalletStore` (`listByOwner`) and the
- * readiness evidence comes from `getPaymentReadiness`, which is computed at
- * read time from the record + signing-service probes + the permission store.
- * The interface is structural so this module does not import the manager
- * (the manager imports `permissions.ts`, and an import the other way would
- * be a cycle).
+ * wallet record comes from the durable `WalletStore` (`findByAgent`, keyed
+ * by agent id) and the readiness evidence comes from `getPaymentReadiness`,
+ * which is computed at read time from the record + signing-service probes +
+ * the permission store. The interface is structural so this module does not
+ * import the manager (the manager imports `permissions.ts`, and an import
+ * the other way would be a cycle).
  */
 export interface WalletVerificationSource {
-  listByOwner(ownerWalletAddress: string): WalletRecord[];
+  findByAgent(
+    agentId: string,
+    network: string,
+  ): { ok: true; wallet: WalletRecord } | { ok: false; reason: 'wallet_not_found' | 'ambiguous_wallet' };
   getPaymentReadiness(walletId: string): { ready: boolean; missing: string[] };
 }
 
@@ -141,12 +144,12 @@ export function createWalletVerificationHook(
     try {
       const source = getSource();
       if (source === null) return { ok: false, reason: 'wallet_verification_unavailable' };
-      const wallet = source
-        .listByOwner(walletAddress)
-        .find((w) => w.agentId === agentId && w.network === network);
-      if (!wallet) return { ok: false, reason: 'wallet_not_found' };
-      // Defensive: `listByOwner` is keyed on the owner, so a record whose
-      // owner differs means the store's owner index is inconsistent.
+      // Wallet resolved by agent id; the grant-time address must then
+      // equal the resolved wallet's owner (the provisioning authorizer).
+      // A grantor who is not the authorizer never verifies a wallet.
+      const found = source.findByAgent(agentId, network);
+      if (!found.ok) return { ok: false, reason: found.reason };
+      const wallet = found.wallet;
       if (wallet.ownerWalletAddress !== walletAddress) return { ok: false, reason: 'owner_mismatch' };
       // Record status first: it is the precise refusal (a revoked wallet's
       // readiness would also report a signing-binding mismatch, which is

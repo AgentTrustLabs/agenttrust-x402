@@ -154,6 +154,7 @@ CREATE TABLE IF NOT EXISTS agent_wallets (
 CREATE UNIQUE INDEX IF NOT EXISTS ux_agent_wallets_agent
   ON agent_wallets (owner_wallet_address, agent_id, network);
 CREATE INDEX IF NOT EXISTS ix_agent_wallets_owner ON agent_wallets (owner_wallet_address);
+CREATE INDEX IF NOT EXISTS ix_agent_wallets_agent ON agent_wallets (agent_id, network);
 CREATE TABLE IF NOT EXISTS wallet_events (
   seq       INTEGER PRIMARY KEY AUTOINCREMENT,
   at        INTEGER NOT NULL,
@@ -285,6 +286,34 @@ export class WalletStore {
       .prepare('SELECT * FROM agent_wallets WHERE owner_wallet_address = ? ORDER BY created_at')
       .all(ownerWalletAddress) as Record<string, unknown>[];
     return rows.map(toRecord);
+  }
+
+  /**
+   * All wallets for (agent, network), via the `(agent_id, network)` index.
+   * A real indexed query — never a full-table scan filtered in memory.
+   */
+  listByAgent(agentId: string, network: string): WalletRecord[] {
+    const rows = this.db
+      .prepare('SELECT * FROM agent_wallets WHERE agent_id = ? AND network = ? ORDER BY created_at')
+      .all(agentId, network) as Record<string, unknown>[];
+    return rows.map(toRecord);
+  }
+
+  /**
+   * The single wallet for (agent, network). Fails closed on 0 rows
+   * (`wallet_not_found`) and on >1 row (`ambiguous_wallet`): two wallets
+   * for one agent are schema-legal (the unique index is on the
+   * owner/agent/network triple), so an agent-keyed lookup must never
+   * silently pick the first/oldest row.
+   */
+  findByAgent(
+    agentId: string,
+    network: string,
+  ): { ok: true; wallet: WalletRecord } | { ok: false; reason: 'wallet_not_found' | 'ambiguous_wallet' } {
+    const rows = this.listByAgent(agentId, network);
+    if (rows.length === 0) return { ok: false, reason: 'wallet_not_found' };
+    if (rows.length > 1) return { ok: false, reason: 'ambiguous_wallet' };
+    return { ok: true, wallet: rows[0]! };
   }
 
   listAll(): WalletRecord[] {

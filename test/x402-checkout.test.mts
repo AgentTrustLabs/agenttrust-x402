@@ -230,8 +230,10 @@ async function buildStack(opts: StackOptions = {}) {
     provider,
     chain,
     permissions,
-    isPaired: (agentId, ownerWalletAddress, network) =>
-      agentId === 'agent-1' && ownerWalletAddress === OWNER && network === CAIP2,
+    // Pairing predicate is existence-only: an ACTIVE pairing for
+    // (agent, network). It takes no presented account — the checkout
+    // validates the presenter against the resolved wallet's owner.
+    isPaired: (agentId, network) => agentId === 'agent-1' && network === CAIP2,
     now,
   });
   const registry = createAgentWalletContextRegistry({

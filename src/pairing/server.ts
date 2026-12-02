@@ -467,7 +467,10 @@ function createApiHandler(deps: PairingServerDeps) {
         json(res, 404, { ok: false, error: 'unknown challenge' });
         return;
       }
-      const pairing = store.listPairings(parsed.agentId).find((p) => p.state === 'paired' && p.walletAddress === parsed.walletAddress);
+      // Pairing gate is existence-only: an ACTIVE pairing for (agent,
+      // network). The grantor proves the grant with a fresh challenge
+      // signature below; the pairing's signer need not equal the grantor.
+      const pairing = store.findPaired(parsed.agentId, config.network);
       if (!pairing) {
         json(res, 422, { ok: false, error: 'agent_not_paired' });
         return;
@@ -864,7 +867,7 @@ function createApiHandler(deps: PairingServerDeps) {
         agentId,
         network: config.network,
         genesisHash: config.genesisHash ?? '',
-        pairingId: (store.listPairings(agentId).find((p) => p.state === 'paired' && p.walletAddress === ownerWalletAddress)?.id) ?? '',
+        pairingId: store.findPaired(agentId, config.network)?.id ?? '',
         challenge,
         signature: body?.['signature'],
         accountInfo,
@@ -875,7 +878,7 @@ function createApiHandler(deps: PairingServerDeps) {
       }
       // A provisioned wallet completes the session's signing context:
       // build it now (the registry also builds lazily on first use).
-      const provisionedPairing = store.listPairings(agentId).find((p) => p.state === 'paired' && p.walletAddress === ownerWalletAddress);
+      const provisionedPairing = store.findPaired(agentId, config.network);
       if (provisionedPairing) deps.agentWallet?.onSessionWalletReady?.(provisionedPairing.id);
       json(res, 200, { ok: true, created: result.created, wallet: serialiseWallet(result.wallet) });
       return;
@@ -960,9 +963,12 @@ function createApiHandler(deps: PairingServerDeps) {
         json(res, 400, { ok: false, error: 'invalid agentId, ownerWalletAddress, or network' });
         return;
       }
-      const paired = store.listPairings(agentId).some(
-        (p) => p.state === 'paired' && p.walletAddress === ownerWalletAddress && p.network === network,
-      );
+      // Pairing gate is existence-only: an ACTIVE pairing for (agent,
+      // network). The presented account is validated against the
+      // resolved wallet's owner inside the access flow
+      // (`wallet_get_status` → `owner_mismatch`); a pairing whose
+      // signer differs from the authorizer no longer blocks access.
+      const paired = store.findPaired(agentId, network) !== undefined;
       if (!paired) {
         json(res, 403, { ok: false, error: 'agent_not_paired' });
         return;
@@ -1124,10 +1130,11 @@ function createApiHandler(deps: PairingServerDeps) {
         json(res, 400, { ok: false, error: 'invalid agentId, ownerWalletAddress, network, or skill' });
         return;
       }
-      // The trusted context is resolved server-side from the verified pairing.
-      const paired = store.listPairings(agentId).some(
-        (p) => p.state === 'paired' && p.walletAddress === ownerWalletAddress && p.network === network,
-      );
+      // The trusted context is resolved server-side from the wallet
+      // record: the pairing gate is existence-only, and the presented
+      // account is validated against the resolved wallet's owner inside
+      // `skills.invoke` (`owner_mismatch`).
+      const paired = store.findPaired(agentId, network) !== undefined;
       if (!paired) {
         json(res, 403, { ok: false, error: 'agent_not_paired' });
         return;
