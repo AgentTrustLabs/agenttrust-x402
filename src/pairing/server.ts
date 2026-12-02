@@ -63,6 +63,12 @@ export interface PairingServerDeps {
     provider: import('../x402/provider.js').X402Provider;
     client: import('./walletX402Client.js').AgentWalletX402Client;
   };
+  /**
+   * Embedded-wallet signing context (agent-wallet approval page). Optional;
+   * when absent, the agent-wallet signing routes fail closed. The wiring
+   * layer builds the context bound to one session and one wallet.
+   */
+  agentWallet?: { context: import('./embeddedWalletContext.js').EmbeddedWalletContext };
   config: PairingServerConfig;
 }
 
@@ -513,6 +519,63 @@ function createApiHandler(deps: PairingServerDeps) {
       }
       const result = await perms.rejectApproval({ approvalId, walletAddress, agentId, network: config.network, challenge, signature: body?.['signature'], accountInfo });
       json(res, result.ok ? 200 : 422, { ok: result.ok, error: result.ok ? undefined : result.reason });
+      return;
+    }
+
+    // ── Agent-wallet signing routes (embedded-wallet approval page) ──
+    // Distinct from the owner registration pages and from the permission
+    // approval routes above: these serve signing requests from an
+    // embedded wallet context (iframe), minting a single-use approval
+    // token per request exactly like the permission-approval model, and
+    // signing only after an explicit decision on that token.
+    if (method === 'POST' && url === '/api/agent-wallet/request') {
+      const agentWallet = deps.agentWallet;
+      if (!agentWallet) {
+        json(res, 503, { ok: false, error: 'agent_wallet_unavailable' });
+        return;
+      }
+      const body = await readJson(req);
+      const origin = body?.['origin'];
+      const requestId = body?.['requestId'];
+      const sessionId = body?.['sessionId'];
+      const nonce = body?.['nonce'];
+      const txJson = body?.['txJson'];
+      if (
+        typeof origin !== 'string' || typeof requestId !== 'string' ||
+        typeof sessionId !== 'string' || typeof nonce !== 'string' ||
+        txJson === undefined || txJson === null || typeof txJson !== 'object' || Array.isArray(txJson)
+      ) {
+        json(res, 400, { ok: false, error: 'invalid origin, requestId, sessionId, nonce, or txJson' });
+        return;
+      }
+      const result = agentWallet.context.handleRequest({ origin, requestId, sessionId, nonce, txJson });
+      if (!result.ok) {
+        json(res, 422, { ok: false, error: result.reason });
+        return;
+      }
+      json(res, 200, result);
+      return;
+    }
+
+    if (method === 'POST' && url === '/api/agent-wallet/decision') {
+      const agentWallet = deps.agentWallet;
+      if (!agentWallet) {
+        json(res, 503, { ok: false, error: 'agent_wallet_unavailable' });
+        return;
+      }
+      const body = await readJson(req);
+      const approvalToken = body?.['approvalToken'];
+      const decision = body?.['decision'];
+      if (typeof approvalToken !== 'string' || (decision !== 'approve' && decision !== 'reject')) {
+        json(res, 400, { ok: false, error: 'invalid approvalToken or decision' });
+        return;
+      }
+      const result = await agentWallet.context.decideApproval({ approvalToken, decision });
+      if (!result.ok) {
+        json(res, 422, { ok: false, error: result.reason });
+        return;
+      }
+      json(res, 200, { ok: true, response: result.response });
       return;
     }
 
