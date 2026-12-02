@@ -39,17 +39,22 @@
  *     The old key is never silently destroyed and the agent is never left
  *     without a usable key.
  *
- * RECOVERY (lost or compromised agent key; address unchanged) —
+ * RECOVERY (lost or compromised agent key) —
  *   PROTOCOL LIMITATION (recovery security; see
  *   `src/pairing/recoveryModel.ts` for the verified findings): Concordium
  *   accounts have a SINGLE account-wide credential threshold that applies
  *   to EVERY transaction type, with no per-credential privilege and no
  *   per-transaction-type authorization scope (web-sdk 12.0.2,
  *   `verifyAccountSignature`, is type-blind; the official multi-sig
- *   documentation states the same). With threshold 1, ANY credential can
- *   authorize ANY account transaction — the agent credential can remove
- *   or rotate the owner recovery credential. With threshold 2+, the agent
- *   cannot pay autonomously. NO account configuration can guarantee
+ *   documentation states the same). With threshold 1, ANY single
+ *   credential can authorize a Transfer or an UpdateCredentials
+ *   transaction — but NOT an UpdateCredentialKeys transaction for
+ *   another credential: the node requires the credential being rotated
+ *   to sign (holder rule). The agent credential can remove the owner
+ *   recovery credential (UpdateCredentials, per the threshold), but it
+ *   cannot rotate the recovery credential's keys. With threshold 2+,
+ *   the agent cannot pay autonomously. NO account configuration can
+ *   guarantee
  *   unilateral owner recovery while preserving autonomous payments. The
  *   selected model (threshold 1, agent credential 0 + owner recovery
  *   credential 1) therefore offers BEST-EFFORT recovery — a race the
@@ -63,25 +68,40 @@
  *      (credential 1, deployed after account creation — see
  *      `agentCredentialDeployment.ts`). The agent key is credential 0 and
  *      can never be removed, only rotated.
- *   2. Pause the wallet, then `rotate()`: fresh keypair, stored as PENDING
- *      — the old key keeps signing until the rotation is confirmed.
- *      The auditable form of this procedure is the compromise incident
+ *   2. Pause the wallet. The auditable form of an incident is
  *      (`beginCompromiseIncident` → `recordIncidentStep`): pause first,
  *      then rotation_begun → rotation_built → rotation_submitted →
  *      rotation_finalized → rotation_verified → rotation_confirmed →
- *      resumed (or abandoned). `resume()` refuses while an incident is
- *      open (`incident_open`); on-chain revocation is claimed only with
- *      chain evidence, never from the off-chain pause.
- *   3. The owner submits an UpdateCredentialKeys transaction for credential 0
- *      with the new public key, signed by the recovery credential
+ *      resumed (or abandoned). Those rotation steps describe a PLANNED
+ *      rotation (old key still available) — a compromised-key incident
+ *      cannot complete them and ends in abandonment and re-provision.
+ *      `resume()` refuses while an incident is open (`incident_open`);
+ *      on-chain revocation is claimed only with chain evidence, never
+ *      from the off-chain pause.
+ *   3. For a compromised or lost agent key, the owner does NOT rotate
+ *      credential 0: the node rejects a recovery-key-signed
+ *      UpdateCredentialKeys (CredentialHolderDidNotSign). The owner
+ *      contains the account instead — race-drain the balance (Transfer
+ *      signed by the recovery credential), then one UpdateCredentials
+ *      adding credential 2 and raising the threshold to 2 (signed by
+ *      the recovery credential), then abandon the account and
+ *      re-provision a new one. A rotation of credential 0’s keys is
+ *      possible ONLY as a PLANNED rotation while the old agent key is
+ *      still available: `rotate()` prepares a fresh keypair (stored as
+ *      PENDING — the old key keeps signing until the rotation is
+ *      confirmed) and the digest is signed by the OLD agent key
  *      (e.g. `concordium-client account update-keys <file> --credId 0
- *      --sender <agent-account>`). This is an on-chain transaction the owner
- *      performs out of band; this manager never submits it.
- *   4. `confirmKeyRotation()`: the pending key becomes the active key and
- *      the wallet returns to active (or awaiting_funding when unfunded)
- *      with the SAME account address. A wallet rotated under the old
- *      contract that is stuck in `recovery_required` is confirmed by the
- *      legacy fallback in `confirmKeyRotation()` (no pending key needed).
+ *      --sender <agent-account>`). This is an on-chain transaction the
+ *      owner performs out of band; this manager never submits it.
+ *   4. `confirmKeyRotation()` (planned rotation only): the pending key
+ *      becomes the active key and the wallet returns to active (or
+ *      awaiting_funding when unfunded) with the SAME account address. A
+ *      wallet rotated under the old contract that is stuck in
+ *      `recovery_required` is confirmed by the legacy fallback in
+ *      `confirmKeyRotation()` (no pending key needed). This step does
+ *      not apply to a compromised-key incident — that ends in
+ *      abandonment and re-provision of a new account (the address
+ *      changes).
  *   A lost key with NO on-chain account yet needs no on-chain step:
  *   revoke + re-provision, or rotate, is enough. A key that is missing for a
  *   live (non-revoked) wallet is never silently re-keyed by `provision` —
@@ -231,8 +251,10 @@ export type ProvisionResult =
  *      recovery credential is verified AND the account threshold is 1,
  *      else `'none'`. There is no `'guaranteed'` value — Concordium's
  *      single account-wide threshold applies to every transaction type,
- *      so a threshold-1 agent credential can remove or rotate the
- *      recovery credential itself (see `src/pairing/recoveryModel.ts`).
+ *      so a threshold-1 agent credential can remove the recovery
+ *      credential itself (UpdateCredentials, per the threshold) — but it
+ *      cannot rotate the recovery credential's keys (see
+ *      `src/pairing/recoveryModel.ts`).
  *      The guarantee field is informational: `ready` still requires
  *      `recovery_credential: verified` (fail-closed without it), and no
  *      configuration can ever yield `'guaranteed'`.
@@ -1253,11 +1275,14 @@ export class AgenticWalletManager {
    * becomes the active key (the old key is retired to the store's audit
    * archive) and the wallet returns to `active` when funded, otherwise
    * `awaiting_funding`, with the SAME account address. Call this AFTER the
-   * owner has rotated the on-chain credential key (UpdateCredentialKeys,
-   * signed by the owner recovery credential — see the module header) for a
-   * wallet with an on-chain account; for a wallet with no on-chain account
-   * yet it just promotes the key. This is an owner attestation — the
-   * manager cannot verify the on-chain rotation itself.
+   * owner has rotated the on-chain credential key in a planned rotation
+   * (UpdateCredentialKeys, signed by the OLD credential being rotated —
+   * see the module header) for a wallet with an on-chain account; for a
+   * wallet with no on-chain account yet it just promotes the key. A
+   * compromised or lost-key incident cannot complete that rotation with
+   * the recovery credential — it must use containment, then abandon the
+   * account and re-provision a new one. This is an owner attestation —
+   * the manager cannot verify the on-chain rotation itself.
    *
    * LEGACY fallback: a wallet rotated under the old contract is stuck in
    * `recovery_required` with no pending key (the old `rotate()` already

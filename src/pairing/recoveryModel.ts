@@ -36,7 +36,12 @@
  *    removes the recovery credential, AND for an UpdateCredentialKeys
  *    that rotates the recovery credential's keys (all VALID at
  *    threshold 1); the same single-credential signature is INVALID at
- *    threshold 2 for every transaction type. A grep of the SDK's
+ *    threshold 2 for every transaction type. The node adds a rule the
+ *    SDK verifier does not check: for UpdateCredentialKeys the
+ *    credential being rotated must sign — a signature by any other
+ *    credential is rejected with CredentialHolderDidNotSign (live tx
+ *    c54c5c69…, 24 Nov 2026). SDK VALID therefore does not imply
+ *    chain acceptance for a key rotation. A grep of the SDK's
  *    credential types finds no authorization-scope, privilege, or role
  *    concept anywhere.
  *
@@ -50,14 +55,19 @@
  *
  * 5. Credential index 0 can never be removed (node-enforced; the
  *    builder refuses it as `credential_zero_immutable`), but it CAN be
- *    rotated, and any OTHER credential (including the recovery
- *    credential at index 1) can be removed or rotated by any credential
- *    set meeting the threshold.
+ *    rotated — only by itself (the old key must sign; the node rejects
+ *    any other signer with CredentialHolderDidNotSign). Any OTHER
+ *    credential (including the recovery credential at index 1) can be
+ *    removed by any credential set meeting the threshold, and its keys
+ *    can be rotated only by that credential itself.
  *
  * CONCLUSION (the theorem this module encodes): autonomy and
  * owner-exclusive credential control are mutually exclusive under one
- * uniform account threshold. With threshold 1, every credential is
- * omnipotent — the agent can remove the recovery credential. With
+ * uniform account threshold. With threshold 1, every credential can
+ * authorize a Transfer or an UpdateCredentials transaction alone —
+ * but no credential can rotate another credential’s keys (the
+ * credential being rotated must sign). The agent can remove the
+ * recovery credential. With
  * threshold 2 or higher, no single credential (including the agent's)
  * can transact alone — autonomous payments die. No account
  * configuration can simultaneously guarantee unilateral owner recovery
@@ -67,10 +77,15 @@
  * SELECTED MODEL: `threshold_1_two_credential` (the current
  * model, unchanged): agent credential index 0, owner recovery
  * credential index 1, account threshold 1. Autonomous payments work;
- * the owner CAN rotate a compromised agent credential (UpdateCredentialKeys
- * signed by the recovery key) but must win a race against the
- * compromised key, which can remove or rotate the recovery credential
- * or drain the balance. The off-chain pause stops AgentTrust-mediated
+ * the owner CANNOT rotate a compromised agent credential (UpdateCredentialKeys
+ * must be signed by the credential being rotated — a recovery-key
+ * signature is rejected with CredentialHolderDidNotSign). The owner can
+ * only contain the account — drain the balance (Transfer) and add a
+ * credential + raise the threshold (UpdateCredentials) — then abandon
+ * the account and re-provision a new one. The owner must win a race
+ * against the compromised key, which can remove the recovery credential
+ * or drain the balance (but cannot rotate the recovery credential’s
+ * keys). The off-chain pause stops AgentTrust-mediated
  * signing immediately; it does NOT lock the key out on chain. The
  * on-chain blast radius of a compromised agent key is the FULL account
  * balance — the only protocol-level bound is keeping the balance small
@@ -90,7 +105,9 @@
  * manager's `resume()` refuses while an incident is open and not yet
  * confirmed, and readiness is re-evaluated at read time). On-chain
  * revocation is claimed only with chain evidence — never from the
- * off-chain pause.
+ * off-chain pause. Those rotation steps describe a PLANNED rotation
+ * (old key still available); a compromised-key incident cannot
+ * complete them and ends in abandonment and re-provision.
  */
 
 import { randomBytes } from 'node:crypto';
@@ -107,8 +124,9 @@ export type RecoveryGuarantee = 'race_based_best_effort' | 'none';
  * The recovery guarantee for a wallet, from its verified recovery state
  * and its account threshold. `'race_based_best_effort'` ONLY when the
  * recovery credential is verified on chain AND the account threshold is
- * 1 (the owner can rotate the agent credential, but only by winning a
- * race — see the module header). Any other state — unverified recovery,
+ * 1 (the owner can contain a compromised agent credential — drain the
+ * balance and add a credential + raise the threshold — but only by
+ * winning a race — see the module header). Any other state — unverified recovery,
  * no recovery, threshold 2+, or an unknown threshold — is `'none'`
  * (fail-closed on the label: an unknown threshold never yields a
  * best-effort claim).
@@ -127,12 +145,15 @@ export const RECOVERY_LIMITATION_STATEMENT =
   'Concordium accounts have a single account-wide credential threshold that applies to every ' +
   'transaction type, with no per-credential privilege and no per-transaction-type authorization ' +
   'scope (web-sdk 12.0.2, verifyAccountSignature; docs.concordium.com multi-sig). With threshold 1, ' +
-  'ANY credential can authorize ANY account transaction — including removing or rotating the owner ' +
-  'recovery credential. With threshold 2 or higher, the agent credential alone cannot authorize a ' +
-  'payment, so autonomous x402 payments are impossible. No account configuration can simultaneously ' +
-  'guarantee unilateral owner recovery and autonomous agent payments. The selected model ' +
-  '(threshold 1, agent credential 0 + owner recovery credential 1) keeps autonomous payments and ' +
-  'gives the owner a best-effort recovery path that must win a race against a compromised agent key. ' +
+  'ANY credential can authorize a Transfer or an UpdateCredentials transaction — including removing ' +
+  'the owner recovery credential — but no credential can rotate another credential\u2019s keys: ' +
+  'UpdateCredentialKeys must be signed by the credential being rotated (a recovery-key signature ' +
+  'is rejected with CredentialHolderDidNotSign). With threshold 2 or higher, the agent credential ' +
+  'alone cannot authorize a payment, so autonomous x402 payments are impossible. No account ' +
+  'configuration can simultaneously guarantee unilateral owner recovery and autonomous agent ' +
+  'payments. The selected model (threshold 1, agent credential 0 + owner recovery credential 1) ' +
+  'keeps autonomous payments and gives the owner a best-effort containment path that must win a ' +
+  'race against a compromised agent key. ' +
   'Owner recovery is therefore a race, not a guarantee, and is labelled as such everywhere it is displayed.';
 
 // ── A2: feasible recovery models ─────────────────────────────────────────────
@@ -185,13 +206,17 @@ export const RECOVERY_MODELS: Record<RecoveryModelId, RecoveryModelAssessment> =
     ownerCanRecoverIndependently: true,
     autonomousPayments: true,
     ifAgentKeyCompromised:
-      'Race: the owner must finalize an UpdateCredentialKeys rotation (signed by the recovery key) ' +
-      'before the attacker finalizes a removal/rotation of the recovery credential or drains the ' +
-      'balance. The off-chain pause stops AgentTrust-mediated signing immediately but does not lock ' +
-      'the key out on chain. Blast radius is the full account balance.',
+      'Race: the owner must drain the balance (Transfer, signed by the recovery credential) and ' +
+      'finalize one UpdateCredentials adding credential 2 and raising the threshold to 2 (signed ' +
+      'by the recovery credential) before the attacker removes the recovery credential or drains ' +
+      'the balance. The owner cannot rotate credential 0\u2019s keys \u2014 UpdateCredentialKeys must be ' +
+      'signed by the credential being rotated. The off-chain pause stops AgentTrust-mediated ' +
+      'signing immediately but does not lock the key out on chain. Blast radius is the full ' +
+      'account balance.',
     ifOwnerRecoveryKeyUnavailable:
-      'No on-chain recovery is possible; the agent keeps paying (the owner cannot rotate its key). ' +
-      'The account must be abandoned via revoke + re-provision.',
+      'No on-chain recovery is possible; the agent keeps paying (the owner cannot drain or contain ' +
+      'the account on chain without the recovery credential). The account must be abandoned via ' +
+      'revoke + re-provision.',
     verdict: 'selected',
     why: 'The only model that satisfies all product requirements (autonomous payments + an owner ' +
       'recovery path). Its recovery guarantee is best-effort (a race), not unconditional — see ' +

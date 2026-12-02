@@ -45,25 +45,34 @@
  *     transaction costs energy, paid by the account itself).
  *
  * Ordering matters: step 2 without step 1 has no account to attach to, and
- * an account deployed WITHOUT the recovery credential cannot be recovered
+ * an account deployed WITHOUT the recovery credential cannot be contained
  * by the owner if the agent key is later compromised (credential 0 can be
- * rotated, never removed, and only by a credential on the same account).
+ * rotated only by itself — the old agent key must sign the rotation — and
+ * can never be removed).
  *
- * RECOVERY (lost or compromised agent key; address unchanged):
- *   1. Pause the wallet; `AgenticWalletManager.rotate()` generates a fresh
- *      local keypair and moves the wallet to `recovery_required`.
- *   2. The owner submits an UpdateCredentialKeys transaction for credential
- *      0 with the new public key, signed by the recovery credential
- *      (credential 1), e.g.:
+ * RECOVERY (lost or compromised agent key): the recovery credential
+ * CANNOT rotate credential 0’s keys — UpdateCredentialKeys must be
+ * signed by the credential being rotated, so a recovery-key signature
+ * is rejected by the node (CredentialHolderDidNotSign, live tx
+ * c54c5c69…, 24 Nov 2026). The supported path is containment, then
+ * re-provision of a NEW account (the address changes):
+ *   1. Pause the wallet.
+ *   2. Race-drain the balance to the owner: a plain Transfer signed by
+ *      the recovery credential (credential 1).
+ *   3. Contain the account with ONE UpdateCredentials transaction
+ *      adding credential 2 and raising the threshold to 2, signed by
+ *      the recovery credential; then verify on chain, abandon the old
+ *      account, and re-provision a new one.
+ *   A rotation of credential 0’s keys is possible ONLY as a PLANNED
+ *   rotation while the old agent key is still available, signed by the
+ *   OLD agent key, e.g.:
  *      `concordium-client account update-keys <file> --credId 0 --sender <agent-account>`
- *      where the file holds the new credential-0 public key. This is an
- *      on-chain transaction the owner performs out of band.
- *   3. `AgenticWalletManager.confirmKeyRotation()` returns the wallet to
- *      active (or awaiting_funding when unfunded) with the SAME address.
- *   If the agent key is compromised, pause FIRST, then rotate; drain any
- *   remaining balance to the owner before or after the rotation as the
- *   situation requires. If the key is merely lost (not compromised), the
- *   same procedure applies without the urgency.
+ *   where the file holds the new credential-0 public key. This is an
+ *   on-chain transaction the owner performs out of band.
+ *   If the agent key is compromised, pause FIRST, then drain; drain any
+ *   remaining balance to the owner before containment. If the key is
+ *   merely lost (not compromised), the same procedure applies without
+ *   the urgency.
  *
  * ENERGY / FEE (step 1): credential deployment is NOT an ordinary account
  * transaction. It has no sender, nonce, energy header, or sponsor; its
@@ -927,9 +936,12 @@ export type CredentialKeyVerificationResult =
  * Verify, read-only against the chain, that the credential at a given
  * index on an account carries an expected public key. This is the
  * evidence behind `confirmKeyRotationVerified()`: after the owner
- * rotates the agent credential's key (UpdateCredentialKeys, signed by
- * the recovery credential), this checks the chain actually carries the
- * new key before the wallet is re-activated.
+ * rotates the agent credential key in a planned rotation
+ * (UpdateCredentialKeys, signed by the OLD agent key — the credential
+ * being rotated), this checks the chain actually carries the new key
+ * before the wallet is re-activated. The recovery credential cannot
+ * sign that rotation; the node rejects it with
+ * CredentialHolderDidNotSign.
  *
  * `verified` is true ONLY when ALL of these hold:
  *
@@ -1070,24 +1082,30 @@ export async function verifyCredentialKey(args: CredentialKeyVerificationArgs): 
  * Credential rules this section enforces (the Concordium rules, not
  * AgentTrust policy):
  *
- *   - Credential index 0 can NEVER be removed. On-chain "revoke" of the
- *     agent credential therefore means ROTATING its keys (the old key
- *     stops working) — `buildCredentialKeyRotation`. The honest
- *     off-chain equivalent is `pause()` / `revoke()` on the wallet,
- *     which blocks AgentTrust-mediated signing immediately; the
- *     on-chain rotation is a separate, later transaction.
+ *   - Credential index 0 can NEVER be removed. On-chain containment of
+ *     the agent credential therefore means draining the balance and
+ *     adding a credential + raising the threshold (`buildCredentialUpdate`);
+ *     rotating credential 0’s keys (`buildCredentialKeyRotation`) is
+ *     possible ONLY as a PLANNED rotation signed by the OLD agent key.
+ *     The honest off-chain equivalent is `pause()` / `revoke()` on the
+ *     wallet, which blocks AgentTrust-mediated signing immediately; the
+ *     on-chain containment is a separate, later transaction.
  *   - An update-credentials / update-keys transaction is signed BY THE
  *     ACCOUNT ITSELF (the account's threshold must be met). With
  *     threshold 1, ANY single credential on the account can authorize
- *     ANY account transaction — so the recovery credential (index 1)
- *     alone CAN rotate credential 0's keys after an agent-key
- *     compromise, but the compromised credential 0 alone can ALSO
- *     remove credential 1, rotate its keys, or drain the balance. It
- *     is a race: whoever finalizes first wins. Off-chain suspension
- *     blocks AgentTrust-mediated signing immediately but has NO
- *     on-chain effect.
- *   - Threshold 1 is REQUIRED for unilateral owner recovery (threshold
- *     2 would make recovery impossible after a compromise, since the
+ *     a Transfer or an UpdateCredentials transaction — but NOT an
+ *     UpdateCredentialKeys transaction for another credential: the node
+ *     requires the credential being rotated to sign (holder rule), so
+ *     the recovery credential (index 1) alone CANNOT rotate credential
+ *     0’s keys after an agent-key compromise. It can only contain the
+ *     account (drain via Transfer, add a credential and raise the
+ *     threshold via UpdateCredentials). The compromised credential 0
+ *     alone can remove credential 1 or drain the balance, but it
+ *     CANNOT rotate credential 1’s keys. It is a race: whoever
+ *     finalizes first wins. Off-chain suspension blocks
+ *     AgentTrust-mediated signing immediately but has NO on-chain effect.
+ *   - Threshold 1 is REQUIRED for unilateral owner containment (threshold
+ *     2 would make containment impossible after a compromise, since the
  *     compromised key would be needed to sign). The cost of threshold 1
  *     is the race window above — which is why the recovery credential
  *     must exist from day one (step 2) and why the owner must act fast.
