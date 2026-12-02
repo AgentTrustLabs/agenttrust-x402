@@ -21,6 +21,7 @@ import type { AccountInfo } from '@concordium/web-sdk';
 import { AccountAddress } from '@concordium/web-sdk';
 import { PairingStore, verifyOwnership, type AgentIdentityVerification } from './pairing.js';
 import { createWalletChallenge } from './agenticWallet.js';
+import { microCcdToCcd } from '../payments/x402.js';
 import { WalletSkills } from './walletSkills.js';
 import { WalletSession } from './walletSession.js';
 import type { ConcordiumWalletProvider } from './walletConnector.js';
@@ -67,8 +68,33 @@ export interface PairingServerDeps {
    * Embedded-wallet signing context (agent-wallet approval page). Optional;
    * when absent, the agent-wallet signing routes fail closed. The wiring
    * layer builds the context bound to one session and one wallet.
+   *
+   * Two shapes are accepted:
+   *   - `{ context }` — a single pre-built context (tests, single session).
+   *   - `{ resolveContext, decideApproval?, onSessionWalletReady? }` —
+   *     per-session contexts from a registry: `resolveContext(sessionId)`
+   *     returns the context for that pairing (creating it when the
+   *     pairing is paired and its agent wallet has a confirmed on-chain
+   *     account) or null; `decideApproval` consumes a token across all
+   *     cached contexts (the token names its own context);
+   *     `onSessionWalletReady(sessionId)` is called after a successful
+   *     pairing / wallet provisioning so the context exists before the
+   *     first signing request, instead of only on first use.
    */
-  agentWallet?: { context: import('./embeddedWalletContext.js').EmbeddedWalletContext };
+  agentWallet?: {
+    context?: import('./embeddedWalletContext.js').EmbeddedWalletContext;
+    resolveContext?: (sessionId: string) => import('./embeddedWalletContext.js').EmbeddedWalletContext | null;
+    decideApproval?: (args: {
+      approvalToken: string;
+      decision: 'approve' | 'reject';
+    }) => Promise<import('./embeddedWalletContext.js').DecideApprovalResult>;
+    onSessionWalletReady?: (sessionId: string) => void;
+  };
+  /**
+   * Checkout service (`/prepare` → approval → signing → `/confirm`).
+   * Optional; when absent, the checkout routes fail closed.
+   */
+  checkout?: import('./checkout.js').CheckoutService;
   config: PairingServerConfig;
 }
 
@@ -114,6 +140,17 @@ function validAddress(address: unknown): address is string {
 
 function validId(value: unknown): value is string {
   return typeof value === 'string' && /^[0-9a-f]{64}$/i.test(value);
+}
+
+/** Resolve the signing context for a session id (per-session registry, else the single context). */
+function agentWalletContextFor(
+  deps: PairingServerDeps,
+  sessionId: string,
+): import('./embeddedWalletContext.js').EmbeddedWalletContext | null {
+  const aw = deps.agentWallet;
+  if (!aw) return null;
+  if (aw.resolveContext) return aw.resolveContext(sessionId);
+  return aw.context ?? null;
 }
 
 /** Read a JSON body with a bounded size. Returns null on malformed input. */
@@ -271,6 +308,10 @@ function createApiHandler(deps: PairingServerDeps) {
         json(res, status, { ok: false, error: result.reason });
         return;
       }
+      // A successful pairing is a session a signing context can bind to:
+      // build it now so the agent-wallet routes work before the first
+      // signing request (the registry also builds lazily on first use).
+      deps.agentWallet?.onSessionWalletReady?.(result.pairing.id);
       json(res, 200, { ok: true, pairing: result.pairing });
       return;
     }
@@ -529,11 +570,6 @@ function createApiHandler(deps: PairingServerDeps) {
     // token per request exactly like the permission-approval model, and
     // signing only after an explicit decision on that token.
     if (method === 'POST' && url === '/api/agent-wallet/request') {
-      const agentWallet = deps.agentWallet;
-      if (!agentWallet) {
-        json(res, 503, { ok: false, error: 'agent_wallet_unavailable' });
-        return;
-      }
       const body = await readJson(req);
       const origin = body?.['origin'];
       const requestId = body?.['requestId'];
@@ -548,7 +584,15 @@ function createApiHandler(deps: PairingServerDeps) {
         json(res, 400, { ok: false, error: 'invalid origin, requestId, sessionId, nonce, or txJson' });
         return;
       }
-      const result = agentWallet.context.handleRequest({ origin, requestId, sessionId, nonce, txJson });
+      // Per-session context: the session id is the pairing id, so the
+      // request is validated against the pairing's own wallet — never
+      // against another session's context.
+      const context = agentWalletContextFor(deps, sessionId);
+      if (!context) {
+        json(res, 503, { ok: false, error: 'agent_wallet_unavailable' });
+        return;
+      }
+      const result = context.handleRequest({ origin, requestId, sessionId, nonce, txJson });
       if (!result.ok) {
         json(res, 422, { ok: false, error: result.reason });
         return;
@@ -558,11 +602,6 @@ function createApiHandler(deps: PairingServerDeps) {
     }
 
     if (method === 'POST' && url === '/api/agent-wallet/decision') {
-      const agentWallet = deps.agentWallet;
-      if (!agentWallet) {
-        json(res, 503, { ok: false, error: 'agent_wallet_unavailable' });
-        return;
-      }
       const body = await readJson(req);
       const approvalToken = body?.['approvalToken'];
       const decision = body?.['decision'];
@@ -570,7 +609,19 @@ function createApiHandler(deps: PairingServerDeps) {
         json(res, 400, { ok: false, error: 'invalid approvalToken or decision' });
         return;
       }
-      const result = await agentWallet.context.decideApproval({ approvalToken, decision });
+      // The token names its own context: a per-session registry searches
+      // its cached contexts; a single pre-built context decides directly.
+      // No context at all fails closed.
+      const aw = deps.agentWallet;
+      const result = aw?.decideApproval
+        ? await aw.decideApproval({ approvalToken, decision })
+        : aw?.context
+          ? await aw.context.decideApproval({ approvalToken, decision })
+          : null;
+      if (!result) {
+        json(res, 503, { ok: false, error: 'agent_wallet_unavailable' });
+        return;
+      }
       if (!result.ok) {
         json(res, 422, { ok: false, error: result.reason });
         return;
@@ -628,6 +679,82 @@ function createApiHandler(deps: PairingServerDeps) {
       return;
     }
 
+    // Live chain balance for one wallet (or one account address). This is
+    // a REAL `getAccountInfo` read against the configured node — never a
+    // stored record value, never a placeholder, never a mock. The stored
+    // `balanceMicroCcd` on the wallet record is a funding observation,
+    // not a chain read; this route is the one the dashboard shows.
+    // Failures are honest: a down node is 502, a missing account is 422,
+    // a wallet with no on-chain account yet is 200 with available:false.
+    // No number is ever invented.
+    if (method === 'GET' && url === '/api/wallet/balance') {
+      if (!wallets) {
+        json(res, 503, { ok: false, error: 'wallet_store_unavailable' });
+        return;
+      }
+      const q = new URL(req.url ?? '/', 'http://x').searchParams;
+      const walletId = q.get('walletId');
+      const address = q.get('address');
+      let accountAddress: string | null = null;
+      let resolvedWalletId: string | null = null;
+      if (walletId) {
+        const w = wallets.get(walletId);
+        if (!w) {
+          json(res, 404, { ok: false, error: 'wallet_not_found' });
+          return;
+        }
+        resolvedWalletId = w.walletId;
+        accountAddress = w.accountAddress;
+      } else if (address) {
+        if (!validAddress(address)) {
+          json(res, 400, { ok: false, error: 'invalid address' });
+          return;
+        }
+        accountAddress = address;
+      } else {
+        json(res, 400, { ok: false, error: 'walletId or address query param required' });
+        return;
+      }
+      if (accountAddress === null) {
+        json(res, 200, {
+          ok: true,
+          available: false,
+          reason: 'account_not_found',
+          ...(resolvedWalletId ? { walletId: resolvedWalletId } : {}),
+          accountAddress: null,
+          balanceMicroCcd: null,
+          balanceCcd: null,
+        });
+        return;
+      }
+      let info: AccountInfo | null;
+      try {
+        info = await deps.getAccountInfo(accountAddress);
+      } catch {
+        json(res, 502, { ok: false, error: 'node_unavailable' });
+        return;
+      }
+      if (info === null) {
+        json(res, 422, { ok: false, error: 'account_not_found' });
+        return;
+      }
+      const balanceMicroCcd = accountBalanceMicroCcd(info);
+      if (balanceMicroCcd === null) {
+        json(res, 502, { ok: false, error: 'node_unavailable' });
+        return;
+      }
+      json(res, 200, {
+        ok: true,
+        available: true,
+        source: 'chain',
+        ...(resolvedWalletId ? { walletId: resolvedWalletId } : {}),
+        accountAddress,
+        balanceMicroCcd,
+        balanceCcd: microCcdToCcd(balanceMicroCcd),
+      });
+      return;
+    }
+
     if (method === 'POST' && (url === '/api/wallet/challenge' || url === '/api/wallet/provision')) {
       if (!wallets) {
         json(res, 503, { ok: false, error: 'wallet_store_unavailable' });
@@ -672,6 +799,10 @@ function createApiHandler(deps: PairingServerDeps) {
         json(res, 422, { ok: false, error: result.reason });
         return;
       }
+      // A provisioned wallet completes the session's signing context:
+      // build it now (the registry also builds lazily on first use).
+      const provisionedPairing = store.listPairings(agentId).find((p) => p.state === 'paired' && p.walletAddress === ownerWalletAddress);
+      if (provisionedPairing) deps.agentWallet?.onSessionWalletReady?.(provisionedPairing.id);
       json(res, 200, { ok: true, created: result.created, wallet: serialiseWallet(result.wallet) });
       return;
     }
@@ -767,6 +898,131 @@ function createApiHandler(deps: PairingServerDeps) {
       return;
     }
 
+    // ── x402 checkout routes (`/prepare` → approval → signing → `/confirm`) ──
+    // Thin orchestration over the existing core (see `src/pairing/checkout.ts`):
+    // prepare builds the unsigned transaction, the caller signs it through
+    // the embedded-wallet approval page, confirm settles it through
+    // `authorizePayment` + the provider's independent chain verification.
+    // Only a provider-confirmed finalized transaction is a success; every
+    // other outcome is reported with its own status, never as success.
+    const checkout = deps.checkout;
+
+    if (method === 'POST' && url === '/api/x402/prepare') {
+      if (!checkout) {
+        json(res, 503, { ok: false, error: 'checkout_unavailable' });
+        return;
+      }
+      const body = await readJson(req);
+      const agentId = body?.['agentId'];
+      const ownerWalletAddress = body?.['ownerWalletAddress'];
+      const network = body?.['network'];
+      if (typeof agentId !== 'string' || !validAddress(ownerWalletAddress) || typeof network !== 'string') {
+        json(res, 400, { ok: false, error: 'invalid agentId, ownerWalletAddress, or network' });
+        return;
+      }
+      // Explicit send terms are optional (all three, or none): a dashboard
+      // send names its recipient + amount; a resource checkout uses the
+      // provider's challenge terms. The sponsor still comes from the
+      // challenge, never from the caller.
+      const payTo = body?.['payTo'];
+      const amountMicroCcd = body?.['amountMicroCcd'];
+      const resourceUrl = body?.['resourceUrl'];
+      if (
+        (payTo !== undefined && typeof payTo !== 'string') ||
+        (amountMicroCcd !== undefined && typeof amountMicroCcd !== 'string') ||
+        (resourceUrl !== undefined && typeof resourceUrl !== 'string')
+      ) {
+        json(res, 400, { ok: false, error: 'invalid payTo, amountMicroCcd, or resourceUrl' });
+        return;
+      }
+      const result = await checkout.prepare({
+        agentId,
+        ownerWalletAddress,
+        network,
+        ...(payTo !== undefined ? { payTo } : {}),
+        ...(amountMicroCcd !== undefined ? { amountMicroCcd } : {}),
+        ...(resourceUrl !== undefined ? { resourceUrl } : {}),
+      });
+      if (!result.ok) {
+        const status = result.reason === 'agent_not_paired' ? 403 : 422;
+        json(res, status, { ok: false, error: result.reason });
+        return;
+      }
+      json(res, 200, { ok: true, checkout: result.checkout });
+      return;
+    }
+
+    if (method === 'POST' && url === '/api/x402/confirm') {
+      if (!checkout) {
+        json(res, 503, { ok: false, error: 'checkout_unavailable' });
+        return;
+      }
+      const body = await readJson(req);
+      const checkoutId = body?.['checkoutId'];
+      const signedTransaction = body?.['signedTransaction'];
+      if (typeof checkoutId !== 'string' || signedTransaction === undefined || signedTransaction === null || typeof signedTransaction !== 'object' || Array.isArray(signedTransaction)) {
+        json(res, 400, { ok: false, error: 'invalid checkoutId or signedTransaction' });
+        return;
+      }
+      const result = await checkout.confirm({ checkoutId, signedTransaction });
+      if (result.ok) {
+        json(res, 200, { ok: true, status: result.status, checkout: result.checkout, receipt: result.receipt });
+        return;
+      }
+      const status =
+        result.reason === 'unknown_checkout' ? 404
+        : result.reason === 'checkout_already_confirmed' ? 409
+        : result.reason === 'checkout_expired' || result.reason.startsWith('signed_transaction_mismatch') ? 422
+        : 200;
+      json(res, status, {
+        ok: false,
+        status: result.status,
+        error: result.reason,
+        ...(result.checkout ? { checkout: result.checkout } : {}),
+      });
+      return;
+    }
+
+    if (method === 'POST' && url === '/api/x402/cancel') {
+      if (!checkout) {
+        json(res, 503, { ok: false, error: 'checkout_unavailable' });
+        return;
+      }
+      const body = await readJson(req);
+      const checkoutId = body?.['checkoutId'];
+      if (typeof checkoutId !== 'string') {
+        json(res, 400, { ok: false, error: 'invalid checkoutId' });
+        return;
+      }
+      const result = checkout.cancel({ checkoutId });
+      if (!result.ok) {
+        const status = result.reason === 'unknown_checkout' ? 404 : 409;
+        json(res, status, { ok: false, error: result.reason });
+        return;
+      }
+      json(res, 200, { ok: true, status: result.status, reason: result.reason, checkout: result.checkout });
+      return;
+    }
+
+    if (method === 'GET' && url === '/api/x402/checkout') {
+      if (!checkout) {
+        json(res, 503, { ok: false, error: 'checkout_unavailable' });
+        return;
+      }
+      const checkoutId = new URL(req.url ?? '/', 'http://x').searchParams.get('checkoutId');
+      if (!checkoutId) {
+        json(res, 400, { ok: false, error: 'checkoutId query param required' });
+        return;
+      }
+      const view = checkout.get(checkoutId);
+      if (!view) {
+        json(res, 404, { ok: false, error: 'unknown_checkout' });
+        return;
+      }
+      json(res, 200, { ok: true, checkout: view });
+      return;
+    }
+
     // ── Skills routes ───────────────────────────────────────────
     if (method === 'GET' && url === '/api/skills') {
       const skills = deps.skills;
@@ -809,6 +1065,29 @@ function createApiHandler(deps: PairingServerDeps) {
 
     json(res, 404, { ok: false, error: 'not found' });
   };
+}
+
+/**
+ * Read the microCCD balance out of a node `AccountInfo`, or null when the
+ * shape is unreadable (the caller then reports the node as unavailable
+ * rather than inventing a number). The SDK's amount is an object carrying
+ * `microCcdAmount`; plain bigint / number / decimal-string shapes are
+ * accepted too, so a shape change fails closed instead of misreading.
+ */
+function accountBalanceMicroCcd(info: AccountInfo): string | null {
+  const amount = (info as unknown as { accountAmount?: unknown })?.accountAmount;
+  const unwrap = (v: unknown): string | null => {
+    if (typeof v === 'bigint') return v.toString();
+    if (typeof v === 'number' && Number.isSafeInteger(v) && v >= 0) return String(v);
+    if (typeof v === 'string' && /^\d+$/.test(v)) return v;
+    if (v && typeof v === 'object') {
+      const o = v as Record<string, unknown>;
+      if (o['microCcdAmount'] !== undefined) return unwrap(o['microCcdAmount']);
+      if (o['value'] !== undefined) return unwrap(o['value']);
+    }
+    return null;
+  };
+  return unwrap(amount);
 }
 
 /** Serialise a wallet record for the wire: BigInt → decimal string. */

@@ -59,6 +59,14 @@ export interface ContextSignerPort {
   signDigest(args: {
     digest: Uint8Array;
     params: { recipient?: string; amountMicroCcd?: string; context?: string };
+    /**
+     * Reservation already made for this payment (a prepared checkout
+     * reserves capacity before signing). Passed to the manager so the
+     * signing-time capacity re-check does not count this payment's own
+     * capacity twice. Absent when the signer is called without a prior
+     * reservation (direct parent-client signing).
+     */
+    reservationId?: string;
   }): { ok: true; signature: { 0: { 0: string } }; publicKeyHex: string } | { ok: false; reason: string };
 }
 
@@ -75,6 +83,7 @@ export function managerSignerPort(
         ownerWalletAddress: identity.ownerWalletAddress,
         network: identity.network,
         digest: args.digest,
+        ...(args.reservationId ? { reservationId: args.reservationId } : {}),
         params: args.params,
       });
     },
@@ -98,6 +107,15 @@ export interface EmbeddedWalletContextOptions {
   requestTimeoutMs?: number;
   /** Cap on the SDK-recomputed total energy (NRG). Defaults to 100_000. */
   maxTotalEnergy?: bigint;
+  /**
+   * Resolve the capacity reservation for a prepared checkout by its
+   * signing digest, when one exists. The context passes the resolved
+   * reservation id to the signer so the signing-time capacity re-check
+   * does not count the payment's own reserved capacity twice. When no
+   * reservation resolves (direct signing, no prepared checkout), the
+   * signer is called without one and the full capacity check applies.
+   */
+  resolveReservationId?: (digestHex: string) => string | undefined;
 }
 
 export interface SigningRequestSummary {
@@ -379,7 +397,12 @@ export function createEmbeddedWalletContext(opts: EmbeddedWalletContextOptions):
     // Sign the digest through the manager boundary (binding, permission,
     // custody, and signing-binding checks run there). The digest commits
     // to the pre-finalized transaction, exactly as the local sender
-    // signer computes it.
+    // signer computes it. When this digest belongs to a prepared
+    // checkout, its reservation id is passed so the signing-time
+    // capacity re-check excludes the capacity that checkout already
+    // reserved — without it, a daily/period limit below twice the
+    // amount would make every prepared checkout unsignable.
+    const reservationId = opts.resolveReservationId?.(digestHex);
     let signed: ReturnType<ContextSignerPort['signDigest']>;
     try {
       signed = opts.signer.signDigest({
@@ -389,6 +412,7 @@ export function createEmbeddedWalletContext(opts: EmbeddedWalletContextOptions):
           amountMicroCcd: entry.summary.amountMicroCcd,
           context: 'embedded-wallet',
         },
+        ...(reservationId ? { reservationId } : {}),
       });
     } catch (e) {
       return {

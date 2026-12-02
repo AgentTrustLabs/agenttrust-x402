@@ -451,17 +451,42 @@ export function validateAgentRequirement(
 
 // ─── the builder ───────────────────────────────────────────────────────────
 
+export interface UnsignedAgentPayment {
+  /** The unsigned V1 sponsored transaction JSON (sponsor slot empty, sender slot empty). */
+  txJson: Record<string, unknown>;
+  /** Hex signing digest the agent signs (the pre-finalized digest). */
+  digest: string;
+  /** SDK-recomputed total energy (NRG) of the transaction. */
+  energy: bigint;
+  /** Node-supplied sender account nonce. */
+  nonce: number;
+  /** Unix-seconds expiry of the transaction. */
+  expiry: number;
+  /** The agent wallet's on-chain account (the sender). */
+  sender: string;
+  walletId: string;
+}
+
+export type UnsignedAgentPaymentResult =
+  | ({ ok: true } & UnsignedAgentPayment)
+  | { ok: false; reason: string };
+
 /**
- * Build and sign a V1 sponsored transaction for an exact x402 requirement,
- * with the dedicated agent wallet as sender.
+ * Build the unsigned V1 sponsored transaction for an exact x402 requirement,
+ * with the dedicated agent wallet as sender — steps 1–5 of
+ * `buildAgentPaymentPayload`, without step 6 (signing). Nothing is signed
+ * here: the caller signs the returned digest through its own approval
+ * path (the embedded-wallet approval page) and assembles the signed
+ * transaction from the same `txJson`. The digest commits to the exact
+ * transaction being signed, so a signature produced for this digest is
+ * the signature the facilitator's sender verifier checks.
  *
- * Order (fail-closed at every step, nothing is signed on any failure):
+ * Order (fail-closed at every step, no nonce is fetched for a refused payment):
  *   1. requirement validation (scheme/network/asset/amount/payTo/timeout/feePayer)
  *   2. agent wallet resolution + funding/lifecycle gates
  *   2b. payment-readiness gate: the 10-condition
  *       `getPaymentReadiness` result must be `ready` — BEFORE any nonce
- *       fetch, transaction build, or signing, so a not-ready wallet costs
- *       no node call and no signature. The intended amount is passed
+ *       fetch or transaction build. The intended amount is passed
  *       through, so funded + policy caps are amount-precise.
  *   3. nonce fetch from the node (a failure fails closed, never a guessed nonce)
  *   4. transaction construction + `validateSenderTransaction` (same checks as the
@@ -469,18 +494,15 @@ export function validateAgentRequirement(
  *   5. digest + total-energy computation with the same SDK calls
  *      `localSenderSigning.ts` uses (`signableFromJSON` → `preFinalized` →
  *      `AccountTransactionV1.signDigest`; `getEnergyCost`)
- *   6. sender-part signing through `wallets.signDigest` (which runs its own
- *      binding + permission checks; the caller's permission gate must already
- *      have run before this builder is called)
  *
  * Returns `{ ok: false, reason }` on any refusal. Never throws for a refused
  * payment.
  */
-export async function buildAgentPaymentPayload(
+export async function buildUnsignedAgentPayment(
   requirements: PaymentRequirements,
   agent: AgentPaymentIdentity,
   deps: AgentPaymentFactoryDeps,
-): Promise<AgentPaymentBuildResult> {
+): Promise<UnsignedAgentPaymentResult> {
   // 1. requirement validation
   const invalidReq = validateAgentRequirement(requirements, agent.network);
   if (invalidReq !== null) return { ok: false, reason: invalidReq };
@@ -599,13 +621,48 @@ export async function buildAgentPaymentPayload(
     return { ok: false, reason: `invalid_transaction: cannot compute signing digest: ${(e as Error)?.message ?? e}` };
   }
 
+  return {
+    ok: true,
+    txJson,
+    digest: digestHex,
+    energy,
+    nonce,
+    expiry,
+    sender,
+    walletId: wallet.walletId,
+  };
+}
+
+/**
+ * Build and sign a V1 sponsored transaction for an exact x402 requirement,
+ * with the dedicated agent wallet as sender.
+ *
+ * This is `buildUnsignedAgentPayment` (steps 1–5: requirement, wallet,
+ * readiness, nonce, transaction, digest, energy) plus step 6: sender-part
+ * signing through `wallets.signDigest` (which runs its own binding +
+ * permission checks; the caller's permission gate must already have run
+ * before this builder is called). Returns `{ ok: false, reason }` on any
+ * refusal. Never throws for a refused payment.
+ */
+export async function buildAgentPaymentPayload(
+  requirements: PaymentRequirements,
+  agent: AgentPaymentIdentity,
+  deps: AgentPaymentFactoryDeps,
+): Promise<AgentPaymentBuildResult> {
+  const unsigned = await buildUnsignedAgentPayment(requirements, agent, deps);
+  if (!unsigned.ok) return unsigned;
+  const { txJson, digest: digestHex, energy, nonce, expiry, sender } = unsigned;
+  const req = requirements as unknown as Record<string, unknown>;
+  const payTo = req['payTo'] as string;
+  const amount = req['amount'] as string;
+
   // 6. sender-part signing only, through the agent wallet's signDigest boundary.
   // signDigest runs its own binding + permission checks; the caller's permission
   // gate (pipeline) must already have run before this builder is called.
   let signed: { ok: true; signature: { 0: { 0: string } }; publicKeyHex: string } | { ok: false; reason: string };
   try {
     signed = deps.wallets.signDigest({
-      walletId: wallet.walletId,
+      walletId: unsigned.walletId,
       agentId: agent.agentId,
       ownerWalletAddress: agent.ownerWalletAddress,
       network: agent.network,
@@ -629,7 +686,7 @@ export async function buildAgentPaymentPayload(
     energy,
     digest: digestHex,
     sender,
-    walletId: wallet.walletId,
+    walletId: unsigned.walletId,
     nonce,
     expiry,
   };

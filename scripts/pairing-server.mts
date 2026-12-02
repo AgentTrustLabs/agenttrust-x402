@@ -4,9 +4,21 @@
  * Serves the static pairing page from signing-site/ and exposes the pairing API
  * backed by the real read-only Testnet node and the hosted Agent Registry.
  *
- * Read-only by construction: this process never signs, never broadcasts, never
- * holds a key. It calls `getAccountInfo` (read) and the registry's `agent_of`
- * (read) plus the existing `verifyAgent()` pipeline (read).
+ * Signing and settlement boundary (this process DOES sign and settle — the
+ * old "read-only" claim no longer holds, and is not repeated here):
+ *   - Agent-wallet keys for provisioned wallets live in the in-memory key
+ *     store of this process. A key is NEVER used without an explicit user
+ *     decision in the embedded-wallet approval page: the approval page
+ *     mints a single-use approval token per signing request, and the
+ *     manager boundary (`signDigest`) re-checks wallet/agent/owner/
+ *     network binding, status, permission, custody, and signing binding
+ *     on every sign. No key material ever leaves this process.
+ *   - Settlement happens only through the facilitator (`verify` + `settle`)
+ *     after a signed checkout, and only the provider's independent
+ *     on-chain verification can report a payment finalized. This process
+ *     never broadcasts a transaction itself.
+ *   - Reads (`getAccountInfo`, registry `agent_of`, `verifyAgent`) are
+ *     unchanged and remain the only node/registry calls outside checkout.
  *
  * Env:
  *   AGENTTRUST_PAIRING_HOST      default 127.0.0.1   (never expose publicly)
@@ -16,6 +28,15 @@
  *   AGENTTRUST_NODE_HOST         default grpc.testnet.concordium.com
  *   AGENTTRUST_NODE_PORT         default 20000
  *   AGENTTRUST_REGISTRY_URL      default https://agent-registry-mcp.concordium.com/mcp
+ *   AGENTTRUST_X402_FEE_PAYER    default unset — the facilitator sponsor
+ *                                address, announced in the 402 requirement's
+ *                                extra.feePayer. Without it, checkout
+ *                                preparation fails closed (missing_fee_payer).
+ *   AGENTTRUST_AGENT_WALLET_ALLOWED_ORIGINS
+ *                                comma-separated origins allowed to ask the
+ *                                embedded-wallet contexts to sign; default
+ *                                loopback http://127.0.0.1:<port> and
+ *                                http://localhost:<port>.
  *
  * Run: npx tsx scripts/pairing-server.mts
  */
@@ -34,6 +55,9 @@ import { InMemoryWalletKeyStore } from '../src/pairing/walletSigner.js';
 import { WalletSkills } from '../src/pairing/walletSkills.js';
 import { createWalletPaymentExecutor } from '../src/pairing/walletPaymentPipeline.js';
 import { mockFacilitator, structuralPayload } from '../src/commerce/simulation.js';
+import { agentWalletsPort, createGrpcNonceProvider } from '../src/x402/agentSenderSigning.js';
+import { createAgentWalletContextRegistry } from '../src/pairing/agentWalletContextRegistry.js';
+import { createCheckoutService } from '../src/pairing/checkout.js';
 import { buildPaymentRequirements, buildPaymentRequired, preflightPaymentPayload } from '../src/payments/x402.js';
 import { createX402Provider } from '../src/x402/provider.js';
 import type { ChainVerifier } from '../src/x402/provider.js';
@@ -64,6 +88,15 @@ const NODE_HOST_RAW = process.env.AGENTTRUST_NODE_HOST ?? TESTNET.grpcHost;
 const NODE_HOST = NODE_HOST_RAW.replace(/^https?:\/\//, '');
 const NODE_PORT = Number(process.env.AGENTTRUST_NODE_PORT ?? TESTNET.grpcPort);
 const REGISTRY_URL = process.env.AGENTTRUST_REGISTRY_URL ?? TESTNET.mcpUrl;
+// Facilitator sponsor address, announced in the 402 requirement's
+// extra.feePayer. Empty means unset: checkout preparation then fails
+// closed with missing_fee_payer (the builder's own rule), and the
+// existing access flow is unaffected.
+const FEE_PAYER = (process.env.AGENTTRUST_X402_FEE_PAYER ?? '').trim();
+const AGENT_WALLET_ORIGINS = (process.env.AGENTTRUST_AGENT_WALLET_ALLOWED_ORIGINS ?? '')
+  .split(',')
+  .map((s) => s.trim())
+  .filter(Boolean);
 
 const STATIC_ROOT = new URL('../signing-site/', import.meta.url).pathname;
 const MIME: Record<string, string> = {
@@ -97,12 +130,19 @@ async function main(): Promise<void> {
     permissions,
     pairingStore: store,
   });
+
+  // One facilitator instance shared by the skills executor, the
+  // provider, the agent-wallet client executor, and the checkout
+  // service, so a checkout settles through the same facilitator the
+  // provider verifies against.
+  const facilitator = mockFacilitator('ok');
+
   const skills = new WalletSkills({
     wallets: walletManager,
     permissions,
     payments: createWalletPaymentExecutor({
       permissions,
-      facilitator: mockFacilitator('ok'),
+      facilitator,
       createPaymentPayload: async (requirements) => structuralPayload(requirements),
     }),
   });
@@ -124,6 +164,7 @@ async function main(): Promise<void> {
     resourceUrl: process.env.AGENTTRUST_X402_RESOURCE ?? 'https://example.com/protected',
     network: NETWORK,
     maxTimeoutSeconds: 60,
+    ...(FEE_PAYER ? { feePayer: FEE_PAYER } : {}),
   });
   const x402Provider = createX402Provider(
     {
@@ -132,7 +173,7 @@ async function main(): Promise<void> {
       resource: { body: 'PROTECTED-CONTENT', url: process.env.AGENTTRUST_X402_RESOURCE ?? 'https://example.com/protected' },
     },
     {
-      facilitator: mockFacilitator('ok'),
+      facilitator,
       chain: x402Chain,
     },
     { preflight: preflightPaymentPayload, buildRequired: buildPaymentRequired },
@@ -141,9 +182,51 @@ async function main(): Promise<void> {
     skills,
     executor: createProviderPaymentExecutor({
       permissions,
-      facilitator: mockFacilitator('ok'),
+      facilitator,
       createPaymentPayload: async (requirements) => structuralPayload(requirements as never),
     }),
+  });
+
+  // Checkout orchestration (`/prepare` → approval → signing →
+  // `/confirm`) over the existing core: the unsigned transaction comes
+  // from the shared builder, settlement goes through `authorizePayment`
+  // + the provider's independent chain verification. The nonce comes
+  // from the Testnet node, never invented.
+  const checkout = createCheckoutService({
+    wallets: agentWalletsPort(walletManager),
+    getNextNonce: createGrpcNonceProvider({
+      host: NODE_HOST,
+      port: NODE_PORT,
+      network: NETWORK,
+      useTls: NODE_HOST_RAW.startsWith('https'),
+    }),
+    facilitator,
+    provider: x402Provider,
+    chain: x402Chain,
+    permissions,
+    isPaired: (agentId, ownerWalletAddress, network) =>
+      store.listPairings(agentId).some(
+        (p) => p.state === 'paired' && p.walletAddress === ownerWalletAddress && p.network === network,
+      ),
+  });
+
+  // Embedded-wallet signing contexts, one per paired session/wallet.
+  // The registry builds a context from the pairing record + the agent
+  // wallet that belongs to it (session id == pairing id), and drops it
+  // when the pairing or the wallet goes away. Origins default to this
+  // server's loopback origins; deployments add their dashboard origin
+  // via AGENTTRUST_AGENT_WALLET_ALLOWED_ORIGINS. The digest-to-reservation
+  // lookup lets a prepared checkout's approval-page signing exclude the
+  // capacity that checkout already reserved — without it, a daily or
+  // period limit below twice the amount would make the signing fail its
+  // own capacity re-check.
+  const agentWalletRegistry = createAgentWalletContextRegistry({
+    manager: walletManager,
+    store,
+    allowedOrigins: AGENT_WALLET_ORIGINS.length > 0
+      ? AGENT_WALLET_ORIGINS
+      : [`http://127.0.0.1:${PORT}`, `http://localhost:${PORT}`],
+    resolveReservationId: (digest) => checkout.reservationIdForDigest(digest),
   });
 
   const accountProvider = new GrpcAccountInfoProvider({ host: NODE_HOST, port: NODE_PORT, network: NETWORK });
@@ -168,6 +251,14 @@ async function main(): Promise<void> {
       walletManager,
       skills,
       x402: { provider: x402Provider, client: x402Client },
+      agentWallet: {
+        resolveContext: (sessionId) => agentWalletRegistry.ensure(sessionId),
+        decideApproval: (args) => agentWalletRegistry.decideApproval(args),
+        onSessionWalletReady: (sessionId) => {
+          agentWalletRegistry.ensure(sessionId);
+        },
+      },
+      checkout,
     },
     { staticHandler: serveStatic },
   );

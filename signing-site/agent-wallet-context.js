@@ -32,12 +32,17 @@
 
 // Origins allowed to embed this page and ask it to sign. Exact strings,
 // no wildcard. Deployment sets this list to the origins that host the
-// parent page; loopback entries cover local development.
+// parent page; loopback entries cover local development, and the
+// production dashboard origin is the site linked from the dashboard
+// itself ("Production site"). The pairing server enforces the same list
+// server-side (AGENTTRUST_AGENT_WALLET_ALLOWED_ORIGINS) — both lists
+// must name a parent origin before it can sign.
 const ALLOWED_ORIGINS = [
   'http://127.0.0.1:4518',
   'http://localhost:4518',
   'http://127.0.0.1:4517',
   'http://localhost:4517',
+  'https://wallet.sabokun.my.id',
 ];
 
 const statusEl = document.getElementById('status');
