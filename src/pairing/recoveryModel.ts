@@ -92,22 +92,46 @@
  * (funding tranches), because any AgentTrust-side spending cap is
  * bypassable with the raw key used directly on chain.
  *
- * COMPROMISE INCIDENT PROCEDURE: an auditable, step-ordered
- * incident record (see `RecoveryIncidentStore`). Steps, in order:
- * paused → rotation_begun → rotation_built → rotation_submitted →
- * rotation_finalized → rotation_verified → rotation_confirmed →
- * resumed (or abandoned at any open step). The incident stays `open`
- * through `rotation_confirmed` — that step is what makes resumption
- * ALLOWED (`deriveIncidentState(...).canResume`) — and is `resolved`
- * only when `resumed` is recorded after the wallet is actually resumed
- * (or `abandoned`). Payments resume only after the rotation is
- * confirmed with chain evidence AND all readiness checks pass (the
- * manager's `resume()` refuses while an incident is open and not yet
- * confirmed, and readiness is re-evaluated at read time). On-chain
- * revocation is claimed only with chain evidence — never from the
- * off-chain pause. Those rotation steps describe a PLANNED rotation
- * (old key still available); a compromised-key incident cannot
- * complete them and ends in abandonment and re-provision.
+ * INCIDENT PROCEDURE: an auditable, step-ordered incident record
+ * (see `RecoveryIncidentStore`) with an explicit kind
+ * (`RecoveryIncidentKind`). The kind separates two lifecycles that
+ * must never be confused:
+ *
+ * - `planned_rotation`: the old key is still available. Steps, in
+ *   order: paused → rotation_begun → rotation_built →
+ *   rotation_submitted → rotation_finalized → rotation_verified →
+ *   rotation_confirmed → resumed (or abandoned at any open step).
+ *   The incident stays `open` through `rotation_confirmed` — that
+ *   step is what makes resumption ALLOWED
+ *   (`deriveIncidentState(...).canResume`) — and is `resolved` only
+ *   when `resumed` is recorded after the wallet is actually resumed
+ *   (or `abandoned`). Payments resume only after the rotation is
+ *   confirmed with chain evidence AND all readiness checks pass (the
+ *   manager's `resume()` refuses while an incident is open and not yet
+ *   confirmed, and readiness is re-evaluated at read time).
+ *
+ * - `containment`: the key is lost or compromised and the old key
+ *   cannot sign. This is NOT a rotation. Steps, in order: paused →
+ *   drain_begun → drain_submitted → drain_finalized → drain_verified
+ *   → containment_begun → containment_submitted →
+ *   containment_finalized → containment_verified → abandoned. Each
+ *   stage requires evidence of the previous stage's outcome (the
+ *   finalized hash must match the submitted hash; verification
+ *   requires the observed on-chain postcondition). A failed,
+ *   rejected, timed-out, or unknown-outcome transfer or credential
+ *   update is recorded as `drain_failed` / `containment_failed`,
+ *   which returns the machine to the stage's start for a retry; it
+ *   never produces a success state. When the recovery credential is
+ *   verifiably no longer on the account, `unrecoverable` records that
+ *   determination (from a failed stage) and `abandoned` may follow.
+ *   `abandoned` is the terminal step — reachable only from
+ *   `containment_verified` or `unrecoverable`, and only after the
+ *   wallet is revoked. The old wallet never resumes (`canResume` is
+ *   always false for containment); a new wallet comes only from
+ *   re-provision after abandonment.
+ *
+ * On-chain revocation is claimed only with chain evidence — never
+ * from the off-chain pause.
  */
 
 import { randomBytes } from 'node:crypto';
@@ -310,17 +334,57 @@ export const SELECTED_RECOVERY_MODEL: RecoveryModelId = 'threshold_1_two_credent
 
 // ── compromise incident procedure ────────────────────────────────────────────
 
-/** Steps of the compromise incident procedure, in enforced order. */
-export type RecoveryIncidentStepName =
-  | 'paused'
+/**
+ * The incident kind — the two lifecycles the procedure separates.
+ * `planned_rotation` applies only when the old credential/key is
+ * still available; `containment` applies when the key is lost or
+ * compromised and the old key cannot sign. A containment incident is
+ * never a rotation.
+ */
+export type RecoveryIncidentKind = 'planned_rotation' | 'containment';
+
+/** Steps of the planned-rotation procedure, in enforced order. */
+export type PlannedRotationStepName =
   | 'rotation_begun'
   | 'rotation_built'
   | 'rotation_submitted'
   | 'rotation_finalized'
   | 'rotation_verified'
   | 'rotation_confirmed'
-  | 'resumed'
-  | 'abandoned';
+  | 'resumed';
+
+/**
+ * Steps of the containment procedure, in enforced order. `drain_*`
+ * stages the recovery-signed balance drain; `containment_*` stages
+ * the recovery-signed credential update (add a credential, raise the
+ * threshold); `*_failed` records a failed, rejected, timed-out, or
+ * unknown-outcome transaction and returns the machine to the stage's
+ * start for a retry; `unrecoverable` records the verified
+ * determination that the recovery credential is no longer on the
+ * account; `abandoned` is the terminal step.
+ */
+export type ContainmentStepName =
+  | 'drain_begun'
+  | 'drain_submitted'
+  | 'drain_finalized'
+  | 'drain_verified'
+  | 'drain_failed'
+  | 'containment_begun'
+  | 'containment_submitted'
+  | 'containment_finalized'
+  | 'containment_verified'
+  | 'containment_failed'
+  | 'unrecoverable';
+
+/**
+ * Steps of either incident procedure, in enforced order. `paused`
+ * starts every incident; `abandoned` ends a containment incident.
+ */
+export type RecoveryIncidentStepName =
+  | 'paused'
+  | 'abandoned'
+  | PlannedRotationStepName
+  | ContainmentStepName;
 
 export type RecoveryIncidentStatus = 'open' | 'resolved' | 'abandoned';
 
@@ -337,6 +401,8 @@ export interface RecoveryIncidentStep {
 
 export interface RecoveryIncident {
   id: string;
+  /** Which lifecycle this incident follows — never inferred from steps. */
+  kind: RecoveryIncidentKind;
   walletId: string;
   agentId: string;
   ownerWalletAddress: string;
@@ -347,7 +413,7 @@ export interface RecoveryIncident {
   steps: RecoveryIncidentStep[];
 }
 
-/** Allowed next steps from each step. `rotation_confirmed` is what makes resumption allowed; `resumed` resolves the incident. */
+/** Allowed next steps from each step of a planned-rotation incident. `rotation_confirmed` is what makes resumption allowed; `resumed` resolves the incident. */
 export const NEXT_INCIDENT_STEPS: Record<RecoveryIncidentStepName, RecoveryIncidentStepName[]> = {
   paused: ['rotation_begun', 'abandoned'],
   rotation_begun: ['rotation_built', 'abandoned'],
@@ -358,26 +424,82 @@ export const NEXT_INCIDENT_STEPS: Record<RecoveryIncidentStepName, RecoveryIncid
   rotation_confirmed: ['resumed'],
   resumed: [],
   abandoned: [],
+  // Containment steps are never valid in a planned-rotation incident.
+  drain_begun: [],
+  drain_submitted: [],
+  drain_finalized: [],
+  drain_verified: [],
+  drain_failed: [],
+  containment_begun: [],
+  containment_submitted: [],
+  containment_finalized: [],
+  containment_verified: [],
+  containment_failed: [],
+  unrecoverable: [],
 };
+
+/**
+ * Allowed next steps from each step of a containment incident.
+ * `abandoned` is the terminal step, reachable only from
+ * `containment_verified` (contained) or `unrecoverable` (verified
+ * unrecoverable). A failed stage returns to the stage's start for a
+ * retry — a failed transaction never produces a success state.
+ */
+export const NEXT_CONTAINMENT_STEPS: Record<RecoveryIncidentStepName, RecoveryIncidentStepName[]> = {
+  paused: ['drain_begun'],
+  drain_begun: ['drain_submitted'],
+  drain_submitted: ['drain_finalized', 'drain_failed'],
+  drain_finalized: ['drain_verified', 'drain_failed'],
+  drain_verified: ['containment_begun'],
+  drain_failed: ['drain_begun', 'unrecoverable'],
+  containment_begun: ['containment_submitted'],
+  containment_submitted: ['containment_finalized', 'containment_failed'],
+  containment_finalized: ['containment_verified', 'containment_failed'],
+  containment_verified: ['abandoned'],
+  containment_failed: ['containment_begun', 'unrecoverable'],
+  unrecoverable: ['abandoned'],
+  abandoned: [],
+  // Rotation steps are never valid in a containment incident.
+  rotation_begun: [],
+  rotation_built: [],
+  rotation_submitted: [],
+  rotation_finalized: [],
+  rotation_verified: [],
+  rotation_confirmed: [],
+  resumed: [],
+};
+
+/** Allowed next steps for an incident of the given kind from the given step. */
+export function nextIncidentSteps(
+  kind: RecoveryIncidentKind,
+  currentStep: RecoveryIncidentStepName,
+): RecoveryIncidentStepName[] {
+  const table = kind === 'containment' ? NEXT_CONTAINMENT_STEPS : NEXT_INCIDENT_STEPS;
+  return table[currentStep] ?? [];
+}
 
 export function deriveIncidentState(incident: RecoveryIncident): {
   currentStep: RecoveryIncidentStepName;
   status: RecoveryIncidentStatus;
   nextSteps: RecoveryIncidentStepName[];
   /**
-   * Payments may resume only once the rotation is confirmed with chain
-   * evidence (`rotation_confirmed`, incident still `open`) or the
-   * incident is closed (`resolved` / `abandoned`). An incident open
-   * before confirmation blocks resumption.
+   * Planned rotation: payments may resume only once the rotation is
+   * confirmed with chain evidence (`rotation_confirmed`, incident
+   * still `open`) or the incident is closed (`resolved` /
+   * `abandoned`). An incident open before confirmation blocks
+   * resumption. Containment: never — the old account is abandoned,
+   * never resumed; a new wallet comes only from re-provision after
+   * abandonment.
    */
   canResume: boolean;
 } {
   const currentStep = incident.steps[incident.steps.length - 1]?.step ?? 'paused';
+  const kind = incident.kind ?? 'planned_rotation';
   return {
     currentStep,
     status: incident.status,
-    nextSteps: NEXT_INCIDENT_STEPS[currentStep] ?? [],
-    canResume: incident.status !== 'open' || currentStep === 'rotation_confirmed',
+    nextSteps: nextIncidentSteps(kind, currentStep),
+    canResume: kind === 'containment' ? false : incident.status !== 'open' || currentStep === 'rotation_confirmed',
   };
 }
 
@@ -428,6 +550,11 @@ export class RecoveryIncidentStore {
         continue;
       }
       if (event.kind === 'incident_created' && event.incident) {
+        // Incidents recorded before the kind field existed used the
+        // rotation vocabulary only; read them back as planned rotation.
+        if (event.incident.kind !== 'planned_rotation' && event.incident.kind !== 'containment') {
+          event.incident.kind = 'planned_rotation';
+        }
         incidents.set(event.incident.id, event.incident);
       } else if (event.kind === 'step_recorded' && event.incidentId && event.step) {
         const incident = incidents.get(event.incidentId);
@@ -449,6 +576,7 @@ export class RecoveryIncidentStore {
   }
 
   create(args: {
+    kind: RecoveryIncidentKind;
     walletId: string;
     agentId: string;
     ownerWalletAddress: string;
@@ -458,6 +586,7 @@ export class RecoveryIncidentStore {
   }): RecoveryIncident {
     const incident: RecoveryIncident = {
       id: randomBytes(16).toString('hex'),
+      kind: args.kind,
       walletId: args.walletId,
       agentId: args.agentId,
       ownerWalletAddress: args.ownerWalletAddress,
@@ -483,7 +612,7 @@ export class RecoveryIncidentStore {
     if (!incident) return { ok: false, reason: 'incident_not_found' };
     if (incident.status !== 'open') return { ok: false, reason: 'incident_closed' };
     const current = incident.steps[incident.steps.length - 1]?.step ?? 'paused';
-    if (!(NEXT_INCIDENT_STEPS[current] ?? []).includes(step.step)) {
+    if (!nextIncidentSteps(incident.kind ?? 'planned_rotation', current).includes(step.step)) {
       return { ok: false, reason: 'incident_step_out_of_order' };
     }
     if (this.filePath === null) {

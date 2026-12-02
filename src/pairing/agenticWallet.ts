@@ -69,15 +69,25 @@
  *      `agentCredentialDeployment.ts`). The agent key is credential 0 and
  *      can never be removed, only rotated.
  *   2. Pause the wallet. The auditable form of an incident is
- *      (`beginCompromiseIncident` → `recordIncidentStep`): pause first,
- *      then rotation_begun → rotation_built → rotation_submitted →
- *      rotation_finalized → rotation_verified → rotation_confirmed →
- *      resumed (or abandoned). Those rotation steps describe a PLANNED
- *      rotation (old key still available) — a compromised-key incident
- *      cannot complete them and ends in abandonment and re-provision.
- *      `resume()` refuses while an incident is open (`incident_open`);
- *      on-chain revocation is claimed only with chain evidence, never
- *      from the off-chain pause.
+ *      (`beginRecoveryIncident` → `recordIncidentStep`): pause first,
+ *      then the steps of the incident's kind (see
+ *      `src/pairing/recoveryModel.ts`). A `planned_rotation` incident
+ *      (old key still available) follows rotation_begun →
+ *      rotation_built → rotation_submitted → rotation_finalized →
+ *      rotation_verified → rotation_confirmed → resumed (or
+ *      abandoned). A `containment` incident (lost or compromised key)
+ *      follows drain_begun → drain_submitted → drain_finalized →
+ *      drain_verified → containment_begun → containment_submitted →
+ *      containment_finalized → containment_verified → abandoned, with
+ *      a failed stage returning to the stage's start for a retry
+ *      (`drain_failed` / `containment_failed`) and `unrecoverable`
+ *      recording a verified determination that the recovery
+ *      credential is no longer on the account. The old wallet never
+ *      resumes from a containment incident; a new wallet comes only
+ *      from re-provision after abandonment. `resume()` refuses while
+ *      an incident is open (`incident_open`); on-chain revocation is
+ *      claimed only with chain evidence, never from the off-chain
+ *      pause.
  *   3. For a compromised or lost agent key, the owner does NOT rotate
  *      credential 0: the node rejects a recovery-key-signed
  *      UpdateCredentialKeys (CredentialHolderDidNotSign). The owner
@@ -140,6 +150,7 @@ import {
   recoveryGuaranteeFor,
   type RecoveryGuarantee,
   type RecoveryIncident,
+  type RecoveryIncidentKind,
   type RecoveryIncidentStepName,
 } from './recoveryModel.js';
 
@@ -438,7 +449,17 @@ export class AgenticWalletManager {
       // re-provision the same tuple with a FRESH keypair (see reprovision()).
       const existing = this.store.find(ownerWalletAddress, agentId, network);
       if (existing) {
-        if (existing.status === 'revoked') return this.reprovision(existing);
+        if (existing.status === 'revoked') {
+          // A revoked wallet with an open incident must not be
+          // re-provisioned until the incident is closed: the
+          // incident's abandonment prerequisites (containment
+          // verified, or a verified unrecoverable determination)
+          // must be met first.
+          if (this.incidentStore.getOpenForWallet(existing.walletId)) {
+            return { ok: false, reason: 'incident_open' };
+          }
+          return this.reprovision(existing);
+        }
         const signer = this.keyStore.load(existing.walletId);
         if (!signer) return { ok: false, reason: 'signing_identity_missing' };
         return { ok: true, wallet: existing, created: false, signer };
@@ -975,12 +996,13 @@ export class AgenticWalletManager {
     const w = this.store.get(walletId);
     if (!w) return { ok: false, reason: 'wallet_not_found' };
     if (w.status === 'revoked') return { ok: false, reason: 'wallet_revoked' };
-    // Compromise-incident guard (recovery security): a wallet with an
-    // OPEN incident that is not yet confirmed must not resume — an
+    // Incident guard (recovery security): a wallet with an OPEN
+    // incident that does not yet allow resumption must not resume — an
     // accidental resume mid-recovery would re-enable signing with a
-    // compromised key. `incidentBlocksResume` is false once the rotation
-    // is confirmed with chain evidence (incident still open, resumption
-    // allowed) or the incident is closed (resolved / abandoned).
+    // compromised key. `incidentBlocksResume` is false once a planned
+    // rotation is confirmed with chain evidence (incident still open,
+    // resumption allowed) or the incident is closed. A containment
+    // incident never allows resumption of the old wallet.
     if (incidentBlocksResume(this.incidentStore.getOpenForWallet(walletId))) {
       return { ok: false, reason: 'incident_open' };
     }
@@ -998,22 +1020,26 @@ export class AgenticWalletManager {
   }
 
   /**
-   * Begin the auditable compromise incident procedure (step 1):
-   * owner-authorized immediate off-chain pause + incident record.
+   * Begin an auditable incident procedure (step 1): owner-authorized
+   * immediate off-chain pause + incident record of the given kind.
    * `opts.reason` and `opts.authorizedBy` (the owner address) are
    * required and are recorded in the `wallet_paused` audit event AND in
-   * the incident record. Refuses when the wallet does not exist, is
-   * revoked, or already has an open incident (`incident_already_open`).
-   * The pause runs first: if it fails, no incident is created. The
-   * incident is created with its first step (`paused`); later steps go
-   * through `recordIncidentStep`, which enforces the step order and the
-   * evidence rules. The incident log is the store wired in the
-   * constructor (durable `<stateDir>/recovery-incidents.jsonl` when the
-   * launcher passes one; in-memory only otherwise).
+   * the incident record. `opts.kind` selects the lifecycle:
+   * `planned_rotation` when the old key is still available,
+   * `containment` when the key is lost or compromised. Refuses when
+   * the wallet does not exist, is revoked, or already has an open
+   * incident (`incident_already_open`). The pause runs first: if it
+   * fails, no incident is created. The incident is created with its
+   * first step (`paused`); later steps go through
+   * `recordIncidentStep`, which enforces the step order and the
+   * evidence rules for the incident's kind. The incident log is the
+   * store wired in the constructor (durable
+   * `<stateDir>/recovery-incidents.jsonl` when the launcher passes
+   * one; in-memory only otherwise).
    */
-  beginCompromiseIncident(
+  beginRecoveryIncident(
     walletId: string,
-    opts: { reason: string; authorizedBy: string },
+    opts: { reason: string; authorizedBy: string; kind: RecoveryIncidentKind },
   ): { ok: true; incident: RecoveryIncident } | { ok: false; reason: string } {
     const w = this.store.get(walletId);
     if (!w) return { ok: false, reason: 'wallet_not_found' };
@@ -1023,6 +1049,7 @@ export class AgenticWalletManager {
     const paused = this.pause(walletId, { reason: opts.reason, authorizedBy: opts.authorizedBy });
     if (!paused.ok) return { ok: false, reason: paused.reason ?? 'wallet_pause_failed' };
     const incident = this.incidentStore.create({
+      kind: opts.kind,
       walletId,
       agentId: w.agentId,
       ownerWalletAddress: w.ownerWalletAddress,
@@ -1031,6 +1058,19 @@ export class AgenticWalletManager {
       atSec: this.nowSec(),
     });
     return { ok: true, incident };
+  }
+
+  /**
+   * Begin a compromise incident (step 1): a containment incident — the
+   * key is lost or compromised and the old key cannot sign. Same
+   * refuses and pause-first behavior as `beginRecoveryIncident` with
+   * kind `containment`.
+   */
+  beginCompromiseIncident(
+    walletId: string,
+    opts: { reason: string; authorizedBy: string },
+  ): { ok: true; incident: RecoveryIncident } | { ok: false; reason: string } {
+    return this.beginRecoveryIncident(walletId, { ...opts, kind: 'containment' });
   }
 
   /**
@@ -1050,10 +1090,12 @@ export class AgenticWalletManager {
   }
 
   /**
-   * Record one step of the compromise incident procedure (steps 2–7).
-   * The store enforces the step order (`incident_step_out_of_order`
-   * on a skipped or repeated step); this method additionally validates
-   * the step's evidence against the wallet record, fail-closed:
+   * Record one step of the incident procedure (steps 2+). The store
+   * enforces the step order for the incident's kind
+   * (`incident_step_out_of_order` on a skipped or repeated step); this
+   * method additionally validates the step's evidence against the
+   * wallet record and the previous step, fail-closed.
+   * Planned rotation (`rotation_*`):
    * - `rotation_begun`: `rotate()` must already have run (a pending key exists).
    * - `rotation_built`: evidence must carry the rotation build's digest (`signDigestHex`, 64 hex).
    * - `rotation_submitted` / `rotation_finalized`: evidence must carry the transaction hash (`txHash`, 64 hex).
@@ -1064,6 +1106,21 @@ export class AgenticWalletManager {
    *   key remains and the active key is the one the evidence names.
    * - `resumed`: `resume()` must already have succeeded (wallet `active` / `awaiting_funding`).
    * - `abandoned`: no evidence required; an explicit owner decision, recorded in the audit trail.
+   * Containment (`drain_*` / `containment_*`):
+   * - `drain_begun` / `containment_begun`: evidence must carry the stage build's digest (`signDigestHex`, 64 hex).
+   * - `drain_submitted` / `containment_submitted`: evidence must carry the transaction hash (`txHash`, 64 hex).
+   * - `drain_finalized` / `containment_finalized`: evidence must carry the SAME transaction hash as the
+   *   submitted step AND `outcome: 'success'` — any other outcome is recorded as `*_failed` instead.
+   * - `drain_failed` / `containment_failed`: evidence must carry the failed transaction's hash AND a
+   *   non-empty `reason`; the machine returns to the stage's start for a retry.
+   * - `drain_verified`: evidence must be the observed drain outcome — `verified: 'true'`, the account
+   *   address, `balanceMicroCcd: '0'`, and the finalized drain hash.
+   * - `containment_verified`: evidence must be the observed credential-update outcome — `verified: 'true'`,
+   *   the account address, `threshold: '2'`, `credentialCount: '3'`, and the finalized containment hash.
+   * - `unrecoverable`: evidence must be the verified determination that the recovery credential is no
+   *   longer on the account — `verified: 'true'`, the account address, `recoveryCredentialPresent: 'false'`.
+   * - `abandoned`: the wallet must already be revoked (`wallet_not_revoked` otherwise); an explicit owner
+   *   decision, recorded in the audit trail.
    * Evidence is string-valued only — never a private key.
    */
   recordIncidentStep(
@@ -1081,7 +1138,7 @@ export class AgenticWalletManager {
       return { ok: false, reason: 'incident_step_out_of_order' };
     }
     const evidence = opts.evidence ?? {};
-    const check = this.checkIncidentStepEvidence(w, step, evidence);
+    const check = this.checkIncidentStepEvidence(w, incident, step, evidence);
     if (!check.ok) return check;
     const recorded = this.incidentStore.recordStep(incident.id, {
       step,
@@ -1096,10 +1153,17 @@ export class AgenticWalletManager {
   /** Step-evidence validation for `recordIncidentStep` (fail-closed). */
   private checkIncidentStepEvidence(
     w: WalletRecord,
+    incident: RecoveryIncident,
     step: RecoveryIncidentStepName,
     evidence: Record<string, string>,
   ): { ok: true } | { ok: false; reason: string } {
     const hex64 = /^[0-9a-fA-F]{64}$/;
+    // Evidence of the step being transitioned FROM — the previous
+    // stage's outcome the new step must be consistent with (the
+    // finalized hash must match the submitted hash; verification must
+    // name the finalized transaction).
+    const prevEvidence = incident.steps[incident.steps.length - 1]?.evidence ?? {};
+    const prevTxHash = (prevEvidence.txHash ?? '').toLowerCase();
     switch (step) {
       case 'rotation_begun':
         if (!w.pendingSigningPublicKeyHex) return { ok: false, reason: 'no_pending_rotation' };
@@ -1150,7 +1214,77 @@ export class AgenticWalletManager {
         }
         return { ok: true };
       case 'paused':
+        return { ok: true };
       case 'abandoned':
+        // A containment incident may be abandoned only after the wallet
+        // is revoked (the old account is terminally retired); a planned
+        // rotation may be abandoned at any open step, as before.
+        if (incident.kind === 'containment' && w.status !== 'revoked') {
+          return { ok: false, reason: 'wallet_not_revoked' };
+        }
+        return { ok: true };
+      case 'drain_begun':
+      case 'containment_begun':
+        if (!evidence.signDigestHex || !hex64.test(evidence.signDigestHex)) {
+          return { ok: false, reason: 'evidence_invalid' };
+        }
+        return { ok: true };
+      case 'drain_submitted':
+      case 'containment_submitted':
+        if (!evidence.txHash || !hex64.test(evidence.txHash)) {
+          return { ok: false, reason: 'evidence_invalid' };
+        }
+        return { ok: true };
+      case 'drain_finalized':
+      case 'containment_finalized': {
+        if (!evidence.txHash || !hex64.test(evidence.txHash) || evidence.txHash.toLowerCase() !== prevTxHash) {
+          return { ok: false, reason: 'evidence_invalid' };
+        }
+        if (evidence.outcome !== 'success') {
+          return { ok: false, reason: step === 'drain_finalized' ? 'drain_not_finalized' : 'containment_not_finalized' };
+        }
+        return { ok: true };
+      }
+      case 'drain_failed':
+      case 'containment_failed': {
+        if (!evidence.txHash || !hex64.test(evidence.txHash) || evidence.txHash.toLowerCase() !== prevTxHash) {
+          return { ok: false, reason: 'evidence_invalid' };
+        }
+        if (!evidence.reason || !evidence.reason.trim()) {
+          return { ok: false, reason: 'evidence_invalid' };
+        }
+        return { ok: true };
+      }
+      case 'drain_verified':
+        if (evidence.verified !== 'true') return { ok: false, reason: 'drain_not_verified' };
+        if (w.accountAddress === null || evidence.accountAddress !== w.accountAddress) {
+          return { ok: false, reason: 'account_mismatch' };
+        }
+        if (evidence.balanceMicroCcd !== '0') return { ok: false, reason: 'drain_not_verified' };
+        if (!evidence.txHash || !hex64.test(evidence.txHash) || evidence.txHash.toLowerCase() !== prevTxHash) {
+          return { ok: false, reason: 'evidence_invalid' };
+        }
+        return { ok: true };
+      case 'containment_verified':
+        if (evidence.verified !== 'true') return { ok: false, reason: 'containment_not_verified' };
+        if (w.accountAddress === null || evidence.accountAddress !== w.accountAddress) {
+          return { ok: false, reason: 'account_mismatch' };
+        }
+        if (evidence.threshold !== '2' || evidence.credentialCount !== '3') {
+          return { ok: false, reason: 'containment_not_verified' };
+        }
+        if (!evidence.txHash || !hex64.test(evidence.txHash) || evidence.txHash.toLowerCase() !== prevTxHash) {
+          return { ok: false, reason: 'evidence_invalid' };
+        }
+        return { ok: true };
+      case 'unrecoverable':
+        if (evidence.verified !== 'true') return { ok: false, reason: 'evidence_invalid' };
+        if (w.accountAddress === null || evidence.accountAddress !== w.accountAddress) {
+          return { ok: false, reason: 'account_mismatch' };
+        }
+        if (evidence.recoveryCredentialPresent !== 'false') {
+          return { ok: false, reason: 'evidence_invalid' };
+        }
         return { ok: true };
       default:
         return { ok: false, reason: 'incident_step_invalid' };
