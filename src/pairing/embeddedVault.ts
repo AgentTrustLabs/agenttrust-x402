@@ -56,7 +56,7 @@ import {
 } from 'node:fs';
 import { join } from 'node:path';
 import {
-  ed25519Pkcs8DerFromSeed, ed25519PublicKeyHexFromSeed, wipeBytes,
+  ed25519Pkcs8DerFromSeed, ed25519PublicKeyHexFromSeed, parseDerivationPath, wipeBytes,
 } from './hdDerivation.js';
 import type {
   KeyCustodyState, KeyCustodyStatus, KeyEvent, KeyRotationResult,
@@ -131,6 +131,23 @@ function checkPublicKeyHex(publicKeyHex: string): void {
   if (typeof publicKeyHex !== 'string' || !/^[0-9a-fA-F]{64}$/.test(publicKeyHex)) {
     throw vaultError('vault_migration_refused', 'public key is not 64 hex chars');
   }
+}
+
+/**
+ * Validate a derivation path for staging. Returns the path unchanged.
+ * Only the shape this module derives is accepted
+ * (`m/44'/919'/<account>'/0/<keyIndex>'`, every level hardened); anything
+ * else is refused before any key material is staged. The path itself is
+ * never included in the error — it is key-derivation metadata, not a
+ * value to leak into logs.
+ */
+function checkDerivationPath(path: string): string {
+  try {
+    parseDerivationPath(path);
+  } catch {
+    throw vaultError('vault_migration_refused', 'derivation path is not a path this vault derives');
+  }
+  return path;
 }
 
 /**
@@ -331,14 +348,22 @@ function pubPrefix(publicKeyHex: string): string {
  *
  * Lifecycle (explicit, operator-driven — nothing here is automatic):
  *   1. `unlock(passphrase)` — hold the passphrase in memory.
- *   2. `stageDerivedKey(walletId, seed, publicKeyHex)` — stage a key the
- *      operator derived from seed bytes outside this module.
+ *   2. `stageDerivedKey(walletId, seed, publicKeyHex, derivationPath?)` —
+ *      stage a key the operator derived from seed bytes outside this
+ *      module. The derivation path (`m/44'/919'/<account>'/0/<keyIndex>'`)
+ *      is recorded with the staged key and sealed into the vault file by
+ *      `ensure()` / `rotate()`, so the key stays recoverable from the
+ *      phrase; an unrecognised path is refused at staging time.
  *   3. `ensure(walletId)` — seal the staged key into `<id>.vault.json`
  *      (0600). Without a staged key `ensure` refuses instead of
  *      inventing a key: a vault wallet is never provisioned with a key
  *      nobody derived on purpose.
  *   4. `load(walletId)` — decrypt and return a signer while unlocked.
  *   5. `lock()` — wipe the passphrase and every decrypted seed.
+ *   6. `lockIfIdle(ttlSeconds)` — lock after `ttlSeconds` without any
+ *      unlock, staging, sealing, or signing use; the launcher sweeps
+ *      this on a timer so an unattended unlocked vault does not stay
+ *      unlocked.
  *
  * Rotation is two-phase, like the plaintext store, but the next key must
  * be staged first (`stageRotationKey`): the vault does not retain the
@@ -346,9 +371,11 @@ function pubPrefix(publicKeyHex: string): string {
  */
 export class VaultKeyStore implements WalletKeyStore {
   private passphrase: Buffer | null = null;
-  private readonly staged = new Map<string, { seed: Buffer; publicKeyHex: string }>();
-  private readonly stagedRotation = new Map<string, { seed: Buffer; publicKeyHex: string }>();
-  private nextStaged: { seed: Buffer; publicKeyHex: string } | null = null;
+  /** Epoch seconds of the last unlock, staging, sealing, or signing use. Null while locked. */
+  private lastActivitySec: number | null = null;
+  private readonly staged = new Map<string, { seed: Buffer; publicKeyHex: string; derivationPath: string | null }>();
+  private readonly stagedRotation = new Map<string, { seed: Buffer; publicKeyHex: string; derivationPath: string | null }>();
+  private nextStaged: { seed: Buffer; publicKeyHex: string; derivationPath: string | null } | null = null;
   private readonly unlockedSigners = new Map<string, { signer: WalletSigner; seed: Buffer }>();
 
   constructor(private readonly root: string) {
@@ -368,10 +395,12 @@ export class VaultKeyStore implements WalletKeyStore {
     this.passphrase = Buffer.from(
       typeof passphrase === 'string' ? Buffer.from(passphrase, 'utf8') : passphrase,
     );
+    this.touchActivity();
   }
 
   /** Wipe the passphrase, staged keys, and every decrypted seed. */
   lock(): void {
+    this.lastActivitySec = null;
     if (this.passphrase) {
       wipeBytes(this.passphrase);
       this.passphrase = null;
@@ -399,10 +428,35 @@ export class VaultKeyStore implements WalletKeyStore {
     return this.passphrase;
   }
 
+  private touchActivity(): void {
+    this.lastActivitySec = Math.floor(Date.now() / 1000);
+  }
+
+  /**
+   * Lock the vault when it has been idle longer than `ttlSeconds`
+   * (no unlock, staging, sealing, or signing use since the last
+   * activity). Returns true when this call locked the vault, false when
+   * it was already locked or still within the TTL. A non-positive TTL
+   * never locks on idle. Never throws.
+   */
+  lockIfIdle(ttlSeconds: number): boolean {
+    if (!this.passphrase || this.lastActivitySec === null) return false;
+    if (!Number.isFinite(ttlSeconds) || ttlSeconds <= 0) return false;
+    if (Math.floor(Date.now() / 1000) - this.lastActivitySec <= ttlSeconds) return false;
+    this.lock();
+    return true;
+  }
+
   // ── staging (operator-supplied derived keys) ──
 
-  /** Stage a derived key for the next `ensure()` call. Copies the seed. */
-  stageDerivedKey(walletId: string, privateKeySeed: Uint8Array, publicKeyHex: string): void {
+  /**
+   * Stage a derived key for the next `ensure()` call. Copies the seed.
+   * `derivationPath` records the HD path the seed was derived at
+   * (`m/44'/919'/<account>'/0/<keyIndex>'`); it is sealed into the vault
+   * file by `ensure()` so the key stays recoverable from the phrase.
+   * Refused when it is not a path this module derives.
+   */
+  stageDerivedKey(walletId: string, privateKeySeed: Uint8Array, publicKeyHex: string, derivationPath?: string | null): void {
     this.requireUnlocked();
     this.safeId(walletId);
     checkPublicKeyHex(publicKeyHex);
@@ -413,9 +467,11 @@ export class VaultKeyStore implements WalletKeyStore {
     if (derivedPub.toLowerCase() !== publicKeyHex.toLowerCase()) {
       throw vaultError('vault_migration_refused', 'seed does not match the public key');
     }
+    const path = derivationPath === undefined || derivationPath === null ? null : checkDerivationPath(derivationPath);
     const prev = this.staged.get(walletId);
     if (prev) wipeBytes(prev.seed);
-    this.staged.set(walletId, { seed: Buffer.from(privateKeySeed), publicKeyHex: publicKeyHex.toLowerCase() });
+    this.staged.set(walletId, { seed: Buffer.from(privateKeySeed), publicKeyHex: publicKeyHex.toLowerCase(), derivationPath: path });
+    this.touchActivity();
   }
 
   /**
@@ -425,7 +481,7 @@ export class VaultKeyStore implements WalletKeyStore {
    * cannot know the id in advance — this slot is the provisioning path.
    * Consumed by the next `ensure()`; wiped by `lock()`.
    */
-  stageNextKey(privateKeySeed: Uint8Array, publicKeyHex: string): void {
+  stageNextKey(privateKeySeed: Uint8Array, publicKeyHex: string, derivationPath?: string | null): void {
     this.requireUnlocked();
     checkPublicKeyHex(publicKeyHex);
     if (privateKeySeed.length !== 32) {
@@ -435,12 +491,14 @@ export class VaultKeyStore implements WalletKeyStore {
     if (derivedPub.toLowerCase() !== publicKeyHex.toLowerCase()) {
       throw vaultError('vault_migration_refused', 'seed does not match the public key');
     }
+    const path = derivationPath === undefined || derivationPath === null ? null : checkDerivationPath(derivationPath);
     if (this.nextStaged) wipeBytes(this.nextStaged.seed);
-    this.nextStaged = { seed: Buffer.from(privateKeySeed), publicKeyHex: publicKeyHex.toLowerCase() };
+    this.nextStaged = { seed: Buffer.from(privateKeySeed), publicKeyHex: publicKeyHex.toLowerCase(), derivationPath: path };
+    this.touchActivity();
   }
 
   /** Stage the next-index derived key for the next `rotate()` call. */
-  stageRotationKey(walletId: string, privateKeySeed: Uint8Array, publicKeyHex: string): void {
+  stageRotationKey(walletId: string, privateKeySeed: Uint8Array, publicKeyHex: string, derivationPath?: string | null): void {
     this.requireUnlocked();
     this.safeId(walletId);
     checkPublicKeyHex(publicKeyHex);
@@ -451,9 +509,11 @@ export class VaultKeyStore implements WalletKeyStore {
     if (derivedPub.toLowerCase() !== publicKeyHex.toLowerCase()) {
       throw vaultError('vault_migration_refused', 'seed does not match the public key');
     }
+    const path = derivationPath === undefined || derivationPath === null ? null : checkDerivationPath(derivationPath);
     const prev = this.stagedRotation.get(walletId);
     if (prev) wipeBytes(prev.seed);
-    this.stagedRotation.set(walletId, { seed: Buffer.from(privateKeySeed), publicKeyHex: publicKeyHex.toLowerCase() });
+    this.stagedRotation.set(walletId, { seed: Buffer.from(privateKeySeed), publicKeyHex: publicKeyHex.toLowerCase(), derivationPath: path });
+    this.touchActivity();
   }
 
   // ── paths ──
@@ -565,20 +625,24 @@ export class VaultKeyStore implements WalletKeyStore {
       privateKeySeed: staged.seed,
       publicKeyHex: staged.publicKeyHex,
       passphrase,
-      derivationPath: null,
+      derivationPath: staged.derivationPath ?? null,
     });
     wipeBytes(staged.seed);
     this.staged.delete(walletId);
     if (this.nextStaged === staged) this.nextStaged = null;
     this.writeAtomic(this.vaultPath(walletId), JSON.stringify(sealed));
     this.logEvent(walletId, 'key_created', `publicKey=${pubPrefix(staged.publicKeyHex)} vault=v2`);
+    this.touchActivity();
     return { publicKeyHex: staged.publicKeyHex, created: true };
   }
 
   load(walletId: string): WalletSigner | null {
     if (!this.passphrase) return null;
     const cached = this.unlockedSigners.get(walletId);
-    if (cached) return cached.signer;
+    if (cached) {
+      this.touchActivity();
+      return cached.signer;
+    }
     const file = this.readVaultFile(this.vaultPath(walletId));
     if (!file) return null;
     let opened: { privateKeySeed: Buffer; publicKeyHex: string };
@@ -589,6 +653,7 @@ export class VaultKeyStore implements WalletKeyStore {
     }
     const signer = makeVaultSigner(walletId, opened.publicKeyHex, opened.privateKeySeed);
     this.unlockedSigners.set(walletId, { signer, seed: opened.privateKeySeed });
+    this.touchActivity();
     return signer;
   }
 
@@ -640,13 +705,14 @@ export class VaultKeyStore implements WalletKeyStore {
       privateKeySeed: staged.seed,
       publicKeyHex: staged.publicKeyHex,
       passphrase,
-      derivationPath: null,
+      derivationPath: staged.derivationPath ?? null,
     });
     wipeBytes(staged.seed);
     this.stagedRotation.delete(walletId);
     this.writeAtomic(this.pendingPath(walletId), JSON.stringify(sealed));
     this.setStateFields(walletId, { pendingPublicKeyHex: staged.publicKeyHex });
     this.logEvent(walletId, 'key_rotation_begun', `previous=${pubPrefix(active.publicKeyHex)} pending=${pubPrefix(staged.publicKeyHex)}`);
+    this.touchActivity();
     return { publicKeyHex: staged.publicKeyHex, previousPublicKeyHex: active.publicKeyHex, status: 'pending' };
   }
 

@@ -288,6 +288,64 @@ test('14. ed25519 public key helper agrees with the derivation', () => {
   eq(ed25519PublicKeyHexFromSeed(k.seed), k.publicKeyHex, 'helper agrees');
 });
 
+test('15. staged derivation path is sealed into the vault file (ensure + rotate)', () => {
+  const root = tmpRoot();
+  try {
+    const store = new VaultKeyStore(root);
+    const k0 = deriveCredentialSigningKey(SEED, { credentialIndex: 0, keyIndex: 0 });
+    const k1 = deriveCredentialSigningKey(SEED, { credentialIndex: 0, keyIndex: 1 });
+    store.unlock(PASS);
+    // An unrecognised path is refused at staging, before any key material is staged.
+    throwsCode(() => store.stageNextKey(k0.privateKeySeed, k0.publicKeyHex, "m/44'/60'/0'/0/0'"), 'vault_migration_refused', 'non-919 path refused');
+    throwsCode(() => store.stageNextKey(k0.privateKeySeed, k0.publicKeyHex, "m/44'/919'/0'/0/0"), 'vault_migration_refused', 'unhardened level refused');
+    store.stageNextKey(k0.privateKeySeed, k0.publicKeyHex, k0.path);
+    store.ensure('w_test');
+    const sealed = JSON.parse(readFileSync(join(root, 'w_test.vault.json'), 'utf8')) as { derivationPath: string | null; publicKeyHex: string };
+    eq(sealed.derivationPath, "m/44'/919'/0'/0'/0'", 'ensure seals the staged path');
+    eq(sealed.publicKeyHex, k0.publicKeyHex, 'sealed public key');
+    store.stageRotationKey('w_test', k1.privateKeySeed, k1.publicKeyHex, k1.path);
+    store.rotate('w_test');
+    const pending = JSON.parse(readFileSync(join(root, 'w_test.vault.pending.json'), 'utf8')) as { derivationPath: string | null };
+    eq(pending.derivationPath, "m/44'/919'/0'/0'/1'", 'rotate seals the staged rotation path');
+    // Without a staged path the vault file records null — never an invented path.
+    const k2 = deriveCredentialSigningKey(SEED, { credentialIndex: 1, keyIndex: 0 });
+    store.stageNextKey(k2.privateKeySeed, k2.publicKeyHex);
+    store.ensure('w_other');
+    const sealed2 = JSON.parse(readFileSync(join(root, 'w_other.vault.json'), 'utf8')) as { derivationPath: string | null };
+    eq(sealed2.derivationPath, null, 'no staged path seals null');
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('16. idle lock: lockIfIdle locks only after the TTL', async () => {
+  const root = tmpRoot();
+  try {
+    const store = new VaultKeyStore(root);
+    eq(store.lockIfIdle(900), false, 'locked vault stays locked');
+    store.unlock(PASS);
+    eq(store.lockIfIdle(900), false, 'freshly unlocked is within TTL');
+    eq(store.lockIfIdle(0), false, 'non-positive TTL never locks on idle');
+    eq(store.lockIfIdle(-5), false, 'negative TTL never locks on idle');
+    eq(store.isUnlocked(), true, 'still unlocked after idle checks');
+    // Signing use refreshes activity: load() touches it.
+    const k = derivedKey();
+    store.stageNextKey(k.seed, k.publicKeyHex);
+    store.ensure('w_test');
+    ok(store.load('w_test') !== null, 'signer loads');
+    eq(store.lockIfIdle(3600), false, 'activity keeps the vault unlocked');
+    // Real idleness: after the TTL passes with no use, the vault locks.
+    // The clock is whole seconds, so a 2.5 s sleep guarantees at least
+    // 2 s of measured idle time against a 1 s TTL.
+    await new Promise((r) => setTimeout(r, 2500));
+    eq(store.lockIfIdle(1), true, 'idle past TTL locks');
+    eq(store.isUnlocked(), false, 'locked after idle timeout');
+    eq(store.load('w_test'), null, 'load after idle lock is null');
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 let failed = 0;
 for (const [name, fn] of tests) {
   try {

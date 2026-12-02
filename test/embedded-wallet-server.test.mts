@@ -17,7 +17,9 @@
 
 import { eq, ok, notOk } from './helpers.mjs';
 import { generateKeyPairSync, sign as edSign } from 'node:crypto';
-import { readFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { AccountAddress, signMessage, Transaction } from '@concordium/web-sdk';
@@ -26,6 +28,8 @@ import { PairingStore } from '../src/pairing/pairing.js';
 import { PermissionManager } from '../src/pairing/permissions.js';
 import { WalletStore } from '../src/pairing/walletStore.js';
 import { InMemoryWalletKeyStore } from '../src/pairing/walletSigner.js';
+import { VaultKeyStore } from '../src/pairing/embeddedVault.js';
+import { OWNER_PRIMARY_WALLET } from '../src/core/walletRoles.js';
 import { AgenticWalletManager, createWalletChallenge } from '../src/pairing/agenticWallet.js';
 import { WalletSession } from '../src/pairing/walletSession.js';
 import { createPairingHandler } from '../src/pairing/server.js';
@@ -288,6 +292,120 @@ test('05. the approval page is served', async () => {
     notOk(/privateKey|mnemonic|seed phrase/i.test(text), 'page contains no key material references');
   } finally {
     await h.close();
+  }
+});
+
+test('06. /api/config carries the owner primary account (default + override)', async () => {
+  const { h } = await buildServer();
+  try {
+    const cfg = await api(h.port, '/api/config');
+    eq(cfg.status, 200, 'config status');
+    eq(cfg.json.ok, true, 'config ok');
+    eq(cfg.json.network, CAIP2, 'network');
+    eq(cfg.json.defaultAgentId, '1004', 'default agent id');
+    eq(cfg.json.ownerPrimaryAccount, OWNER_PRIMARY_WALLET, 'owner primary account defaults to the server constant');
+    // A config override wins over the default.
+    const session = new WalletSession();
+    const store = new PairingStore({ now: () => NOW_MS });
+    const h2 = await startServer({
+      store,
+      session,
+      config: { network: CAIP2, defaultAgentId: '1500', ownerPrimaryAccount: OWNER },
+      getAccountInfo: async () => null,
+      verifyAgentIdentity: async () => ({ trusted: true, verdict: 'TRUSTED' }),
+    });
+    try {
+      const cfg2 = await api(h2.port, '/api/config');
+      eq(cfg2.json.defaultAgentId, '1500', 'override default agent id');
+      eq(cfg2.json.ownerPrimaryAccount, OWNER, 'override owner primary account');
+    } finally {
+      await h2.close();
+    }
+  } finally {
+    await h.close();
+  }
+});
+
+test('07. vault routes: status, unlock, lock — and fail closed without a vault', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'vault-server-test-'));
+  try {
+    const vault = new VaultKeyStore(root);
+    const session = new WalletSession();
+    const store = new PairingStore({ now: () => NOW_MS });
+    const h = await startServer({
+      store,
+      session,
+      config: { network: CAIP2, defaultAgentId: '1004' },
+      getAccountInfo: async () => null,
+      verifyAgentIdentity: async () => ({ trusted: true, verdict: 'TRUSTED' }),
+      vault,
+    });
+    try {
+      const before = await api(h.port, '/api/vault/status');
+      eq(before.status, 200, 'status ok');
+      eq(before.json.locked, true, 'starts locked');
+      const empty = await api(h.port, '/api/vault/unlock', { passphrase: '' });
+      eq(empty.status, 400, 'empty passphrase refused');
+      const unlocked = await api(h.port, '/api/vault/unlock', { passphrase: 'vault-test-passphrase' });
+      eq(unlocked.status, 200, 'unlock ok');
+      eq(unlocked.json.locked, false, 'unlocked');
+      const after = await api(h.port, '/api/vault/status');
+      eq(after.json.locked, false, 'status unlocked');
+      const locked = await api(h.port, '/api/vault/lock', {});
+      eq(locked.status, 200, 'lock ok');
+      eq(locked.json.locked, true, 'locked again');
+    } finally {
+      await h.close();
+    }
+    // No vault wired: the routes fail closed with vault_unavailable.
+    const session2 = new WalletSession();
+    const store2 = new PairingStore({ now: () => NOW_MS });
+    const h2 = await startServer({
+      store: store2,
+      session: session2,
+      config: { network: CAIP2, defaultAgentId: '1004' },
+      getAccountInfo: async () => null,
+      verifyAgentIdentity: async () => ({ trusted: true, verdict: 'TRUSTED' }),
+    });
+    try {
+      const s = await api(h2.port, '/api/vault/status');
+      eq(s.status, 503, 'status fails closed');
+      eq(s.json.error, 'vault_unavailable', 'reason');
+      const u = await api(h2.port, '/api/vault/unlock', { passphrase: 'x' });
+      eq(u.status, 503, 'unlock fails closed');
+      const l = await api(h2.port, '/api/vault/lock', {});
+      eq(l.status, 503, 'lock fails closed');
+    } finally {
+      await h2.close();
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('08. vault status answers the lock boolean only', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'vault-server-test-'));
+  try {
+    const vault = new VaultKeyStore(root);
+    const session = new WalletSession();
+    const store = new PairingStore({ now: () => NOW_MS });
+    const h = await startServer({
+      store,
+      session,
+      config: { network: CAIP2, defaultAgentId: '1004' },
+      getAccountInfo: async () => null,
+      verifyAgentIdentity: async () => ({ trusted: true, verdict: 'TRUSTED' }),
+      vault,
+    });
+    try {
+      const s = await api(h.port, '/api/vault/status');
+      eq(Object.keys(s.json).sort().join(','), 'locked,ok', 'status carries only ok + locked');
+      notOk(JSON.stringify(s.json).includes(root), 'status leaks no vault path');
+    } finally {
+      await h.close();
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true });
   }
 });
 

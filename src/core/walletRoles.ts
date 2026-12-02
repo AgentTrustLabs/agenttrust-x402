@@ -30,6 +30,13 @@ export const SPONSOR_FEE_PAYER = '3xRV448QMiTDyeAdiS9FfzZLWFUnKqTJZ2bx2aNd44zksr
  * hosted badge-check (owner_matches / hash_matches / badge_valid = true).
  * This is NOT the owner primary wallet and NOT the sponsor.
  *
+ * The registry's `agent_wallet` (4dWn…) is the token's on-chain owner
+ * account. It is NOT the wallet record's `account_address` (32Vs…):
+ * that is the separately provisioned embedded sender for token 1004 —
+ * a different account in a different role. The two addresses name
+ * different things; neither substitutes for the other, and this comment
+ * changing does not change any identity.
+ *
  * It is an operator-supplied value, never a silent default: the resource
  * server and the onboarding script still require explicit configuration.
  */

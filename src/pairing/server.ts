@@ -12,6 +12,9 @@
  *   - Never constructs, signs, or broadcasts a transaction.
  *   - Never stores a private key, recovery phrase, or signature. The wallet's
  *     signature is used transiently for verification and then discarded.
+ *     The optional vault dependency holds encrypted key files
+ *     (operator-unlocked); this handler never reads key material from it,
+ *     only its lock state.
  *   - Fail-closed: with no node configured, verification returns `node_unavailable`
  *     rather than a simulated success.
  */
@@ -22,6 +25,7 @@ import { AccountAddress } from '@concordium/web-sdk';
 import { PairingStore, verifyOwnership, type AgentIdentityVerification } from './pairing.js';
 import { createWalletChallenge } from './agenticWallet.js';
 import { microCcdToCcd } from '../payments/x402.js';
+import { OWNER_PRIMARY_WALLET } from '../core/walletRoles.js';
 import { WalletSkills } from './walletSkills.js';
 import { WalletSession } from './walletSession.js';
 import type { ConcordiumWalletProvider } from './walletConnector.js';
@@ -38,6 +42,13 @@ export interface PairingServerConfig {
   staticRoot?: string;
   /** Full genesis hash for the configured network. */
   genesisHash?: string;
+  /**
+   * Owner primary account shown by the page (role summary, passport).
+   * Defaults to `OWNER_PRIMARY_WALLET`; the wiring layer may override
+   * it from the environment. It is a display/role value only —
+   * authorization always uses the pairing record's wallet address.
+   */
+  ownerPrimaryAccount?: string;
 }
 
 /** Provisioning challenges issued by the wallet routes (short-lived, single-use). */
@@ -95,6 +106,20 @@ export interface PairingServerDeps {
    * Optional; when absent, the checkout routes fail closed.
    */
   checkout?: import('./checkout.js').CheckoutService;
+  /**
+   * Encrypted key vault (operator-unlocked). Optional; when absent, the
+   * vault routes fail closed with `vault_unavailable` and provisioning /
+   * signing report the store's own errors. Only the lock state and the
+   * unlock/lock operations are exposed here — no key material, no
+   * passphrase, no vault paths. The launcher enforces loopback-only
+   * access at the socket level; this handler adds no authentication of
+   * its own, like every other route here.
+   */
+  vault?: {
+    isUnlocked(): boolean;
+    unlock(passphrase: string): void;
+    lock(): void;
+  };
   config: PairingServerConfig;
 }
 
@@ -204,9 +229,58 @@ function createApiHandler(deps: PairingServerDeps) {
         ok: true,
         network: config.network,
         defaultAgentId: config.defaultAgentId,
+        ownerPrimaryAccount: config.ownerPrimaryAccount ?? OWNER_PRIMARY_WALLET,
         nodeConfigured: true,
         registryConfigured: true,
       });
+      return;
+    }
+
+    // ── Vault (operator unlock / lock / status) ────────────────────────
+    // The passphrase is read from the request body, used once to unlock,
+    // and never logged, echoed, or stored. The status answer carries the
+    // lock boolean only — never key material, paths, or counts. A wrong
+    // passphrase is not detected here: decryption is attempted per file
+    // at load time, so a wrong passphrase reads as no signing identity
+    // (provisioning / signing fail with their own errors) until the
+    // operator unlocks with the right one.
+    if (method === 'GET' && url === '/api/vault/status') {
+      if (!deps.vault) {
+        json(res, 503, { ok: false, error: 'vault_unavailable' });
+        return;
+      }
+      json(res, 200, { ok: true, locked: !deps.vault.isUnlocked() });
+      return;
+    }
+
+    if (method === 'POST' && url === '/api/vault/unlock') {
+      if (!deps.vault) {
+        json(res, 503, { ok: false, error: 'vault_unavailable' });
+        return;
+      }
+      const body = await readJson(req);
+      const passphrase = body?.['passphrase'];
+      if (typeof passphrase !== 'string' || passphrase.length === 0) {
+        json(res, 400, { ok: false, error: 'passphrase required' });
+        return;
+      }
+      try {
+        deps.vault.unlock(passphrase);
+      } catch {
+        json(res, 422, { ok: false, error: 'vault_unlock_failed' });
+        return;
+      }
+      json(res, 200, { ok: true, locked: false });
+      return;
+    }
+
+    if (method === 'POST' && url === '/api/vault/lock') {
+      if (!deps.vault) {
+        json(res, 503, { ok: false, error: 'vault_unavailable' });
+        return;
+      }
+      deps.vault.lock();
+      json(res, 200, { ok: true, locked: true });
       return;
     }
 

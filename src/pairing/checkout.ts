@@ -600,7 +600,12 @@ export function createCheckoutService(opts: CheckoutServiceOptions): CheckoutSer
       // expiry is judged against the same clock that built the checkout.
       nowSeconds: Math.floor(now() / 1000),
       permissionCheck: () => ({ ok: true as const, reservationId: record.reservationId }),
-      onSettleSuccess: record.onSettleSuccess,
+      // Capacity becomes recorded spending only when the provider's
+      // independent chain verification confirms the payment (below):
+      // a facilitator settle alone — real or simulated — only retains
+      // the reservation. Finalizing at settle would record spending
+      // for a payment the chain never confirmed.
+      onSettleSuccess: record.onAmbiguous,
       onSettleFail: record.onSettleFail,
       onAmbiguous: record.onAmbiguous,
     });
@@ -645,6 +650,10 @@ export function createCheckoutService(opts: CheckoutServiceOptions): CheckoutSer
     }
     record.confirming = false;
     if (outcome.status === 200) {
+      // Chain-confirmed: only now does the reservation become recorded
+      // spending. Until this point the reservation was retained, so a
+      // payment the chain never confirmed never counts as spent.
+      record.onSettleSuccess(record.reservationId);
       record.status = 'finalized';
       const payment = (outcome.body as { payment?: Record<string, unknown> }).payment ?? {};
       record.blockHash = typeof payment['blockHash'] === 'string' ? (payment['blockHash'] as string) : undefined;
@@ -668,6 +677,12 @@ export function createCheckoutService(opts: CheckoutServiceOptions): CheckoutSer
       // `rejected` transaction is definitively failed, not pending.
       const chainStatus = (outcome.body as { status?: unknown }).status;
       if (chainStatus === 'rejected') {
+        // Definitive failure: the payment will never settle, so the
+        // reservation is released — capacity is freed and nothing is
+        // recorded as spent. (Settle only retained it; leaving it
+        // retained would hold capacity for a payment that can never
+        // confirm.)
+        record.onSettleFail(record.reservationId);
         record.status = 'rejected';
         record.reason = 'transaction rejected on chain';
         return { ok: false, status: 'rejected', reason: record.reason, checkout: publicView(record) };
@@ -682,11 +697,18 @@ export function createCheckoutService(opts: CheckoutServiceOptions): CheckoutSer
       return { ok: false, status: 'unknown', reason: record.reason, checkout: publicView(record) };
     }
     if (outcome.status === 409) {
+      // The payment was already consumed by the provider: the funds
+      // moved for this payment, so the reservation becomes recorded
+      // spending — the same accounting settle used to do immediately.
+      record.onSettleSuccess(record.reservationId);
       record.status = 'rejected';
       record.reason = 'payment already consumed';
       return { ok: false, status: 'rejected', reason: record.reason, checkout: publicView(record) };
     }
     const body = outcome.body as Record<string, unknown>;
+    // Any other provider rejection is definitive for this checkout:
+    // release the reservation so no capacity stays held.
+    record.onSettleFail(record.reservationId);
     record.status = 'rejected';
     record.reason = `provider rejected: ${String(body['error'] ?? body['reason'] ?? outcome.reason)}`;
     return { ok: false, status: 'rejected', reason: record.reason, checkout: publicView(record) };

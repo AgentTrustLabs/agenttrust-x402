@@ -40,6 +40,13 @@ export interface ConsumerFacilitator {
     requirements: PaymentRequirements,
     opts?: { attribution?: PaymentAttribution },
   ): Promise<SettleResponse>;
+  /**
+   * True when this facilitator never touches a chain: `verify` checks
+   * structure only and `settle` derives a deterministic hash locally.
+   * Callers must not record spending or present a receipt as a live
+   * settlement from it. Absent (or false) means a real facilitator.
+   */
+  simulated?: boolean;
   getSupported(): Promise<{
     kinds: { x402Version: number; scheme: string; network: string; extra?: Record<string, unknown> }[];
     extensions?: string[];
@@ -122,8 +129,10 @@ export interface PaymentReceipt {
   asset: string;
   payTo: string;
   settledAt: string;
-  /** Explorer URL for the settlement transaction, when derivable. */
+  /** Explorer URL for the settlement transaction, when derivable. Never present on a simulated receipt. */
   explorerUrl?: string;
+  /** True when the settlement was simulated (no chain transaction). Never a live settlement. */
+  simulated?: boolean;
   errorReason?: string;
   errorMessage?: string;
   /** Free-form audit metadata (e.g. agent identity). Never required for protocol correctness. */
@@ -461,11 +470,20 @@ export async function authorizePayment(opts: {
     };
   }
 
-  // Success: capacity becomes recorded spending.
-  if (reservationId && opts.onSettleSuccess) opts.onSettleSuccess(reservationId);
+  // Success: capacity becomes recorded spending — but only when the
+  // settlement is real. A facilitator that declares itself simulated
+  // never touched a chain, so its "success" must not record spending:
+  // the reservation is retained (capacity stays held) until a chain
+  // read confirms the payment, and the receipt is marked simulated
+  // with no explorer URL.
+  const simulated = opts.facilitator.simulated === true;
+  if (reservationId) {
+    if (simulated && opts.onAmbiguous) opts.onAmbiguous(reservationId);
+    else if (!simulated && opts.onSettleSuccess) opts.onSettleSuccess(reservationId);
+  }
   return {
     granted: true,
-    receipt: buildReceipt(settle, requirements, opts.audit),
+    receipt: buildReceipt(settle, requirements, opts.audit, { simulated }),
     reason: 'settled',
     verify,
     settle,
@@ -477,7 +495,14 @@ export function buildReceipt(
   settle: SettleResponse,
   requirements: PaymentRequirements,
   audit?: Record<string, unknown>,
+  opts?: { simulated?: boolean },
 ): PaymentReceipt {
+  const simulated = opts?.simulated === true;
+  // A simulated settlement has no chain transaction: never attach an
+  // explorer URL to its hash (the URL would point at a transaction
+  // that does not exist), and mark the receipt so no caller can read
+  // it as a live settlement.
+  const explorer = simulated ? undefined : explorerUrl(settle.network, settle.transaction);
   return {
     success: settle.success,
     transaction: settle.transaction,
@@ -487,9 +512,8 @@ export function buildReceipt(
     asset: requirements.asset,
     payTo: requirements.payTo,
     settledAt: new Date().toISOString(),
-    ...(explorerUrl(settle.network, settle.transaction)
-      ? { explorerUrl: explorerUrl(settle.network, settle.transaction)! }
-      : {}),
+    ...(simulated ? { simulated: true } : {}),
+    ...(explorer ? { explorerUrl: explorer } : {}),
     ...(audit ? { audit } : {}),
   };
 }

@@ -608,6 +608,53 @@ test('checkout confirm: chain unavailable is unknown, never success', async () =
   }
 });
 
+test('checkout confirm: simulated settle retains the reservation until the chain confirms', async () => {
+  // Pending chain: the mock settle ran, but the reservation must stay
+  // 'retained' — capacity held, spending NOT recorded — until a chain
+  // read confirms the payment.
+  const stack = await buildStack({ chainStatus: 'pending', daily: 600n });
+  try {
+    const res = await api(stack.server.port, '/api/x402/prepare', prepareBody(stack));
+    const checkout = res.json.checkout;
+    const signed = await buildSignedPayload(stack, checkout);
+    const confirmed = await api(stack.server.port, '/api/x402/confirm', {
+      checkoutId: checkout.checkoutId,
+      signedTransaction: signed,
+    });
+    assert.equal(confirmed.json.status, 'pending');
+    const perm = stack.permissions.getPermission(OWNER, 'agent-1', CAIP2)!;
+    const reservations = [...perm.reservations.values()];
+    assert.equal(reservations.length, 1);
+    assert.equal(reservations[0].status, 'retained', 'pending chain leaves the reservation retained');
+    const spent = [...perm.dailySpent.values()].reduce((a, b) => a + b, 0n);
+    assert.equal(spent, 0n, 'no spending recorded before chain confirmation');
+  } finally {
+    await stack.server.close();
+  }
+});
+
+test('checkout confirm: finalized chain finalizes the reservation and records spending', async () => {
+  const stack = await buildStack({ daily: 600n });
+  try {
+    const res = await api(stack.server.port, '/api/x402/prepare', prepareBody(stack));
+    const checkout = res.json.checkout;
+    const signed = await buildSignedPayload(stack, checkout);
+    const confirmed = await api(stack.server.port, '/api/x402/confirm', {
+      checkoutId: checkout.checkoutId,
+      signedTransaction: signed,
+    });
+    assert.equal(confirmed.json.status, 'finalized');
+    const perm = stack.permissions.getPermission(OWNER, 'agent-1', CAIP2)!;
+    const reservations = [...perm.reservations.values()];
+    assert.equal(reservations.length, 1);
+    assert.equal(reservations[0].status, 'finalized', 'chain confirmation finalizes the reservation');
+    const spent = [...perm.dailySpent.values()].reduce((a, b) => a + b, 0n);
+    assert.equal(spent, 500n, 'spending recorded only after chain confirmation');
+  } finally {
+    await stack.server.close();
+  }
+});
+
 test('checkout confirm: chain-rejected transaction is rejected', async () => {
   const stack = await buildStack({ chainStatus: 'rejected' });
   try {

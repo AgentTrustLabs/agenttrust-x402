@@ -19,7 +19,12 @@
  * (`src/pairing/agentSigningService.ts`, `AgentSigningServiceClient`) so the
  * pairing server process holds no key material at all; the durable fallback
  * is `FileWalletKeyStore` via the `keyStoreRoot` option. `InMemoryWalletKeyStore`
- * is tests-only: keys it holds are lost on restart.
+ * is tests-only: keys it holds are lost on restart. On the embedded-wallet
+ * path the launcher wires `VaultKeyStore` instead (encrypted vault files,
+ * operator-unlocked): that still holds key material in the launcher process,
+ * which the out-of-process service exists to avoid — the vault is the
+ * interim custody for the embedded wallet, not a replacement for the
+ * signing service.
  *
  * Lifecycle:
  *   provision → awaiting_funding → (funding observed) → active
@@ -133,6 +138,7 @@ import type { AccountInfo } from '@concordium/web-sdk';
 import { verifyOwnership, type OwnershipVerification } from './pairing.js';
 import { WalletStore, type WalletRecord } from './walletStore.js';
 import { FileWalletKeyStore, keyStoreErrorCode, type KeyCustodyState, type WalletKeyStore, type WalletSigner } from './walletSigner.js';
+import { vaultErrorCode } from './embeddedVault.js';
 import { PermissionManager, type AgentPermission } from './permissions.js';
 import type { PairingStore } from './pairing.js';
 import { TESTNET_GENESIS_HASH } from './walletSession.js';
@@ -408,7 +414,13 @@ export class AgenticWalletManager {
     this.inFlight.add(lockKey);
     try {
       return await this.provisionInner(input, lockKey);
-    } catch {
+    } catch (e) {
+      // A locked vault is an operator action (unlock it), not a storage
+      // failure — report it distinctly so the caller does not treat a
+      // locked vault as a missing key or a broken store.
+      if (vaultErrorCode(e) === 'vault_locked' || this.keyStore.isUnlocked?.() === false) {
+        return { ok: false, reason: 'vault_locked' };
+      }
       return { ok: false, reason: 'storage_unavailable' };
     } finally {
       this.inFlight.delete(lockKey);
@@ -806,6 +818,11 @@ export class AgenticWalletManager {
   /** Condition 3: independent signing key stored in the protected boundary. */
   private probeSigningKey(walletId: string): PaymentReadiness['signingKey'] {
     try {
+      // A locked vault holds the key file but serves nothing: report the
+      // key as unavailable, never as stored (stored would claim a signing
+      // identity that cannot sign) and never as absent (absent would
+      // claim no key exists when one does).
+      if (this.keyStore.isUnlocked?.() === false) return 'unavailable';
       return this.keyStore.has(walletId) ? 'stored' : 'absent';
     } catch (e) {
       return signingProbeErrorKind(e) === 'unavailable' ? 'unavailable' : 'unknown';

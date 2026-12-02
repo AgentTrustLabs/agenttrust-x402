@@ -6,8 +6,14 @@
  *
  * Signing and settlement boundary (this process DOES sign and settle — the
  * old "read-only" claim no longer holds, and is not repeated here):
- *   - Agent-wallet keys for provisioned wallets live in the in-memory key
- *     store of this process. A key is NEVER used without an explicit user
+ *   - Agent-wallet keys for provisioned wallets live in the encrypted
+ *     vault (`VaultKeyStore`, one AES-256-GCM file per wallet, 0600),
+ *     unlocked explicitly by the operator at startup (passphrase from
+ *     the environment or a hidden terminal prompt) or later via the
+ *     loopback-only `POST /api/vault/unlock`. While locked, provisioning
+ *     and signing fail closed with `vault_locked` instead of silently
+ *     behaving as if no key exists; the vault re-locks on shutdown and
+ *     after the idle TTL. A key is NEVER used without an explicit user
  *     decision in the embedded-wallet approval page: the approval page
  *     mints a single-use approval token per signing request, and the
  *     manager boundary (`signDigest`) re-checks wallet/agent/owner/
@@ -19,6 +25,11 @@
  *     never broadcasts a transaction itself.
  *   - Reads (`getAccountInfo`, registry `agent_of`, `verifyAgent`) are
  *     unchanged and remain the only node/registry calls outside checkout.
+ *   - The vault is the interim custody for the embedded wallet: it still
+ *     holds key material in this process, which the out-of-process
+ *     agent signing service exists to avoid. New wallets are provisioned
+ *     only through a staged derived key (see scripts/provision-wallet.mts);
+ *     no live key is migrated and no seed phrase is handled here.
  *
  * Env:
  *   AGENTTRUST_PAIRING_HOST      default 127.0.0.1   (never expose publicly)
@@ -37,6 +48,33 @@
  *                                embedded-wallet contexts to sign; default
  *                                loopback http://127.0.0.1:<port> and
  *                                http://localhost:<port>.
+ *   AGENTTRUST_OWNER_PRIMARY_ACCOUNT
+ *                                default OWNER_PRIMARY_WALLET (3o2g…) — the
+ *                                owner primary account shown by the page.
+ *                                Display/role value only; authorization
+ *                                always uses the pairing record's wallet
+ *                                address.
+ *   AGENTTRUST_VAULT_DIR         default <repo>/agent-vault — the encrypted
+ *                                key vault root (0700). Never a shared or
+ *                                world-readable directory.
+ *   AGENTTRUST_VAULT_PASSPHRASE  unlock the vault at startup from this value.
+ *                                Read once, then deleted from the environment
+ *                                so it never survives in `process.env`. When
+ *                                unset and stdin is a terminal, the operator
+ *                                is prompted (hidden input); otherwise the
+ *                                vault starts locked — unlock it later via
+ *                                POST /api/vault/unlock (loopback only).
+ *   AGENTTRUST_VAULT_IDLE_TTL_SECONDS
+ *                                default 900 — lock the vault after this many
+ *                                seconds without any unlock, staging, sealing,
+ *                                or signing use. 0 or negative disables the
+ *                                idle lock (shutdown still locks).
+ *   AGENTTRUST_STATE_DB          default <repo>/pairing-permissions.db —
+ *                                durable pairing / permission / authorization
+ *                                state. Sessions, challenges, approval
+ *                                tokens, and prepared checkouts stay
+ *                                in-memory by design and do not survive a
+ *                                restart.
  *
  * Run: npx tsx scripts/pairing-server.mts
  */
@@ -45,13 +83,13 @@ import { createServer, type IncomingMessage, type ServerResponse } from 'node:ht
 import { existsSync, readFileSync } from 'node:fs';
 import { extname, join, normalize } from 'node:path';
 import { TESTNET } from '../src/core/types.js';
-import { PairingStore } from '../src/pairing/pairing.js';
+import { createPersistentStores } from '../src/pairing/persistentStores.js';
 import { TESTNET_GENESIS_HASH, WalletSession } from '../src/pairing/walletSession.js';
 import { createAgentIdentityVerifier } from '../src/pairing/agentTrust.js';
-import { PermissionManager } from '../src/pairing/permissions.js';
 import { AgenticWalletManager } from '../src/pairing/agenticWallet.js';
 import { WalletStore } from '../src/pairing/walletStore.js';
-import { InMemoryWalletKeyStore } from '../src/pairing/walletSigner.js';
+import { VaultKeyStore } from '../src/pairing/embeddedVault.js';
+import { OWNER_PRIMARY_WALLET } from '../src/core/walletRoles.js';
 import { WalletSkills } from '../src/pairing/walletSkills.js';
 import { createWalletPaymentExecutor } from '../src/pairing/walletPaymentPipeline.js';
 import { mockFacilitator, structuralPayload } from '../src/commerce/simulation.js';
@@ -65,6 +103,7 @@ import { ConcordiumChainVerifier } from '../src/x402/concordiumChainVerifier.js'
 import { AgentWalletX402Client } from '../src/pairing/walletX402Client.js';
 import { createProviderPaymentExecutor } from '../src/pairing/walletX402Client.js';
 import { createPairingHandler } from '../src/pairing/server.js';
+import { promptHidden } from '../src/pairing/ttyPrompt.js';
 import { GrpcAccountInfoProvider } from '../services/facilitator/src/grpcAccountInfoProvider.js';
 import { AgentRegistryMcp } from '../src/registry/mcpClient.js';
 import { isLoopbackHost, isLoopbackPeerAddress } from '../services/facilitator/src/loopback.js';
@@ -99,6 +138,16 @@ const AGENT_WALLET_ORIGINS = (process.env.AGENTTRUST_AGENT_WALLET_ALLOWED_ORIGIN
   .filter(Boolean);
 
 const STATIC_ROOT = new URL('../signing-site/', import.meta.url).pathname;
+
+// Encrypted vault root + idle lock. The passphrase itself is never
+// defaulted and never generated here: it arrives from the environment
+// (read once, then deleted) or from the operator's hidden terminal
+// prompt, or the vault starts locked.
+const VAULT_DIR = process.env.AGENTTRUST_VAULT_DIR ?? join(STATIC_ROOT, '..', 'agent-vault');
+const VAULT_IDLE_TTL_SECONDS = (() => {
+  const raw = Number(process.env.AGENTTRUST_VAULT_IDLE_TTL_SECONDS ?? 900);
+  return Number.isFinite(raw) ? raw : 900;
+})();
 const MIME: Record<string, string> = {
   '.html': 'text/html; charset=utf-8',
   '.json': 'application/json; charset=utf-8',
@@ -120,13 +169,47 @@ function serveStatic(req: IncomingMessage, res: ServerResponse): boolean {
 }
 
 async function main(): Promise<void> {
-  const store = new PairingStore();
+  // Durable pairing / permission / authorization state. Sessions,
+  // challenges, approval tokens, and prepared checkouts stay in-memory
+  // by design and do not survive a restart; signing keys do not survive
+  // one either unless the vault is unlocked again — signing stays
+  // blocked until then.
+  const stores = createPersistentStores(join(STATIC_ROOT, '..'));
+  const store = stores.store;
+  const permissions = stores.permissions;
   const session = new WalletSession();
-  const permissions = new PermissionManager();
   const walletStore = new WalletStore({ path: process.env.AGENTTRUST_WALLET_DB ?? join(STATIC_ROOT, '..', 'wallets.db') });
+
+  // Encrypted vault custody. The passphrase comes from the environment
+  // (read once, then deleted from it) or from the operator's hidden
+  // terminal prompt. Without either, the vault starts locked:
+  // provisioning and signing fail closed with `vault_locked` until the
+  // operator unlocks it via POST /api/vault/unlock. No passphrase is
+  // ever generated or stored here, and no live key is migrated.
+  const vault = new VaultKeyStore(VAULT_DIR);
+  {
+    const envPassphrase = process.env.AGENTTRUST_VAULT_PASSPHRASE;
+    if (envPassphrase !== undefined) {
+      delete process.env.AGENTTRUST_VAULT_PASSPHRASE;
+      if (envPassphrase.length > 0) vault.unlock(envPassphrase);
+    } else {
+      const prompted = await promptHidden('Vault passphrase (empty starts locked): ');
+      if (prompted !== null && prompted.length > 0) vault.unlock(prompted);
+    }
+  }
+  // Idle lock: an unattended unlocked vault does not stay unlocked.
+  // Checked every 60 s; a non-positive TTL disables the idle lock
+  // (shutdown still locks).
+  const idleTimer = setInterval(() => {
+    if (vault.lockIfIdle(VAULT_IDLE_TTL_SECONDS)) {
+      console.log('vault locked after idle timeout');
+    }
+  }, 60_000);
+  idleTimer.unref();
+
   const walletManager = new AgenticWalletManager({
     store: walletStore,
-    keyStore: new InMemoryWalletKeyStore(),
+    keyStore: vault,
     permissions,
     pairingStore: store,
   });
@@ -244,11 +327,12 @@ async function main(): Promise<void> {
     {
       store,
       session,
-      config: { network: NETWORK, defaultAgentId: DEFAULT_AGENT_ID, host: HOST, port: PORT, genesisHash: TESTNET_GENESIS_HASH },
+      config: { network: NETWORK, defaultAgentId: DEFAULT_AGENT_ID, host: HOST, port: PORT, genesisHash: TESTNET_GENESIS_HASH, ownerPrimaryAccount: (process.env.AGENTTRUST_OWNER_PRIMARY_ACCOUNT ?? '').trim() || OWNER_PRIMARY_WALLET },
       getAccountInfo: (address) => accountProvider.getAccountInfo(address, NETWORK),
       verifyAgentIdentity,
       permissions,
       walletManager,
+      vault,
       skills,
       x402: { provider: x402Provider, client: x402Client },
       agentWallet: {
@@ -278,9 +362,15 @@ async function main(): Promise<void> {
   console.log(`AgentTrust pairing server on http://${HOST}:${PORT}`);
   console.log(`  network=${NETWORK}  default agent=${DEFAULT_AGENT_ID}`);
   console.log(`  node=${NODE_HOST}:${NODE_PORT}  registry=${REGISTRY_URL}`);
+  console.log(`  vault=${vault.isUnlocked() ? 'unlocked' : 'locked'} dir=${VAULT_DIR} idle_ttl=${VAULT_IDLE_TTL_SECONDS}s`);
   console.log('  Ctrl-C to stop.');
 
   const shutdown = (): void => {
+    clearInterval(idleTimer);
+    // Lock first: wipe the passphrase and every decrypted seed before
+    // the process exits. Then close the durable stores.
+    try { vault.lock(); } catch { /* best effort: the process is exiting */ }
+    try { stores.close(); } catch { /* best effort */ }
     server.close(() => process.exit(0));
   };
   process.on('SIGINT', shutdown);

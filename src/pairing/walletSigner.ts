@@ -173,6 +173,16 @@ export interface WalletKeyStore {
   /** Generate (or return existing) key material for a wallet. Idempotent. */
   ensure(walletId: string): { publicKeyHex: string; created: boolean };
   /**
+   * True when the store will serve key material without further operator
+   * action. Optional: stores without a lock concept (e.g. the in-memory
+   * store) omit it, and callers must treat an absent method as "not
+   * locked" rather than as locked. A store that reports false MUST fail
+   * `ensure()` / `load()` with a locked error instead of silently
+   * returning no key — a locked vault must never be misread as an
+   * absent key.
+   */
+  isUnlocked?(): boolean;
+  /**
    * Load a signer for the ACTIVE key. Returns null if no key exists.
    *
    * This is a key-material accessor, NOT an authorization decision: it

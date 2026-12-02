@@ -27,6 +27,7 @@ import {
   type ConsumerFacilitator,
 } from '../src/payments/x402.js';
 import { eq, ok, notOk, throws } from './helpers.mjs';
+import { mockFacilitator as sharedMockFacilitator } from '../src/commerce/simulation.js';
 
 const PAY = '4dWn8miA4PB7qE7mQpAPtG71JNWz5BBsNJPuq98znRF5evZg4d';
 const OTHER = '3whdieGHx43KKRwQYbC5pAUdmWZ61B7yreNRU9i36MtdCvajR8';
@@ -220,6 +221,44 @@ test('valid verify + successful settle grants access and returns a receipt', asy
   ok(d.receipt!.explorerUrl.includes('ccdexplorer.io/testnet/transaction/'), 'explorer url');
   ok(d.receipt!.settledAt, 'timestamp');
   eq(fac.calls.join(','), 'verify,settle', 'call order');
+});
+
+test('simulated facilitator: receipt is marked simulated, no explorer URL, settle only retains', async () => {
+  const fac = sharedMockFacilitator('ok');
+  let finalized = false;
+  let retained: string | null = null;
+  const d = await authorizePayment({
+    facilitator: fac,
+    paymentPayload: validPayload(),
+    requirements: baseReq(),
+    settle: true,
+    permissionCheck: () => ({ ok: true as const, reservationId: 'res-1' }),
+    onSettleSuccess: () => { finalized = true; },
+    onAmbiguous: (id) => { retained = id; },
+  });
+  ok(d.granted, 'simulated settle grants access to the resource');
+  eq(d.reason, 'settled', 'reason stays settled');
+  ok(d.receipt, 'receipt present');
+  eq(d.receipt!.simulated, true, 'receipt is marked simulated');
+  eq(d.receipt!.explorerUrl, undefined, 'simulated receipt carries no explorer URL');
+  eq(d.receipt!.payer, OTHER, 'payer is the payload sender, not the recipient');
+  eq(finalized, false, 'simulated settle never finalizes');
+  eq(retained, 'res-1', 'simulated settle retains the reservation via onAmbiguous');
+  // A live facilitator (no simulated flag) still finalizes and carries an explorer URL.
+  const live = mockFacilitator({ verify: 'ok', settle: 'ok' });
+  let liveFinalized = false;
+  const d2 = await authorizePayment({
+    facilitator: live,
+    paymentPayload: validPayload(),
+    requirements: baseReq(),
+    settle: true,
+    permissionCheck: () => ({ ok: true as const, reservationId: 'res-1' }),
+    onSettleSuccess: () => { liveFinalized = true; },
+  });
+  ok(d2.granted, 'live settle grants');
+  eq(d2.receipt!.simulated, undefined, 'live receipt is not marked simulated');
+  ok(d2.receipt!.explorerUrl.includes('ccdexplorer.io/testnet/transaction/'), 'live receipt carries an explorer URL');
+  eq(liveFinalized, true, 'live settle finalizes');
 });
 
 test('verify-only never grants access and never settles', async () => {

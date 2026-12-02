@@ -20,7 +20,12 @@ import { PairingStore } from '../src/pairing/pairing.js';
 import { PermissionManager } from '../src/pairing/permissions.js';
 import { WalletStore } from '../src/pairing/walletStore.js';
 import { InMemoryWalletKeyStore } from '../src/pairing/walletSigner.js';
+import { VaultKeyStore } from '../src/pairing/embeddedVault.js';
+import { deriveCredentialSigningKey } from '../src/pairing/hdDerivation.js';
 import { AgenticWalletManager, createWalletChallenge } from '../src/pairing/agenticWallet.js';
+
+// Deterministic in-test seed material (BIP39 test-vector seed bytes).
+const VAULT_SEED = Buffer.from('c55257c360c07c72029aebc1b53c05ed0362ada38ead3e3e9efa3708e53495531f09a6987599d18264c1e1c92f2cf141630c7a3c4ab7c81b2f001698e7463b04', 'hex');
 
 const CAIP2 = 'ccd:4221332d34e1694168c2a0c0b3fd0f27';
 const GENESIS = '4221332d34e1694168c2a0c0b3fd0f273809612cb13d000d5c2e00e85f50f796';
@@ -434,6 +439,37 @@ test('19. expired and replayed provisioning challenge rejected', async () => {
 });
 
 // ── runner ───────────────────────────────────────────────────────────────────
+test('vault-backed manager: locked vault reports unavailable, never stored', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'vault-mgr-test-'));
+  try {
+    const vault = new VaultKeyStore(root);
+    const pairing = pairedStore();
+    await seedPairing(pairing, SENDER, 'agent-1');
+    await seedPairing(pairing, SENDER, 'agent-2');
+    const mgr = new AgenticWalletManager({
+      store: new WalletStore({ path: ':memory:' }), keyStore: vault,
+      permissions: new PermissionManager({ now: () => 1_000_000_000_000 }),
+      pairingStore: pairing, now: () => 1_000_000_000_000,
+    });
+    const k = deriveCredentialSigningKey(VAULT_SEED, { credentialIndex: 0, keyIndex: 0 });
+    vault.unlock(Buffer.from('vault-test-passphrase'));
+    vault.stageNextKey(k.privateKeySeed, k.publicKeyHex, k.path);
+    const p = await provision(mgr, { agent: 'agent-1' });
+    ok(p.ok, 'vault-backed provision succeeds');
+    const walletId = (p as { wallet: { walletId: string } }).wallet.walletId;
+    eq(mgr.getPaymentReadiness(walletId).signingKey, 'stored', 'key stored while unlocked');
+    vault.lock();
+    eq(mgr.getPaymentReadiness(walletId).signingKey, 'unavailable', 'locked vault reads unavailable, never stored');
+    const p2 = await provision(mgr, { agent: 'agent-2' });
+    eq(p2.ok, false, 'provision while locked fails');
+    eq((p2 as { reason: string }).reason, 'vault_locked', 'locked provision reports vault_locked, not storage_unavailable');
+    vault.unlock(Buffer.from('vault-test-passphrase'));
+    eq(mgr.getPaymentReadiness(walletId).signingKey, 'stored', 'key stored again after re-unlock');
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 let failed = 0;
 for (const [name, fn] of tests) {
   try {
