@@ -77,8 +77,12 @@
  * it is not a rotation. Rotation is `rotate()` + `confirmRotation()`: fresh
  * keypair, old key retired, and — when the wallet already has an on-chain
  * account — the on-chain credential key must be rotated separately via
- * UpdateCredentialKeys, signed by the owner-held recovery credential (see
- * `agenticWallet.ts`).
+ * UpdateCredentialKeys, signed by the OLD agent key (the credential being
+ * rotated) — the recovery credential cannot sign that rotation (see
+ * `agenticWallet.ts`). A compromised or lost on-chain key cannot be
+ * rotated at all; the owner contains the account (drain + add a
+ * credential + raise the threshold via UpdateCredentials) and
+ * re-provisions a new account.
  */
 
 import { generateKeyPairSync, sign as edSign, randomBytes } from 'node:crypto';

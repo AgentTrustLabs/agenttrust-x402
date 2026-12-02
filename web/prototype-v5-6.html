@@ -5937,8 +5937,11 @@
     // honestly claim. A verified recovery credential at threshold 1 is
     // BEST EFFORT (a race), never a guarantee — Concordium's single
     // account-wide threshold applies to every transaction type, so a
-    // threshold-1 agent credential can remove or rotate the recovery
-    // credential itself. The backend reports `recoveryGuarantee` on the
+    // threshold-1 agent credential can remove the recovery credential
+    // itself (UpdateCredentials, per the threshold), but it cannot
+    // rotate the recovery credential's keys — the UpdateCredentialKeys
+    // holder rule still applies: only the credential being rotated can
+    // sign its rotation. The backend reports `recoveryGuarantee` on the
     // `paymentReadiness` object; older API responses without the field
     // derive the same label from the record state (verified + threshold
     // 1 → best effort, else none). The guarantee is a protocol property
@@ -5948,9 +5951,9 @@
       const g = r && typeof r.recoveryGuarantee === 'string' ? r.recoveryGuarantee : null;
       const guarantee = g ?? (w.recoveryCredentialStatus === 'verified' && w.threshold === 1 ? 'race_based_best_effort' : 'none');
       if (guarantee === 'race_based_best_effort') {
-        return '<div><span style="color:var(--text-muted)">RECOVERY GUARANTEE:</span> best effort (race) — the owner recovery credential can rotate a compromised agent key, but a compromised agent key can also remove the recovery credential. Owner recovery is a race, not a guarantee. Pause stops AgentTrust signing immediately; it does not lock the key out on chain.</div>';
+        return '<div><span style="color:var(--text-muted)">RECOVERY GUARANTEE:</span> best effort (race) — the owner recovery credential can contain a compromised agent key (drain the balance and add a credential + raise the threshold), but it cannot rotate the agent key — only the old agent key can sign that rotation — and a compromised agent key can also remove the recovery credential. Owner recovery is a race, not a guarantee, and ends with abandoning the account and re-provisioning a new one. Pause stops AgentTrust signing immediately; it does not lock the key out on chain.</div>';
       }
-      return '<div><span style="color:var(--text-muted)">RECOVERY GUARANTEE:</span> none — no verified owner recovery credential. The owner cannot rotate the agent key on chain.</div>';
+      return '<div><span style="color:var(--text-muted)">RECOVERY GUARANTEE:</span> none — no verified owner recovery credential. The owner cannot drain or contain a compromised agent key on chain.</div>';
     }
 
     function walletReadinessHtml(w) {
@@ -8943,7 +8946,7 @@
         </div>
         ${w.status === 'recovery_required' ? '<p style="font-size:12.5px;color:var(--text-secondary);">Recovery requires a backend re-provision path — not yet available. This wallet cannot pay until the backend provides one.</p>' : ''}
         ${w.status === 'revoked' ? '<p style="font-size:12.5px;color:var(--text-secondary);">This wallet was revoked. It cannot pay. Recovery requires a backend re-provision path — not yet available.</p>' : ''}
-        ${w.status === 'paused' ? '<p style="font-size:12.5px;color:var(--text-secondary);">Paused — off-chain suspension only. AgentTrust signing is stopped, but the key can still be used directly on chain until the owner rotates the credential on chain with the recovery key. On-chain revocation is claimed only with chain evidence, never from this pause.</p>' : ''}
+        ${w.status === 'paused' ? '<p style="font-size:12.5px;color:var(--text-secondary);">Paused — off-chain suspension only. AgentTrust signing is stopped, but the key can still be used directly on chain until the owner drains the balance and contains the account on chain (Transfer + UpdateCredentials, signed by the recovery credential). On-chain revocation is claimed only with chain evidence, never from this pause.</p>' : ''}
         ${eventsHtml}
         <div class="disc-bottom" style="padding-top:8px;">
           ${canControl && w.status === 'paused' ? `<button type="button" class="btn-sm-accent agent-control-btn" data-wallet="${escapeHtml(w.walletId)}" data-agent="${escapeHtml(String(w.agentId))}" data-action="resume">Resume</button>` : ''}
