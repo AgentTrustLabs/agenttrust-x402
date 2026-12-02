@@ -44,7 +44,10 @@ const NOW_MS = 1_000_000_000_000;
 const OWNER = '4dWn8miA4PB7qE7mQpAPtG71JNWz5BBsNJPuq98znRF5evZg4d';
 const AGENT_ACCOUNT = '3whdieGHx43KKRwQYbC5pAUdmWZ61B7yreNRU9i36MtdCvajR8';
 const FEE_PAYER = '3xRV448QMiTDyeAdiS9FfzZLWFUnKqTJZ2bx2aNd44zksrSxUK';
-const PAY_TO = '4EfgogKPXiP1PZpEE4YVZkU4KYFMyvtRKCQ8JEJLdhtaPdQuT5';
+// The agreed provider recipient (PROVIDER_PAY_TO in
+// src/core/walletRoles.ts): prepare refuses any other payTo,
+// so the challenge fixture must use it.
+const PAY_TO = '4dWn8miA4PB7qE7mQpAPtG71JNWz5BBsNJPuq98znRF5evZg4d';
 const RECIPIENT2 = OWNER;
 const AMOUNT = '500';
 const RESOURCE_URL = 'https://example.com/protected';
@@ -507,10 +510,14 @@ test('checkout end-to-end over HTTP: prepare -> approval page -> confirm -> fina
     assert.equal(confirmed.json.ok, true);
     assert.equal(confirmed.json.status, 'finalized');
     const expectedHash = simulatedHash(stack.requirements as never);
-    assert.equal(confirmed.json.checkout.transaction, expectedHash);
-    assert.equal(confirmed.json.checkout.explorerUrl, EXPLORER_TX + '/' + expectedHash);
+    // The settle hash is simulated (mock facilitator): the checkout view
+    // names no chain transaction and links nowhere, even though the
+    // chain read reports finalized. The receipt still names the hash
+    // the facilitator returned, but carries no explorer link for it.
+    assert.equal(confirmed.json.checkout.transaction, undefined);
+    assert.equal(confirmed.json.checkout.explorerUrl, undefined);
     assert.equal(confirmed.json.receipt.transaction, expectedHash);
-    assert.equal(confirmed.json.receipt.explorerUrl, EXPLORER_TX + '/' + expectedHash);
+    assert.equal(confirmed.json.receipt.explorerUrl, undefined);
     // Settle runs twice by design: authorizePayment, then the provider's
     // independent verification (claim-based, never resubmits). Only the
     // first carries the agent attribution.
@@ -582,8 +589,10 @@ test('checkout confirm: pending chain is pending, never success', async () => {
     assert.equal(confirmed.status, 200, JSON.stringify(confirmed.json));
     assert.equal(confirmed.json.ok, false);
     assert.equal(confirmed.json.status, 'pending');
-    assert.equal(confirmed.json.checkout.transaction, simulatedHash(stack.requirements as never));
-    assert.equal(confirmed.json.checkout.explorerUrl, EXPLORER_TX + '/' + simulatedHash(stack.requirements as never));
+    // Pending means the chain has not confirmed the payment: the
+    // checkout names no chain transaction and links nowhere.
+    assert.equal(confirmed.json.checkout.transaction, undefined);
+    assert.equal(confirmed.json.checkout.explorerUrl, undefined);
   } finally {
     await stack.server.close();
   }
@@ -602,7 +611,10 @@ test('checkout confirm: chain unavailable is unknown, never success', async () =
     assert.equal(confirmed.status, 200, JSON.stringify(confirmed.json));
     assert.equal(confirmed.json.ok, false);
     assert.equal(confirmed.json.status, 'unknown');
-    assert.equal(confirmed.json.checkout.transaction, simulatedHash(stack.requirements as never));
+    // Unknown means the chain read could not confirm the payment: the
+    // checkout names no chain transaction and links nowhere.
+    assert.equal(confirmed.json.checkout.transaction, undefined);
+    assert.equal(confirmed.json.checkout.explorerUrl, undefined);
   } finally {
     await stack.server.close();
   }
@@ -669,6 +681,77 @@ test('checkout confirm: chain-rejected transaction is rejected', async () => {
     assert.equal(confirmed.json.ok, false);
     assert.equal(confirmed.json.status, 'rejected');
     assert.equal(pendingReservations(stack), 0, 'rejected checkout must release its reservation');
+  } finally {
+    await stack.server.close();
+  }
+});
+
+async function confirmPrepared(stack: Stack) {
+  const res = await api(stack.server.port, '/api/x402/prepare', prepareBody(stack));
+  assert.equal(res.status, 200, JSON.stringify(res.json));
+  const checkout = res.json.checkout;
+  const signed = await buildSignedPayload(stack, checkout);
+  return api(stack.server.port, '/api/x402/confirm', {
+    checkoutId: checkout.checkoutId,
+    signedTransaction: signed,
+  });
+}
+
+test('checkout confirm: simulated receipt never carries an explorer URL or a chain transaction', async () => {
+  // The mock facilitator settles locally: the receipt is simulated, so
+  // the checkout view must name no chain transaction and link nowhere —
+  // even though the chain read reports finalized.
+  const stack = await buildStack();
+  try {
+    const confirmed = await confirmPrepared(stack);
+    assert.equal(confirmed.status, 200, JSON.stringify(confirmed.json));
+    assert.equal(confirmed.json.ok, true);
+    assert.equal(confirmed.json.status, 'finalized');
+    assert.equal(confirmed.json.checkout.transaction, undefined);
+    assert.equal(confirmed.json.checkout.explorerUrl, undefined);
+    assert.equal(confirmed.json.receipt.explorerUrl, undefined);
+  } finally {
+    await stack.server.close();
+  }
+});
+
+test('checkout confirm: pending chain carries no explorer URL or chain transaction', async () => {
+  const stack = await buildStack({ chainStatus: 'pending' });
+  try {
+    const confirmed = await confirmPrepared(stack);
+    assert.equal(confirmed.status, 200, JSON.stringify(confirmed.json));
+    assert.equal(confirmed.json.ok, false);
+    assert.equal(confirmed.json.status, 'pending');
+    assert.equal(confirmed.json.checkout.transaction, undefined);
+    assert.equal(confirmed.json.checkout.explorerUrl, undefined);
+  } finally {
+    await stack.server.close();
+  }
+});
+
+test('checkout confirm: unknown chain carries no explorer URL or chain transaction', async () => {
+  const stack = await buildStack({ chainStatus: 'unavailable' });
+  try {
+    const confirmed = await confirmPrepared(stack);
+    assert.equal(confirmed.status, 200, JSON.stringify(confirmed.json));
+    assert.equal(confirmed.json.ok, false);
+    assert.equal(confirmed.json.status, 'unknown');
+    assert.equal(confirmed.json.checkout.transaction, undefined);
+    assert.equal(confirmed.json.checkout.explorerUrl, undefined);
+  } finally {
+    await stack.server.close();
+  }
+});
+
+test('checkout confirm: rejected chain carries no explorer URL or chain transaction', async () => {
+  const stack = await buildStack({ chainStatus: 'rejected' });
+  try {
+    const confirmed = await confirmPrepared(stack);
+    assert.equal(confirmed.status, 200, JSON.stringify(confirmed.json));
+    assert.equal(confirmed.json.ok, false);
+    assert.equal(confirmed.json.status, 'rejected');
+    assert.equal(confirmed.json.checkout.transaction, undefined);
+    assert.equal(confirmed.json.checkout.explorerUrl, undefined);
   } finally {
     await stack.server.close();
   }

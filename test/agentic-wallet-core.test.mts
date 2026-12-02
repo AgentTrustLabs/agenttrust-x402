@@ -470,6 +470,100 @@ test('vault-backed manager: locked vault reports unavailable, never stored', asy
   }
 });
 
+// ── 6. locked-vault reporting (vault-backed manager) ───────────────────────
+
+function vaultManager() {
+  const root = mkdtempSync(join(tmpdir(), 'vault-mgr-test-'));
+  const vault = new VaultKeyStore(root);
+  const pairing = pairedStore();
+  const mgr = new AgenticWalletManager({
+    store: new WalletStore({ path: ':memory:' }), keyStore: vault,
+    pairingStore: pairing, now: () => 1_000_000_000_000,
+  });
+  return { root, vault, pairing, mgr };
+}
+
+const VAULT_PASS = Buffer.from('vault-test-passphrase');
+
+async function provisionVaultWallet(mgr: AgenticWalletManager, vault: VaultKeyStore, agent: string, keyIndex: number) {
+  const k = deriveCredentialSigningKey(VAULT_SEED, { credentialIndex: 0, keyIndex });
+  vault.stageNextKey(k.privateKeySeed, k.publicKeyHex, k.path);
+  const p = await provision(mgr, { agent });
+  ok(p.ok, `vault-backed provision succeeds (${agent})`);
+  return (p as { wallet: { walletId: string } }).wallet.walletId;
+}
+
+test('20. signing while locked reports vault_locked, not signing_identity_missing', async () => {
+  const { root, vault, pairing, mgr } = vaultManager();
+  try {
+    await seedPairing(pairing, SENDER, 'agent-1');
+    vault.unlock(VAULT_PASS);
+    const walletId = await provisionVaultWallet(mgr, vault, 'agent-1', 0);
+    vault.lock();
+    const locked = mgr.signDigest({ walletId, agentId: 'agent-1', ownerWalletAddress: SENDER, network: CAIP2, digest: new Uint8Array([1, 2, 3]), params: {} });
+    eq(locked.ok, false, 'locked sign fails closed');
+    eq((locked as { reason: string }).reason, 'vault_locked', 'locked sign reports vault_locked');
+    // Control: a genuinely absent key still reports signing_identity_missing.
+    vault.unlock(VAULT_PASS);
+    vault.remove(walletId);
+    const absent = mgr.signDigest({ walletId, agentId: 'agent-1', ownerWalletAddress: SENDER, network: CAIP2, digest: new Uint8Array([1, 2, 3]), params: {} });
+    eq(absent.ok, false, 'absent key fails closed');
+    eq((absent as { reason: string }).reason, 'signing_identity_missing', 'absent key still reports signing_identity_missing');
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('21. existing-wallet provision while locked reports vault_locked', async () => {
+  const { root, vault, pairing, mgr } = vaultManager();
+  try {
+    await seedPairing(pairing, SENDER, 'agent-1');
+    vault.unlock(VAULT_PASS);
+    await provisionVaultWallet(mgr, vault, 'agent-1', 0);
+    vault.lock();
+    const r = await provision(mgr, { agent: 'agent-1' });
+    eq(r.ok, false, 'locked re-provision of an existing wallet fails closed');
+    eq((r as { reason: string }).reason, 'vault_locked', 'existing-wallet provision while locked reports vault_locked');
+    // The concurrent path reports the same reason: two provisions racing
+    // while locked both fail as vault_locked, neither throws.
+    const [x, y] = await Promise.all([provision(mgr, { agent: 'agent-1' }), provision(mgr, { agent: 'agent-1' })]);
+    eq((x as { reason: string }).reason, 'vault_locked', 'concurrent locked provision reports vault_locked');
+    eq((y as { reason: string }).reason, 'vault_locked', 'concurrent locked provision reports vault_locked');
+    // Unlock again: the same tuple provisions idempotently.
+    vault.unlock(VAULT_PASS);
+    const again = await provision(mgr, { agent: 'agent-1' });
+    eq(again.ok, true, 'provision succeeds after re-unlock');
+    eq((again as { created: boolean }).created, false, 'idempotent after re-unlock');
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('22. reprovision of a revoked wallet while locked reports vault_locked', async () => {
+  const { root, vault, pairing, mgr } = vaultManager();
+  try {
+    await seedPairing(pairing, SENDER, 'agent-1');
+    vault.unlock(VAULT_PASS);
+    const walletId = await provisionVaultWallet(mgr, vault, 'agent-1', 0);
+    eq(mgr.revoke(walletId).ok, true, 'revoked');
+    vault.lock();
+    const r = await provision(mgr, { agent: 'agent-1' });
+    eq(r.ok, false, 'locked reprovision fails closed');
+    eq((r as { reason: string }).reason, 'vault_locked', 'reprovision while locked reports vault_locked');
+    // Unlock, stage a fresh key, and the reprovision succeeds.
+    vault.unlock(VAULT_PASS);
+    const k = deriveCredentialSigningKey(VAULT_SEED, { credentialIndex: 0, keyIndex: 1 });
+    vault.stageNextKey(k.privateKeySeed, k.publicKeyHex, k.path);
+    const again = await provision(mgr, { agent: 'agent-1' });
+    eq(again.ok, true, 'reprovision succeeds after re-unlock');
+    eq((again as { created: boolean }).created, true, 'reprovision creates a fresh key');
+    eq((again as { wallet: { walletId: string } }).wallet.walletId, walletId, 'same wallet id');
+    eq((again as { wallet: { signingPublicKeyHex: string } }).wallet.signingPublicKeyHex, k.publicKeyHex, 'fresh signing key');
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 let failed = 0;
 for (const [name, fn] of tests) {
   try {

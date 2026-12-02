@@ -39,6 +39,15 @@
  *   AGENTTRUST_NODE_HOST         default grpc.testnet.concordium.com
  *   AGENTTRUST_NODE_PORT         default 20000
  *   AGENTTRUST_REGISTRY_URL      default https://agent-registry-mcp.concordium.com/mcp
+ *   AGENTTRUST_X402_PAY_TO       must name the agreed provider
+ *                                recipient. When unset, the launcher's
+ *                                literal below is used — and the startup
+ *                                guard at the top of main() refuses it,
+ *                                so the server never serves payments to
+ *                                an unagreed recipient. The guard never
+ *                                rewrites the literal and never supplies
+ *                                another address: set the variable
+ *                                explicitly to start the server.
  *   AGENTTRUST_X402_FEE_PAYER    default unset — the facilitator sponsor
  *                                address, announced in the 402 requirement's
  *                                extra.feePayer. Without it, checkout
@@ -89,7 +98,7 @@ import { createAgentIdentityVerifier } from '../src/pairing/agentTrust.js';
 import { AgenticWalletManager } from '../src/pairing/agenticWallet.js';
 import { WalletStore } from '../src/pairing/walletStore.js';
 import { VaultKeyStore } from '../src/pairing/embeddedVault.js';
-import { OWNER_PRIMARY_WALLET } from '../src/core/walletRoles.js';
+import { OWNER_PRIMARY_WALLET, assertAgreedPayTo } from '../src/core/walletRoles.js';
 import { WalletSkills } from '../src/pairing/walletSkills.js';
 import { createWalletPaymentExecutor } from '../src/pairing/walletPaymentPipeline.js';
 import { mockFacilitator, structuralPayload } from '../src/commerce/simulation.js';
@@ -132,6 +141,10 @@ const REGISTRY_URL = process.env.AGENTTRUST_REGISTRY_URL ?? TESTNET.mcpUrl;
 // closed with missing_fee_payer (the builder's own rule), and the
 // existing access flow is unaffected.
 const FEE_PAYER = (process.env.AGENTTRUST_X402_FEE_PAYER ?? '').trim();
+// Effective payment recipient: the env value when set, otherwise the
+// launcher's literal. The literal is kept as-is (never rewritten by
+// the guard); see the startup guard at the top of main().
+const PAY_TO = process.env.AGENTTRUST_X402_PAY_TO ?? '3whdieGHx43KKRwQYbC5pAUdmWZ61B7yreNRU9i36MtdCvajR8';
 const AGENT_WALLET_ORIGINS = (process.env.AGENTTRUST_AGENT_WALLET_ALLOWED_ORIGINS ?? '')
   .split(',')
   .map((s) => s.trim())
@@ -169,6 +182,16 @@ function serveStatic(req: IncomingMessage, res: ServerResponse): boolean {
 }
 
 async function main(): Promise<void> {
+  // Payment-recipient guard, first — before any store, vault, node, or
+  // network step, so a refused configuration costs nothing and serves
+  // nothing. The checkout below builds a real unsigned transfer to
+  // the payTo carried by the provider's 402 challenge, so a wrong
+  // configured recipient would be baked into the challenge before any
+  // payment route runs. The guard throws (main's catch exits 1) when
+  // the effective recipient is absent, in a wrong role, or simply not
+  // the agreed recipient; it never rewrites the literal above.
+  assertAgreedPayTo(PAY_TO);
+
   // Durable pairing / permission / authorization state. Sessions,
   // challenges, approval tokens, and prepared checkouts stay in-memory
   // by design and do not survive a restart; signing keys do not survive
@@ -220,16 +243,6 @@ async function main(): Promise<void> {
   // provider verifies against.
   const facilitator = mockFacilitator('ok');
 
-  const skills = new WalletSkills({
-    wallets: walletManager,
-    permissions,
-    payments: createWalletPaymentExecutor({
-      permissions,
-      facilitator,
-      createPaymentPayload: async (requirements) => structuralPayload(requirements),
-    }),
-  });
-
   // Real Testnet chain verifier. The provider never releases content unless
   // the on-chain read confirms a finalized, matching transaction. The previous
   // `unavailable` mock is retained only behind an explicit env flag for tests.
@@ -241,8 +254,24 @@ async function main(): Promise<void> {
     await (x402Chain as ConcordiumChainVerifier).verifyNode();
   }
 
+  // Skills executor wired to the same independent chain verifier the
+  // provider uses, so a skills payment is only reported executed once
+  // a finalized, matching on-chain transfer confirms it. Without a
+  // chain reader the executor reports settled_unverified, never
+  // executed; a simulated settle is reported simulated.
+  const skills = new WalletSkills({
+    wallets: walletManager,
+    permissions,
+    payments: createWalletPaymentExecutor({
+      permissions,
+      facilitator,
+      chain: x402Chain,
+      createPaymentPayload: async (requirements) => structuralPayload(requirements),
+    }),
+  });
+
   const x402Requirements = buildPaymentRequirements({
-    payTo: process.env.AGENTTRUST_X402_PAY_TO ?? '3whdieGHx43KKRwQYbC5pAUdmWZ61B7yreNRU9i36MtdCvajR8',
+    payTo: PAY_TO,
     amountMicroCcd: process.env.AGENTTRUST_X402_AMOUNT ?? '500',
     resourceUrl: process.env.AGENTTRUST_X402_RESOURCE ?? 'https://example.com/protected',
     network: NETWORK,

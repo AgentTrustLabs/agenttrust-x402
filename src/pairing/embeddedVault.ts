@@ -611,6 +611,11 @@ export class VaultKeyStore implements WalletKeyStore {
     if (state.status === 'revoked') {
       throw vaultError('wallet_revoked', `cannot provision a key for revoked wallet ${walletId} — re-provision via remove() + ensure()`);
     }
+    // A locked vault never provisions and never reports a missing key:
+    // fail here, before the existing-file return and the staged-key
+    // check, so a locked vault reports `vault_locked` instead of
+    // answering as if ready or as if no key were staged.
+    const passphrase = this.requireUnlocked();
     const existing = this.readVaultFile(this.vaultPath(walletId));
     if (existing) return { publicKeyHex: existing.publicKeyHex, created: false };
     const staged = this.staged.get(walletId) ?? this.nextStaged;
@@ -620,7 +625,6 @@ export class VaultKeyStore implements WalletKeyStore {
         `no staged derived key for wallet ${walletId} — stage one before provisioning`,
       );
     }
-    const passphrase = this.requireUnlocked();
     const sealed = sealVaultEntry({
       privateKeySeed: staged.seed,
       publicKeyHex: staged.publicKeyHex,
@@ -637,7 +641,10 @@ export class VaultKeyStore implements WalletKeyStore {
   }
 
   load(walletId: string): WalletSigner | null {
-    if (!this.passphrase) return null;
+    // A locked vault holds the key but serves nothing: fail with a
+    // locked error instead of returning null. Null means the store is
+    // unlocked and no key exists — it must never mean "locked".
+    const passphrase = this.requireUnlocked();
     const cached = this.unlockedSigners.get(walletId);
     if (cached) {
       this.touchActivity();
@@ -647,7 +654,7 @@ export class VaultKeyStore implements WalletKeyStore {
     if (!file) return null;
     let opened: { privateKeySeed: Buffer; publicKeyHex: string };
     try {
-      opened = openVaultEntry(file, this.passphrase);
+      opened = openVaultEntry(file, passphrase);
     } catch {
       return null;
     }

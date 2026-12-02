@@ -237,7 +237,7 @@ test('simulated facilitator: receipt is marked simulated, no explorer URL, settl
     onAmbiguous: (id) => { retained = id; },
   });
   ok(d.granted, 'simulated settle grants access to the resource');
-  eq(d.reason, 'settled', 'reason stays settled');
+  eq(d.reason, 'settled_simulated', 'reason stays settled_simulated');
   ok(d.receipt, 'receipt present');
   eq(d.receipt!.simulated, true, 'receipt is marked simulated');
   eq(d.receipt!.explorerUrl, undefined, 'simulated receipt carries no explorer URL');

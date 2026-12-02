@@ -24,7 +24,7 @@ import { WalletSkills } from '../src/pairing/walletSkills.js';
 import { createWalletPaymentExecutor } from '../src/pairing/walletPaymentPipeline.js';
 import { createProviderPaymentExecutor, parseProviderChallenge, AgentWalletX402Client } from '../src/pairing/walletX402Client.js';
 import { createX402Provider, ReplayStore } from '../src/x402/provider.js';
-import { buildPaymentRequirements, buildPaymentRequired, preflightPaymentPayload } from '../src/payments/x402.js';
+import { authorizePayment, buildPaymentRequirements, buildPaymentRequired, preflightPaymentPayload, type ConsumerFacilitator } from '../src/payments/x402.js';
 import { mockFacilitator } from '../src/commerce/simulation.js';
 
 const CAIP2 = 'ccd:4221332d34e1694168c2a0c0b3fd0f27';
@@ -226,7 +226,8 @@ test('06. owner approval then payment succeeds', async () => {
   const pay = await s.skills.invoke(ctx(), 'wallet_request_payment', {
     recipient: RECIPIENT, amountMicroCcd: AMOUNT, context: 'c1', approvalToken: token,
   });
-  eq(pay.ok, true, 'payment executed through the wallet executor');
+  eq(pay.ok, true, 'payment settles (simulated) through the wallet executor');
+  eq((pay as { data: { state: string } }).data.state, 'simulated', 'simulated settle is never reported as executed');
 
   // provider verifies the same bound payload independently
   const parsed = parseProviderChallenge(s.provider.challenge())!;
@@ -480,6 +481,79 @@ test('23. no private key or signing material in any outcome or skill result', as
   for (const blob of [JSON.stringify(outcome), JSON.stringify(status), JSON.stringify(perms)]) {
     notOk(/privateKey|privateKeyDer|seedPhrase|mnemonic|signKey|-----BEGIN/i.test(blob), 'no key material');
   }
+});
+
+
+// ── 10. skills-executor finality ───────────────────────────────────────────
+
+test('24. simulated settle grants with a simulated reason, never a final settled reason', async () => {
+  const s = await buildStack();
+  const payload = {
+    x402Version: 2, accepted: s.requirements,
+    payload: { signedTransaction: { version: 1, header: { sender: SENDER, expiry: 1_000_000_500 } } },
+  };
+  const d = await authorizePayment({
+    facilitator: mockFacilitator('ok'),
+    paymentPayload: payload,
+    requirements: s.requirements,
+    settle: true,
+    nowSeconds: 1_000_000_100,
+  });
+  eq(d.granted, true, 'simulated settle grants the settle step');
+  eq(d.reason, 'settled_simulated', 'simulated reason is explicit');
+  eq(d.simulated, true, 'decision marks simulated');
+  eq(d.receipt!.simulated, true, 'receipt is marked simulated');
+});
+
+test('25. live settle keeps the settled reason', async () => {
+  const s = await buildStack();
+  const txHash = 'b'.repeat(64);
+  const live: ConsumerFacilitator = {
+    async getSupported() { return { kinds: [] }; },
+    async verify() { return { isValid: true, payer: SENDER }; },
+    async settle() { return { success: true, transaction: txHash, network: CAIP2, payer: SENDER }; },
+  };
+  const payload = {
+    x402Version: 2, accepted: s.requirements,
+    payload: { signedTransaction: { version: 1, header: { sender: SENDER, expiry: 1_000_000_500 } } },
+  };
+  const d = await authorizePayment({
+    facilitator: live,
+    paymentPayload: payload,
+    requirements: s.requirements,
+    settle: true,
+    nowSeconds: 1_000_000_100,
+  });
+  eq(d.granted, true, 'live settle grants');
+  eq(d.reason, 'settled', 'live reason stays settled');
+  eq(d.simulated, false, 'decision marks live');
+  eq(d.receipt!.simulated, undefined, 'live receipt is not simulated');
+});
+
+test('26. wallet executor with a finalized chain read reports executed', async () => {
+  const s = await buildStack();
+  const txHash = 'b'.repeat(64);
+  const live: ConsumerFacilitator = {
+    async getSupported() { return { kinds: [] }; },
+    async verify() { return { isValid: true, payer: SENDER }; },
+    async settle() { return { success: true, transaction: txHash, network: CAIP2, payer: SENDER }; },
+  };
+  const payments = createWalletPaymentExecutor({
+    permissions: s.permissions,
+    facilitator: live,
+    chain: s.mkChain({ status: 'finalized', recipient: RECIPIENT, amount: AMOUNT, network: CAIP2, blockHash: 'c'.repeat(64) }),
+    createPaymentPayload: async (reqs: unknown) => ({
+      x402Version: 2, accepted: reqs,
+      payload: { signedTransaction: { version: 1, header: { sender: SENDER, expiry: 1_000_000_500 } } },
+    }) as never,
+    nowSeconds: () => 1_000_000_100,
+  });
+  const skills = new WalletSkills({ wallets: s.mgr, permissions: s.permissions, payments });
+  const r = await skills.invoke(ctx(), 'wallet_request_payment', { recipient: RECIPIENT, amountMicroCcd: AMOUNT, context: 'c' });
+  eq(r.ok, true, 'skill ran');
+  const d = (r as { data: any }).data;
+  eq(d.state, 'executed', 'finalized matching transfer executes');
+  eq(d.receipt.transaction, txHash, 'receipt hash');
 });
 
 // ── runner ───────────────────────────────────────────────────────────────────

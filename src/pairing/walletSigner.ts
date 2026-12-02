@@ -183,7 +183,11 @@ export interface WalletKeyStore {
    */
   isUnlocked?(): boolean;
   /**
-   * Load a signer for the ACTIVE key. Returns null if no key exists.
+   * Load a signer for the ACTIVE key. Returns null only when the store
+   * is unlocked and no key exists for the wallet. A store that reports
+   * locked (`isUnlocked()` false) MUST throw a locked error instead of
+   * returning null — a locked vault must never be misread as an absent
+   * key (see `isUnlocked`).
    *
    * This is a key-material accessor, NOT an authorization decision: it
    * returns the signer regardless of custody status. Signing entry points

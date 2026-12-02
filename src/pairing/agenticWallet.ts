@@ -122,7 +122,9 @@
  *   live (non-revoked) wallet is never silently re-keyed by `provision` —
  *   that would orphan the on-chain account bound to the old key — it fails
  *   closed as `signing_identity_missing` and the owner recovers via
- *   revoke + re-provision or rotate.
+ *   revoke + re-provision or rotate. A locked vault is a different failure
+ *   and is never reported as a missing key: it fails closed as
+ *   `vault_locked` (see `loadSigner`).
  *
  * Revocation is enforced at two layers: this manager sets the wallet status
  * to `revoked` (checked by `signDigest` and readiness), and the key store's
@@ -388,6 +390,24 @@ export class AgenticWalletManager {
     return Math.floor(this.now() / 1000);
   }
 
+  /**
+   * Load the signer for a wallet, distinguishing a locked vault from a
+   * genuinely absent key. Returns `{ signer, locked }`: `locked` is true
+   * only when the store refused with a locked error (or reports locked);
+   * `signer` is null only when the store is unlocked and no key exists.
+   * Any other store error propagates to the caller.
+   */
+  private loadSigner(walletId: string): { signer: WalletSigner | null; locked: boolean } {
+    try {
+      return { signer: this.keyStore.load(walletId), locked: false };
+    } catch (e) {
+      if (vaultErrorCode(e) === 'vault_locked' || this.keyStore.isUnlocked?.() === false) {
+        return { signer: null, locked: true };
+      }
+      throw e;
+    }
+  }
+
   /** Idempotent + concurrency-safe provisioning. */
   async provision(input: ProvisionInput): Promise<ProvisionResult> {
     const { ownerWalletAddress, agentId, network, genesisHash } = input;
@@ -405,7 +425,8 @@ export class AgenticWalletManager {
       });
       const existing = this.store.find(ownerWalletAddress, agentId, network);
       if (existing) {
-        const signer = this.keyStore.load(existing.walletId);
+        const { signer, locked } = this.loadSigner(existing.walletId);
+        if (locked) return { ok: false, reason: 'vault_locked' };
         if (!signer) return { ok: false, reason: 'signing_identity_missing' };
         return { ok: true, wallet: existing, created: false, signer };
       }
@@ -472,7 +493,8 @@ export class AgenticWalletManager {
           }
           return this.reprovision(existing);
         }
-        const signer = this.keyStore.load(existing.walletId);
+        const { signer, locked } = this.loadSigner(existing.walletId);
+        if (locked) return { ok: false, reason: 'vault_locked' };
         if (!signer) return { ok: false, reason: 'signing_identity_missing' };
         return { ok: true, wallet: existing, created: false, signer };
       }
@@ -483,7 +505,8 @@ export class AgenticWalletManager {
       if (!created && this.keyStore.has(walletId)) {
         // key already existed for this id — fine, idempotent
       }
-      const signer = this.keyStore.load(walletId);
+      const { signer, locked } = this.loadSigner(walletId);
+      if (locked) return { ok: false, reason: 'vault_locked' };
       if (!signer) return { ok: false, reason: 'signing_identity_missing' };
 
       const now = this.nowSec();
@@ -1360,7 +1383,8 @@ export class AgenticWalletManager {
   private reprovision(existing: WalletRecord): ProvisionResult {
     this.keyStore.remove(existing.walletId);
     const { publicKeyHex } = this.keyStore.ensure(existing.walletId);
-    const signer = this.keyStore.load(existing.walletId);
+    const { signer, locked } = this.loadSigner(existing.walletId);
+    if (locked) return { ok: false, reason: 'vault_locked' };
     if (!signer) return { ok: false, reason: 'signing_identity_missing' };
     const now = this.nowSec();
     const wallet: WalletRecord = {
@@ -1629,7 +1653,8 @@ export class AgenticWalletManager {
       return { ok: false, reason: 'signing_binding_mismatch' };
     }
 
-    const signer = this.keyStore.load(args.walletId);
+    const { signer, locked } = this.loadSigner(args.walletId);
+    if (locked) return { ok: false, reason: 'vault_locked' };
     if (!signer) return { ok: false, reason: 'signing_identity_missing' };
     const signature = signer.signDigest(args.digest);
     this.store.save(w, 'wallet_signed', `digest=${Buffer.from(args.digest).toString('hex').slice(0, 16)}… params=${JSON.stringify(args.params)}`);

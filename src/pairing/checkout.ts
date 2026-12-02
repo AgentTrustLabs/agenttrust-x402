@@ -32,9 +32,10 @@
  *   - `finalized` — the provider independently confirmed a finalized, matching
  *     transaction on chain. Only this status is a success.
  *   - `pending`   — the facilitator settled and returned a hash, but the
- *     provider's on-chain read did not report it finalized yet. The hash
- *     and explorer link are returned; the payment must be re-checked
- *     (payment detail / Transactions page), never assumed paid.
+ *     provider's on-chain read did not report it finalized yet. No
+ *     transaction hash and no explorer link are returned until the
+ *     chain verification confirms finalization; the payment must be
+ *     re-checked (payment detail / Transactions page), never assumed paid.
  *   - `rejected`  — a definite failure (mismatch, verify/settle rejection,
  *     expired, cancelled, replay). The reservation is released.
  *   - `unknown`   — an ambiguous outcome (settle threw, success without a
@@ -58,6 +59,7 @@ import {
   preflightPaymentPayload,
   type ConsumerFacilitator,
 } from '../payments/x402.js';
+import { agreedPayToProblem } from '../core/walletRoles.js';
 import {
   buildUnsignedAgentPayment,
   createAgentPaymentPayloadFactory,
@@ -108,9 +110,9 @@ export interface CheckoutView {
   createdAt: number;
   /** Unix-milliseconds expiry of the checkout (== tx expiry). */
   expiresAt: number;
-  /** Settlement transaction hash, once the facilitator returned one. */
+  /** Settlement transaction hash, only once chain verification confirmed finalization. Never set from a settle hash alone. */
   transaction?: string;
-  /** Explorer URL for the settlement transaction, when derivable. */
+  /** Explorer URL for the settlement transaction, only once chain verification confirmed finalization of a non-simulated settlement. */
   explorerUrl?: string;
   blockHash?: string;
   /** Failure reason, when the status is rejected, unknown, or expired. */
@@ -347,6 +349,16 @@ export function createCheckoutService(opts: CheckoutServiceOptions): CheckoutSer
     }
   }
 
+  /**
+   * Drop any settlement hash / explorer link from the record. A checkout
+   * that did not reach chain-confirmed finalization must not present a
+   * settle hash as a chain transaction or link to it.
+   */
+  function clearSettlement(record: InternalCheckout): void {
+    record.transaction = undefined;
+    record.explorerUrl = undefined;
+  }
+
   async function prepare(input: {
     agentId: string;
     ownerWalletAddress: string;
@@ -390,6 +402,12 @@ export function createCheckoutService(opts: CheckoutServiceOptions): CheckoutSer
     let dedicatedProvider = false;
     if (hasExplicitTerms) {
       if (!isValidAddress(input.payTo)) return { ok: false, reason: 'invalid payTo' };
+      // An explicit caller-supplied recipient must be the agreed
+      // provider recipient, not merely a well-formed address: a valid
+      // address nobody agreed would otherwise route a real payment
+      // to the wrong account.
+      const explicitPayToProblem = agreedPayToProblem(input.payTo);
+      if (explicitPayToProblem !== null) return { ok: false, reason: `invalid payTo: ${explicitPayToProblem}` };
       if (typeof input.amountMicroCcd !== 'string' || !/^\d+$/.test(input.amountMicroCcd) || BigInt(input.amountMicroCcd) <= 0n) {
         return { ok: false, reason: 'invalid amountMicroCcd' };
       }
@@ -419,6 +437,11 @@ export function createCheckoutService(opts: CheckoutServiceOptions): CheckoutSer
       // enforces. A caller cannot prepare a checkout for other terms.
       requirements = challenge.requirements;
       resourceUrl = challenge.resourceUrl;
+      // The challenge recipient must be the agreed provider recipient:
+      // the launcher guard covers the configured value, but a challenge
+      // naming any other account must still fail closed here.
+      const challengePayToProblem = agreedPayToProblem(requirements.payTo);
+      if (challengePayToProblem !== null) return { ok: false, reason: `invalid payTo: ${challengePayToProblem}` };
     }
 
     // Readiness BEFORE any reservation or nonce fetch: a not-ready wallet
@@ -614,12 +637,15 @@ export function createCheckoutService(opts: CheckoutServiceOptions): CheckoutSer
       const ambiguous = isAmbiguousReason(decision.reason);
       record.status = ambiguous ? 'unknown' : 'rejected';
       record.reason = decision.reason;
+      clearSettlement(record);
       return { ok: false, status: record.status, reason: decision.reason, checkout: publicView(record) };
     }
     const txHash = decision.receipt!.transaction;
-    const explorer = explorerUrl(record.network, txHash);
-    record.transaction = txHash;
-    if (explorer) record.explorerUrl = explorer;
+    // A settle hash is not a chain transaction: the hash and any explorer
+    // link are attached only below, after the independent chain
+    // verification confirms finalization — and never for a simulated
+    // settlement, whose hash was derived locally and can never exist
+    // on chain.
 
     // Independent chain verification — the facilitator's word is not
     // enough. A hash that is not finalized is `pending`, never success;
@@ -646,6 +672,7 @@ export function createCheckoutService(opts: CheckoutServiceOptions): CheckoutSer
       record.confirming = false;
       record.status = 'unknown';
       record.reason = 'on-chain verification unavailable';
+      clearSettlement(record);
       return { ok: false, status: 'unknown', reason: record.reason, checkout: publicView(record) };
     }
     record.confirming = false;
@@ -655,6 +682,18 @@ export function createCheckoutService(opts: CheckoutServiceOptions): CheckoutSer
       // payment the chain never confirmed never counts as spent.
       record.onSettleSuccess(record.reservationId);
       record.status = 'finalized';
+      // The hash becomes the checkout's chain transaction only now, and
+      // only for a non-simulated settlement: a simulated hash was
+      // derived locally, never submitted, so it must never be presented
+      // as a chain transaction or given an explorer link — even when the
+      // chain read reports finalized.
+      const simulated = decision.receipt!.simulated === true;
+      let explorer: string | undefined;
+      if (!simulated) {
+        record.transaction = txHash;
+        explorer = explorerUrl(record.network, txHash);
+        if (explorer) record.explorerUrl = explorer;
+      }
       const payment = (outcome.body as { payment?: Record<string, unknown> }).payment ?? {};
       record.blockHash = typeof payment['blockHash'] === 'string' ? (payment['blockHash'] as string) : undefined;
       return {
@@ -685,15 +724,18 @@ export function createCheckoutService(opts: CheckoutServiceOptions): CheckoutSer
         record.onSettleFail(record.reservationId);
         record.status = 'rejected';
         record.reason = 'transaction rejected on chain';
+        clearSettlement(record);
         return { ok: false, status: 'rejected', reason: record.reason, checkout: publicView(record) };
       }
       record.status = 'pending';
       record.reason = 'transaction not finalized';
+      clearSettlement(record);
       return { ok: false, status: 'pending', reason: record.reason, checkout: publicView(record) };
     }
     if (outcome.status === 503) {
       record.status = 'unknown';
       record.reason = 'on-chain verification unavailable';
+      clearSettlement(record);
       return { ok: false, status: 'unknown', reason: record.reason, checkout: publicView(record) };
     }
     if (outcome.status === 409) {
@@ -703,6 +745,7 @@ export function createCheckoutService(opts: CheckoutServiceOptions): CheckoutSer
       record.onSettleSuccess(record.reservationId);
       record.status = 'rejected';
       record.reason = 'payment already consumed';
+      clearSettlement(record);
       return { ok: false, status: 'rejected', reason: record.reason, checkout: publicView(record) };
     }
     const body = outcome.body as Record<string, unknown>;
@@ -711,6 +754,7 @@ export function createCheckoutService(opts: CheckoutServiceOptions): CheckoutSer
     record.onSettleFail(record.reservationId);
     record.status = 'rejected';
     record.reason = `provider rejected: ${String(body['error'] ?? body['reason'] ?? outcome.reason)}`;
+    clearSettlement(record);
     return { ok: false, status: 'rejected', reason: record.reason, checkout: publicView(record) };
   }
 

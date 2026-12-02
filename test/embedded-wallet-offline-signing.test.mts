@@ -257,7 +257,7 @@ test('04. a locked vault refuses signing: nothing is signed, payload refused', a
     s.vault.lock();
     const built = await s.factory(s.requirements, s.agent);
     eq(built.ok, false, 'payload refused while the vault is locked');
-    eq((built as { reason: string }).reason, 'signing_identity_missing', 'reason');
+    eq((built as { reason: string }).reason, 'vault_locked', 'locked vault reports vault_locked, never a missing key');
     eq(s.mgr.events(s.walletId).filter((e) => e.event === 'wallet_signed').length, 0, 'nothing signed');
   } finally {
     s.cleanup();

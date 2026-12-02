@@ -331,6 +331,14 @@ export interface AccessDecision {
   granted: boolean;
   receipt: PaymentReceipt | null;
   reason: string;
+  /**
+   * True when the facilitator that settled declares itself simulated
+   * (no chain transaction exists). Mirrors `receipt.simulated` so a
+   * caller can tell a simulated settle from a live one without
+   * parsing `reason`. `granted` never means chain-final: it only
+   * means the facilitator settle succeeded and returned a hash.
+   */
+  simulated?: boolean;
   /** Facilitor responses kept verbatim for auditability. */
   verify?: VerifyResponse;
   settle?: SettleResponse;
@@ -340,6 +348,14 @@ export interface AccessDecision {
  * Full paid-access gate: preflight → facilitator verify → facilitator settle →
  * receipt. Access is granted only when settlement reports success AND returns a
  * transaction hash. Any failure path returns granted=false.
+ *
+ * `granted` is a settle outcome, not a finality claim: it means the
+ * facilitator accepted the settlement, which a simulated facilitator
+ * does without touching a chain. A simulated settle grants with
+ * reason `'settled_simulated'` and `simulated: true`; only a live
+ * settle grants with reason `'settled'`. No caller may treat
+ * `granted` as proof the payment is on chain — that needs an
+ * independent chain read of the receipt hash.
  *
  * `settle` is a separate flag so a verify-only dry run is possible without ever
  * invoking the settlement interface.
@@ -475,7 +491,9 @@ export async function authorizePayment(opts: {
   // never touched a chain, so its "success" must not record spending:
   // the reservation is retained (capacity stays held) until a chain
   // read confirms the payment, and the receipt is marked simulated
-  // with no explorer URL.
+  // with no explorer URL. The reason names the simulated case
+  // explicitly so a simulated grant can never be read as a final
+  // settlement from `granted` + `reason` alone.
   const simulated = opts.facilitator.simulated === true;
   if (reservationId) {
     if (simulated && opts.onAmbiguous) opts.onAmbiguous(reservationId);
@@ -484,7 +502,8 @@ export async function authorizePayment(opts: {
   return {
     granted: true,
     receipt: buildReceipt(settle, requirements, opts.audit, { simulated }),
-    reason: 'settled',
+    reason: simulated ? 'settled_simulated' : 'settled',
+    simulated,
     verify,
     settle,
   };

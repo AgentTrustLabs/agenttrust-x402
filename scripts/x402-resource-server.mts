@@ -90,6 +90,17 @@
  *                                   `verifySettleTokenAccepted`).
  *   AGENTTRUST_X402_PAY_TO          default 3dX7PEbUkmarXKhPo6HwRK6YWZtmAgJdDRt5UELd7k63AsUwUB
  *                                   (recipient of both verified live payments)
+ *                                   In real mode the startup guard refuses
+ *                                   that default: the effective recipient
+ *                                   (env value, or the registry record's
+ *                                   advertised recipient when the service
+ *                                   is discoverable) must be the agreed
+ *                                   provider recipient, or the server does
+ *                                   not start. Set the variable explicitly.
+ *                                   In mock mode only an explicitly set
+ *                                   value is checked — the mock chain
+ *                                   never reports a finalization, so no
+ *                                   real settlement can occur there.
  *   AGENTTRUST_X402_AMOUNT          default 1 (microCCD)
  *   AGENTTRUST_X402_RESOURCE_PATH   default /protected
  *   AGENTTRUST_X402_PUBLIC_URL      optional: the public URL of this resource,
@@ -155,6 +166,7 @@ import type { PaymentRequirements } from '@x402/core/types';
 import { createServiceRegistry, buildServicePaymentRequirements, isDiscoverable } from '../src/discovery/registry.js';
 import { SqliteServiceStore } from '../src/discovery/store.js';
 import { AGENTTRUST_SERVICE_ID, agenttrustServiceResource } from '../src/discovery/firstProvider.js';
+import { assertAgreedPayTo } from '../src/core/walletRoles.js';
 import { parseCorsOrigins } from '../src/x402/cors.js';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
@@ -222,6 +234,15 @@ async function main(): Promise<void> {
     ? resolveSettleToken(process.env.AGENTTRUST_FACILITATOR_SETTLE_TOKEN, 'real')
     : resolveSettleToken(process.env.AGENTTRUST_FACILITATOR_SETTLE_TOKEN, 'mock');
   if (mode === 'real') console.log('facilitator settle token: configured (real mode)');
+  // Payment-recipient guard for mock mode: an explicitly configured
+  // payTo is checked even though mock mode settles nothing — a wrong
+  // explicit value is a configuration error in any mode. An unset
+  // value keeps the launcher's literal for the test-only 402
+  // challenge, because the mock chain verifier never reports a
+  // finalization and no real payment can be routed to it.
+  if (mode === 'mock' && process.env.AGENTTRUST_X402_PAY_TO !== undefined) {
+    assertAgreedPayTo(process.env.AGENTTRUST_X402_PAY_TO);
+  }
 
   // 0b. Discovery registry (persistent SQLite, same file the operator CLI
   // writes to). Opened before the provider is built so the provider's
@@ -339,6 +360,18 @@ async function main(): Promise<void> {
     chain = createMockChainVerifier();
     feePayerLog = '(none — mock mode)';
   }
+
+  // Payment-recipient guard (real mode only), on the effective
+  // requirements — not just the env value: when the first-provider
+  // service is discoverable the requirement comes from its registry
+  // record, whose advertised recipient may differ from the env value.
+  // Runs after the facilitator/token/chain checks, so those refusals
+  // keep their existing messages and exit codes, and before the
+  // provider is built or any route is served, so a refused
+  // configuration never issues a 402 challenge naming an unagreed
+  // recipient. Throws → main's catch exits 1. The guard never rewrites
+  // the recipient and never supplies a fallback.
+  if (mode === 'real') assertAgreedPayTo(requirements.payTo);
 
   // 3. Provider. The feePayer (real mode) comes from the facilitator's own
   // announcement, never from local configuration. `resourceUrl` was resolved

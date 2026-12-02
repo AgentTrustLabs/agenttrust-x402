@@ -65,3 +65,35 @@ export function providerPayToProblem(payTo: unknown): string | null {
   if (isSameAccount(payTo, RETIRED_HISTORICAL_PAY_TO)) return 'provider payTo is the retired historical payTo';
   return null;
 }
+
+/**
+ * Fail-closed check for a configured provider payTo: the value must be
+ * the single agreed provider recipient, not merely a well-formed address
+ * in no forbidden role.
+ *
+ * The role check above is not enough on its own: it rejects the owner,
+ * the sponsor, and the retired recipient, but it accepts any other
+ * well-formed address, so a launcher literal that names a different
+ * account would pass it. The comparison against PROVIDER_PAY_TO is the
+ * deciding check. A launcher that serves payments to two different
+ * recipients depending on which process answers, or to a recipient
+ * nobody agreed, can silently route a real payment to the wrong
+ * account; this guard refuses that configuration instead of rewriting
+ * it. It never changes an address and never supplies a fallback: an
+ * absent, mismatched, or wrong-role value is a startup refusal, and
+ * the operator fixes it by setting AGENTTRUST_X402_PAY_TO explicitly.
+ */
+export function agreedPayToProblem(payTo: unknown): string | null {
+  const roleProblem = providerPayToProblem(payTo);
+  if (roleProblem !== null) return roleProblem;
+  if (!isSameAccount(payTo, PROVIDER_PAY_TO)) return 'provider payTo does not match the agreed provider recipient';
+  return null;
+}
+
+/** Throwing form of `agreedPayToProblem`, for launcher startup guards. */
+export function assertAgreedPayTo(payTo: unknown): void {
+  const problem = agreedPayToProblem(payTo);
+  if (problem !== null) {
+    throw new Error(`refusing to start: ${problem} — set AGENTTRUST_X402_PAY_TO to the agreed provider recipient`);
+  }
+}

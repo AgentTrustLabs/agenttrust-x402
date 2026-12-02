@@ -167,8 +167,8 @@ test('09. vault store: unlock, stage, provision, sign, lock', () => {
   try {
     const store = new VaultKeyStore(root);
     const k = derivedKey();
-    // Locked: load returns null, ensure refuses.
-    eq(store.load('w_test'), null, 'locked load is null');
+    // Locked: load throws vault_locked, ensure refuses.
+    throwsCode(() => store.load('w_test'), 'vault_locked', 'locked load throws vault_locked, never null');
     eq(store.isUnlocked(), false, 'starts locked');
     throwsCode(() => store.stageDerivedKey('w_test', k.seed, k.publicKeyHex), 'vault_locked', 'staging while locked refused');
     store.unlock(PASS);
@@ -195,10 +195,10 @@ test('09. vault store: unlock, stage, provision, sign, lock', () => {
     const sigHex = (sig[0] as Record<string, unknown>)['0'] as string;
     const pubDer = Buffer.concat([Buffer.from('302a300506032b6570032100', 'hex'), Buffer.from(k.publicKeyHex, 'hex')]);
     ok(edVerify(null, digest, createPublicKey({ key: pubDer, format: 'der', type: 'spki' }), Buffer.from(sigHex, 'hex')), 'store signature verifies');
-    // Lock wipes: load returns null afterwards.
+    // Lock wipes: load throws vault_locked afterwards.
     store.lock();
     eq(store.isUnlocked(), false, 'locked again');
-    eq(store.load('w_test'), null, 'load after lock is null');
+    throwsCode(() => store.load('w_test'), 'vault_locked', 'load after lock throws vault_locked');
     // Unlock again: the vault file still opens.
     store.unlock(PASS);
     ok(store.load('w_test') !== null, 're-unlock loads the signer');
@@ -340,7 +340,31 @@ test('16. idle lock: lockIfIdle locks only after the TTL', async () => {
     await new Promise((r) => setTimeout(r, 2500));
     eq(store.lockIfIdle(1), true, 'idle past TTL locks');
     eq(store.isUnlocked(), false, 'locked after idle timeout');
-    eq(store.load('w_test'), null, 'load after idle lock is null');
+    throwsCode(() => store.load('w_test'), 'vault_locked', 'load after idle lock throws vault_locked');
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('17. locked vault: load and ensure throw vault_locked, never report a missing key', () => {
+  const root = tmpRoot();
+  try {
+    const store = new VaultKeyStore(root);
+    const k = derivedKey();
+    // Locked with nothing provisioned: load throws — it never returns null for a locked vault.
+    throwsCode(() => store.load('w_test'), 'vault_locked', 'locked load throws vault_locked');
+    // Locked with nothing staged: ensure reports the lock, not a missing staged key.
+    throwsCode(() => store.ensure('w_test'), 'vault_locked', 'locked ensure throws vault_locked, not vault_no_staged_key');
+    // Unlocked but absent: null still means "no key", never "locked".
+    store.unlock(PASS);
+    eq(store.load('w_test'), null, 'unlocked load of an absent key is null');
+    throwsCode(() => store.ensure('w_test'), 'vault_no_staged_key', 'unlocked ensure without a staged key still reports vault_no_staged_key');
+    // Locked with a key on disk: both calls still throw vault_locked.
+    store.stageNextKey(k.seed, k.publicKeyHex);
+    store.ensure('w_test');
+    store.lock();
+    throwsCode(() => store.load('w_test'), 'vault_locked', 'locked load of a stored key throws vault_locked');
+    throwsCode(() => store.ensure('w_test'), 'vault_locked', 'locked ensure of a stored key throws vault_locked');
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
