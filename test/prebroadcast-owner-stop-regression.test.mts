@@ -124,9 +124,11 @@ const ppidOf = (pid: number): number => {
   }
 };
 
-/** PIDs whose cmdline contains `needle` — read-only /proc scan, used
- *  ONLY to prove no straggler of this fixture survives (never a kill
- *  selector: every kill below goes through a verified exact PID). */
+/** PIDs whose cmdline contains `needle` — read-only /proc scan. The
+ *  11d check uses it to prove no straggler of this fixture survives;
+ *  the start-failure sweep uses it to find late-born orphans, but a
+ *  kill only follows a per-PID verification (cmdline must contain the
+ *  fixture's unique base) — never a pattern kill. */
 const scanPidsWithCmdline = (needle: string): number[] => {
   const out: number[] = [];
   for (const name of readdirSync('/proc')) {
@@ -293,6 +295,28 @@ const startPrebroadcastOwnerFixture = async (
   if (!ready) {
     // Best-effort stop of the live-but-never-ready chain, then throw.
     try { await stopSpawnedOwner(proc, { expect: OWNER_SCRIPT }); } catch { /* best-effort */ }
+    // Late-born orphans: the stop snapshots once, so a launcher that
+    // forks its successor after the snapshot but before its signal
+    // leaves an orphan the stop cannot see (no group signal, and a
+    // dead parent does not kill its children). Sweep this fixture's
+    // own unique base path for a bounded settle window and kill any
+    // straggler by verified exact PID — the cmdline must contain
+    // this fixture's mkdtemp-unique base, which only this fixture's
+    // spawn command carries, so the kill is targeted, never a
+    // pattern kill. The 11d check below then asserts the final state.
+    for (let i = 0; i < 10; i++) {
+      const stragglers = scanPidsWithCmdline(base);
+      if (stragglers.length === 0) break;
+      for (const pid of stragglers) {
+        if (!isAlive(pid)) continue;
+        if (!cmdlineOf(pid).includes(base)) continue;
+        try {
+          if (uidOf(pid) === process.getuid()) process.kill(pid, 'SIGKILL');
+          else spawnSync('sudo', ['-n', 'kill', '-KILL', String(pid)], { stdio: 'ignore' });
+        } catch { /* already dead */ }
+      }
+      await sleep(200);
+    }
     const after = snapshotTree(proc.pid as number);
     trackSnapshot(after);
     const err = new Error(`Prebroadcast fixture failed to start (${tag}): ${stderr.trim().split('\n').slice(-5).join(' | ')}`);

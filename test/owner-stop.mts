@@ -83,6 +83,28 @@
  * with the PID and branch in `ambiguousDetail`. The `now === null`
  * branch never fired in 44 instrumented stops and stays ambiguous.
  *
+ * v3.2: a stop can also report `ambiguous:true` when a mid-chain PID
+ * legitimately changes identity between the snapshot and its signal
+ * (its launcher execs to the next stage, so cmdline/exe change while
+ * it stays the same process and descendant), and a stop can leave a
+ * survivor when a launcher forks its successor after the snapshot but
+ * before its signal (the successor is never in the snapshot and its
+ * dead parent cannot kill it — there is no group signal). Both are
+ * the same shape: the chain mutates while the stop runs, and a single
+ * point-in-time snapshot goes stale. The helper now closes over that
+ * mutation instead of trusting the snapshot: (a) before signalling a
+ * PID it reads that PID's live children and enqueues any newborn
+ * (proven a tree member by the kernel children file, and by the
+ * identity marker when one is given); (b) when a re-verification
+ * fails for a non-exiting PID it re-walks the tree from the live
+ * root — a PID still reachable is still a tree member (same process,
+ * new image) and is signalled with its fresh identity; a PID no
+ * longer reachable stays ambiguous and is never signalled. A
+ * reparented PID is still never signalled: its parentage is gone, so
+ * membership cannot be proven. A mismatch that stays ambiguous now
+ * records which identity fields differed, so a recurrence can be
+ * attributed without re-running.
+ *
  * Liveness is /proc existence, never signal 0 (see the v2 note above).
  *
  * Dead-handle note: if the handle already exited when stop is called,
@@ -233,6 +255,24 @@ export const identityMatches = (now: ProcIdentity, was: ProcIdentity): boolean =
   if (now.uid !== was.uid) return false;
   if (now.pgrp !== was.pgrp) return false;
   return true;
+};
+
+/**
+ * Names of the identity fields that differ between two readings of
+ * one PID (pid, cmdline, exe, ppid, uid, pgrp), in that order.
+ * Diagnostic only: it tells a later reader WHICH field changed when
+ * a re-verification fails, without recording any value. Pure; the
+ * 07g comparator checks cover it.
+ */
+export const diffIdentityFields = (now: ProcIdentity, was: ProcIdentity): string[] => {
+  const out: string[] = [];
+  if (now.pid !== was.pid) out.push('pid');
+  if (now.cmdline !== was.cmdline) out.push('cmdline');
+  if (now.exe !== was.exe) out.push('exe');
+  if (now.ppid !== was.ppid) out.push('ppid');
+  if (now.uid !== was.uid) out.push('uid');
+  if (now.pgrp !== was.pgrp) out.push('pgrp');
+  return out;
 };
 
 /**
@@ -464,50 +504,160 @@ export const stopSpawnedOwner = async (
 
   const runnerUid = process.getuid();
 
+  /**
+   * Re-verification of one snapshot PID immediately before its signal,
+   * with two fallbacks for a chain that mutates while the stop runs.
+   * Returns the identity to signal with, or a reason to skip:
+   *   - 'gone': the process is dead (absent from a fresh tree walk
+   *     and from /proc); skipped silently — the tree-dead wait
+   *     confirms the death.
+   *   - 'exiting': already exiting (empty cmdline, state Z or R);
+   *     recorded in `exitedDuringStop`, never signalled.
+   *   - 'ambiguous': identity changed and membership could not be
+   *     re-proven; recorded with the differing fields, never signalled.
+   * A PID still reachable from the live root is still a tree member
+   * (same process, new image after an exec) and is signalled with its
+   * fresh identity; the snapshot is updated so the escalation pass
+   * uses the fresh identity too. A PID no longer reachable from the
+   * root (reparented or reused) stays ambiguous.
+   */
+  const reverify = (
+    pid: number,
+    where: 'deliver' | 'root',
+  ): { ok: true; ident: ProcIdentity } | { ok: false; reason: 'gone' | 'exiting' | 'ambiguous'; detail: string } => {
+    const was = snapshot.get(pid) as ProcIdentity;
+    if (!isAlive(pid)) return { ok: false, reason: 'gone', detail: '' };
+    let now = procIdentity(pid);
+    if (now === null) {
+      // Raced with exit, or a transient read failure: re-walk the
+      // tree from the live root to tell the two apart.
+      const fresh = snapshotTree(rootPid);
+      const freshIdent = fresh.get(pid);
+      if (freshIdent === undefined) {
+        return isAlive(pid)
+          ? { ok: false, reason: 'ambiguous', detail: `${where}:${pid}:identity-unreadable` }
+          : { ok: false, reason: 'gone', detail: '' };
+      }
+      now = freshIdent;
+    }
+    if (identityMatches(now, was)) return { ok: true, ident: now };
+    if (isExiting(now)) return { ok: false, reason: 'exiting', detail: '' };
+    // Benign mutation? A PID still reachable from the live root is
+    // still a tree member — its launcher exec'd to the next stage.
+    const fresh = snapshotTree(rootPid);
+    const freshIdent = fresh.get(pid);
+    if (freshIdent !== undefined) {
+      snapshot.set(pid, freshIdent);
+      return { ok: true, ident: freshIdent };
+    }
+    if (!isAlive(pid)) return { ok: false, reason: 'gone', detail: '' };
+    return {
+      ok: false,
+      reason: 'ambiguous',
+      detail: `${where}:${pid}:identity-changed:${diffIdentityFields(now, was).join(',')}`,
+    };
+  };
+
+  /** Deliver one signal to an already re-verified PID. */
+  const signalVerified = (pid: number, ident: ProcIdentity, signal: 'SIGTERM' | 'SIGKILL'): void => {
+    if (ident.uid === runnerUid) {
+      const outcome = signalDirect(pid, signal);
+      if (outcome === 'ok') result.signaledDirect.push(pid);
+      else if (outcome === 'failed') {
+        result.directKillFailed.push(pid);
+        result.ambiguous = true;
+      }
+      // 'esrch': raced with exit; the target is dead, nothing to do.
+    } else if (signalViaSudo(pid, signal)) {
+      result.signaledViaSudo.push(pid);
+    } else {
+      result.sudoKillFailed.push(pid);
+    }
+  };
+
   // 2. Exact-PID delivery to verified descendants, DEEPEST FIRST
   //    (reverse BFS order: a child's parent is still alive — and its
   //    ppid therefore still matches the snapshot — when the child is
   //    signalled). Each target is re-verified immediately before its
-  //    signal; any identity change fails safe with NO signal to it.
-  //    Same-UID targets go direct; foreign-UID targets go through the
-  //    privileged per-PID path. The root handle is signalled separately
-  //    (step 3), never as part of this loop.
+  //    signal (see reverify); any identity change that cannot be
+  //    re-proven fails safe with NO signal to it. Before signalling
+  //    a PID, its live children are read: a launcher can fork its
+  //    successor after the snapshot, and that newborn — proven a
+  //    member by the kernel children file, and by the identity marker
+  //    when one is given — is enqueued ahead of its parent so it is
+  //    signalled first. Same-UID targets go direct; foreign-UID
+  //    targets go through the privileged per-PID path. The root
+  //    handle is signalled separately (step 3), never as part of
+  //    this loop. The worklist is bounded: a chain that keeps forking
+  //    is reported ambiguous instead of looping forever.
   const deliver = (signal: 'SIGTERM' | 'SIGKILL'): void => {
-    const pids = [...snapshot.keys()].reverse();
-    for (const pid of pids) {
-      if (pid === rootPid) continue;
-      if (!isAlive(pid)) continue;
-      const now = procIdentity(pid);
-      const was = snapshot.get(pid) as ProcIdentity;
-      if (now === null) {
-        result.ambiguous = true;
-        result.ambiguousDetail.push(`deliver:${pid}:identity-unreadable`);
-        continue;
-      }
-      if (!identityMatches(now, was)) {
-        // Already exiting (empty cmdline, state Z or R) — never
-        // signalled, but not ambiguous; any other mismatch stays
-        // ambiguous and is recorded with the PID and branch.
-        if (isExiting(now)) {
-          result.exitedDuringStop.push(pid);
+    const queue: number[] = [...snapshot.keys()].reverse();
+    const done = new Set<number>();
+    let discovered = 0;
+    const MAX_DISCOVERED = 64;
+    let iterations = 0;
+    const MAX_ITERATIONS = 1024;
+    while (queue.length > 0 && iterations < MAX_ITERATIONS) {
+      iterations++;
+      const pid = queue.shift() as number;
+      if (pid === rootPid || done.has(pid)) continue;
+      // Just-in-time newborn discovery: read this PID's live
+      // children now; any child not yet in the snapshot was born
+      // after the snapshot and must be signalled before its parent.
+      let deferred = false;
+      for (const child of childrenOf(pid)) {
+        if (snapshot.has(child) || done.has(child) || queue.includes(child)) continue;
+        if (discovered >= MAX_DISCOVERED) {
+          result.ambiguous = true;
+          result.ambiguousDetail.push(`deliver:${pid}:newborn-bound`);
+          done.add(child);
           continue;
         }
-        result.ambiguous = true;
-        result.ambiguousDetail.push(`deliver:${pid}:identity-changed`);
+        const cIdent = procIdentity(child);
+        if (cIdent === null) continue; // raced with exit; not a member to signal
+        if (cIdent.cmdline === '') {
+          if (isExiting(cIdent)) {
+            result.exitedDuringStop.push(child);
+          } else {
+            result.ambiguous = true;
+            result.ambiguousDetail.push(`deliver:${child}:identity-unreadable`);
+          }
+          done.add(child);
+          continue;
+        }
+        if (options.expect !== undefined && !cIdent.cmdline.includes(options.expect)) {
+          result.ambiguous = true;
+          result.ambiguousDetail.push(`deliver:${child}:identity-unverified`);
+          done.add(child);
+          continue;
+        }
+        snapshot.set(child, cIdent);
+        result.targets.push(child);
+        discovered++;
+        queue.unshift(child);
+        deferred = true;
+      }
+      if (deferred) {
+        // Newborns go first (deepest first); revisit this PID after them.
+        queue.push(pid);
         continue;
       }
-      if (now.uid === runnerUid) {
-        const outcome = signalDirect(pid, signal);
-        if (outcome === 'ok') result.signaledDirect.push(pid);
-        else if (outcome === 'failed') {
-          result.directKillFailed.push(pid);
+      done.add(pid);
+      const r = reverify(pid, 'deliver');
+      if (!r.ok) {
+        if (r.reason === 'exiting') result.exitedDuringStop.push(pid);
+        else if (r.reason === 'ambiguous') {
           result.ambiguous = true;
+          result.ambiguousDetail.push(r.detail);
         }
-        // 'esrch': raced with exit; the target is dead, nothing to do.
-      } else {
-        if (signalViaSudo(pid, signal)) result.signaledViaSudo.push(pid);
-        else result.sudoKillFailed.push(pid);
+        // 'gone': silently skipped — the process is dead.
+        continue;
       }
+      signalVerified(pid, r.ident, signal);
+    }
+    if (queue.length > 0) {
+      result.ambiguous = true;
+      result.ambiguousDetail.push('deliver:tree:discovery-bound');
     }
   };
 
@@ -516,22 +666,14 @@ export const stopSpawnedOwner = async (
   //    (same-UID sudo process) — it is NOT a group signal.
   const signalRoot = (signal: 'SIGTERM' | 'SIGKILL'): void => {
     if (!isAlive(rootPid)) return;
-    const now = procIdentity(rootPid);
-    const was = snapshot.get(rootPid) as ProcIdentity;
-    if (now === null) {
-      result.ambiguous = true;
-      result.ambiguousDetail.push(`root:${rootPid}:identity-unreadable`);
-      return;
-    }
-    if (!identityMatches(now, was)) {
-      // See deliver() — already-exiting root is recorded, not
-      // ambiguous; any other mismatch stays ambiguous.
-      if (isExiting(now)) {
-        result.exitedDuringStop.push(rootPid);
-        return;
+    const r = reverify(rootPid, 'root');
+    if (!r.ok) {
+      if (r.reason === 'exiting') result.exitedDuringStop.push(rootPid);
+      else if (r.reason === 'ambiguous') {
+        result.ambiguous = true;
+        result.ambiguousDetail.push(r.detail);
       }
-      result.ambiguous = true;
-      result.ambiguousDetail.push(`root:${rootPid}:identity-changed`);
+      // 'gone': silently skipped — the handle is dead.
       return;
     }
     try {

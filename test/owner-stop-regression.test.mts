@@ -80,7 +80,7 @@ import { createServer, connect } from 'node:net';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { stopSpawnedOwner, isAlive, processGroupId, snapshotTree, identityMatches } from './owner-stop.mts';
+import { stopSpawnedOwner, isAlive, processGroupId, snapshotTree, identityMatches, diffIdentityFields } from './owner-stop.mts';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -596,6 +596,10 @@ if (!sudoChainAvailable) {
   check('07g-f. changed pgrp is rejected', !identityMatches({ ...base, pgrp: 999 }, base), 'pgrp differs');
   check('07g-g. changed pid is rejected', !identityMatches({ ...base, pid: 1235 }, base), 'pid differs');
   check('07g-h. empty cmdline never matches (unverifiable target)', !identityMatches({ ...base, cmdline: '' }, base), 'cmdline unreadable');
+  check('07g-i. diffIdentityFields: identical identity differs in nothing', diffIdentityFields({ ...base }, base).length === 0, 'no diff');
+  check('07g-j. diffIdentityFields: changed cmdline is named', diffIdentityFields({ ...base, cmdline: 'node /x/other.mts OSREG' }, base).join(',') === 'cmdline', 'cmdline');
+  check('07g-k. diffIdentityFields: changed exe and ppid are both named', diffIdentityFields({ ...base, exe: '/usr/bin/node', ppid: 1 }, base).join(',') === 'exe,ppid', 'exe,ppid');
+  check('07g-l. diffIdentityFields: changed uid and pgrp are both named', diffIdentityFields({ ...base, uid: 1001, pgrp: 999 }, base).join(',') === 'uid,pgrp', 'uid,pgrp');
 }
 
 // 07h. Already-exiting PID: a mid-chain PID that is already exiting when its turn comes
