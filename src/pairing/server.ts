@@ -23,6 +23,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { AccountInfo } from '@concordium/web-sdk';
 import { AccountAddress } from '@concordium/web-sdk';
 import { PairingStore, verifyOwnership, type AgentIdentityVerification } from './pairing.js';
+import type { SessionManager, SessionRecord } from './sessions.js';
 import { createWalletChallenge } from './agenticWallet.js';
 import { microCcdToCcd } from '../payments/x402.js';
 import { OWNER_PRIMARY_WALLET } from '../core/walletRoles.js';
@@ -57,6 +58,14 @@ const challengeCache = new Map<string, ReturnType<typeof createWalletChallenge>>
 export interface PairingServerDeps {
   store: PairingStore;
   session: WalletSession;
+  /**
+   * Bearer-session manager. Optional; when absent, /api/pair returns
+   * no session, GET /api/session and POST /api/session/revoke fail closed
+   * with `session_unavailable`, and unlink/disconnect clear only the
+   * in-memory WalletSession view. The production launcher wires
+   * `stores.sessions` (SQLite-backed, durable).
+   */
+  sessions?: SessionManager;
   /**
    * Read-only account lookup. Return `null` when the account does not exist.
    * Throwing is a node/RPC failure and is reported as such.
@@ -167,6 +176,38 @@ function validId(value: unknown): value is string {
   return typeof value === 'string' && /^[0-9a-f]{64}$/i.test(value);
 }
 
+/**
+ * Read a `Bearer <id>.<secret>` token from the Authorization header.
+ * Header only — a token in a query param or body is never accepted, so a
+ * bearer credential can never leak into a URL, a log line, or a referrer.
+ */
+function bearerToken(req: IncomingMessage): string | null {
+  const header = req.headers.authorization;
+  if (typeof header !== 'string') return null;
+  const match = /^Bearer\s+(.+)$/i.exec(header.trim());
+  return match ? (match[1] as string).trim() : null;
+}
+
+/**
+ * Public session view for GET /api/session: the exact fields the dashboard
+ * validates (`wallet-connect.mjs`), and nothing else. The record's
+ * `secretHash` is never serialised — it is not a field the client needs
+ * and it must never cross the wire.
+ */
+function publicSession(session: SessionRecord, nowSec: number) {
+  return {
+    id: session.id,
+    walletAddress: session.walletAddress,
+    agentId: session.agentId,
+    network: session.network,
+    pairingId: session.pairingId,
+    status: session.status,
+    createdAt: session.createdAt,
+    expiresAt: session.expiresAt,
+    remainingSeconds: Math.max(0, session.expiresAt - nowSec),
+  };
+}
+
 /** Resolve the signing context for a session id (per-session registry, else the single context). */
 function agentWalletContextFor(
   deps: PairingServerDeps,
@@ -219,6 +260,32 @@ export function createPairingHandler(
 
 function createApiHandler(deps: PairingServerDeps) {
   const { store, session, config } = deps;
+
+  /**
+   * Resolve the bearer session for this request. Returns the record, or
+   * null after answering the failure (401 with the manager's reason
+   * verbatim; 503 when no session manager is wired). A missing or
+   * malformed Authorization header is a 401 `malformed_token`, never a
+   * 400 — the caller treats any 401 as an unauthenticated state.
+   */
+  function requireBearerSession(req: IncomingMessage, res: ServerResponse): SessionRecord | null {
+    const sessions = deps.sessions;
+    if (!sessions) {
+      json(res, 503, { ok: false, error: 'session_unavailable' });
+      return null;
+    }
+    const token = bearerToken(req);
+    if (token === null) {
+      json(res, 401, { ok: false, error: 'malformed_token' });
+      return null;
+    }
+    const resolved = sessions.resolveSession(token);
+    if (!resolved.ok) {
+      json(res, 401, { ok: false, error: resolved.reason });
+      return null;
+    }
+    return resolved.session;
+  }
 
   return async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
     const url = (req.url ?? '/').split('?')[0]!;
@@ -386,7 +453,37 @@ function createApiHandler(deps: PairingServerDeps) {
       // build it now so the agent-wallet routes work before the first
       // signing request (the registry also builds lazily on first use).
       deps.agentWallet?.onSessionWalletReady?.(result.pairing.id);
-      json(res, 200, { ok: true, pairing: result.pairing });
+      // Issue the bearer session for this verified (wallet, agent,
+      // network, pairing) tuple. The session evidences the pairing, so
+      // walletAddress is the pairing signer (pairings.wallet_address),
+      // not the provisioning authorizer. supersede:true keeps one live
+      // session per tuple. A session-creation failure must not fail a
+      // pairing that already succeeded (a retry would hit
+      // already_paired): return the pairing with no session field and
+      // let the client report SESSION_UNAVAILABLE.
+      let sessionField: { id: string; secret: string; expiresAt: number } | undefined;
+      if (deps.sessions) {
+        try {
+          const created = deps.sessions.createSession({
+            walletAddress: result.pairing.walletAddress,
+            agentId,
+            network: config.network,
+            pairingId: result.pairing.id,
+            supersede: true,
+          });
+          sessionField = {
+            id: created.credential.id,
+            secret: created.credential.secret,
+            expiresAt: created.session.expiresAt,
+          };
+        } catch (e) {
+          // Secret-free: a creation failure carries no token material.
+          console.error(
+            `session issuance failed for pairing ${result.pairing.id}: ${e instanceof Error ? e.message : 'unknown error'}`,
+          );
+        }
+      }
+      json(res, 200, { ok: true, pairing: result.pairing, ...(sessionField ? { session: sessionField } : {}) });
       return;
     }
 
@@ -398,18 +495,69 @@ function createApiHandler(deps: PairingServerDeps) {
         return;
       }
       const revoked = store.revoke(pairingId);
+      // Durable sessions bound to this pairing die with it.
+      deps.sessions?.revokeSessionsForPairing(pairingId);
       session.unlinkAgent();
       json(res, 200, { ok: revoked, revoked });
       return;
     }
 
     if (method === 'POST' && url === '/api/disconnect') {
-      const walletAddress = session.snapshot().address;
-      store.disconnect(session.snapshot().pairingId ?? '');
+      const snap = session.snapshot();
+      const walletAddress = snap.address;
+      const pairingId = snap.pairingId;
+      store.disconnect(pairingId ?? '');
       session.disconnect();
+      // Durable sessions die with the wallet context: pairing-scoped
+      // when the view names a pairing, else wallet-scoped.
+      if (pairingId) deps.sessions?.revokeSessionsForPairing(pairingId);
+      else if (walletAddress) deps.sessions?.revokeSessionsForWallet(walletAddress);
       // Unlinking a wallet invalidates every permission derived from it.
       if (walletAddress) deps.permissions?.invalidateWallet(walletAddress);
       json(res, 200, { ok: true, session: session.snapshot() });
+      return;
+    }
+
+    // ── Bearer sessions ─────────────────────────────────────
+    // Evidence of authentication only: a valid session proves the
+    // presenter completed a verified pairing. It authorises no payment,
+    // signing, or permission change — the payment routes keep enforcing
+    // pairing existence + presenter-vs-owner checks regardless of
+    // session state.
+    if (method === 'GET' && url === '/api/session') {
+      const record = requireBearerSession(req, res);
+      if (!record) return;
+      json(res, 200, {
+        authenticated: true,
+        session: publicSession(record, deps.sessions!.nowSeconds()),
+      });
+      return;
+    }
+
+    if (method === 'POST' && url === '/api/session/revoke') {
+      const sessions = deps.sessions;
+      if (!sessions) {
+        json(res, 503, { ok: false, error: 'session_unavailable' });
+        return;
+      }
+      const token = bearerToken(req);
+      if (token === null) {
+        json(res, 401, { ok: false, error: 'malformed_token' });
+        return;
+      }
+      const resolved = sessions.resolveSession(token);
+      if (!resolved.ok) {
+        // Already revoked is the desired end state: confirm it instead
+        // of reporting a failure for an idempotent disconnect.
+        if (resolved.reason === 'session_revoked') {
+          json(res, 200, { ok: true, revoked: true });
+          return;
+        }
+        json(res, 401, { ok: false, error: resolved.reason });
+        return;
+      }
+      const revoked = sessions.revokeSession(resolved.session.id);
+      json(res, 200, { ok: true, revoked });
       return;
     }
 
@@ -723,6 +871,17 @@ function createApiHandler(deps: PairingServerDeps) {
     // ── Agentic wallet routes ──────────────────────────────────
     const wallets = deps.walletManager;
 
+    // Wallet reads stay unauthenticated query-param reads (documented
+    // limitation — do not "fix" by gating without a separate decision):
+    // (signing-site/pair.html) reads /api/wallets + /api/wallet after a
+    // plain wallet connect, with no bearer session at all, and the
+    // prototype dashboard's owner-balance read sends no bearer either.
+    // The prototype dashboard does send a bearer on these reads via
+    // authenticatedJson, but the server does not require it. Gating
+    // them would break the served page's wallet panel. These reads
+    // expose no key material (signing keys stay in the vault) and the
+    // balance read is public chain data; payment and signing routes
+    // keep their own pairing + owner_mismatch gates regardless.
     if (method === 'GET' && url === '/api/wallets') {
       if (!wallets) {
         json(res, 503, { ok: false, error: 'wallet_store_unavailable' });

@@ -5767,9 +5767,12 @@
     // { status, body } and the page never sees the token. Throws
     // 'session_unavailable' with no request when there is no live
     // session (disconnected / expired / revoked). Used for the wallet
-    // reads (GET /api/wallets, GET /api/wallet), which the server now
-    // requires an owner session for; every other call keeps using
-    // apiJsonTimeout above.
+    // reads (GET /api/wallets, GET /api/wallet). The bearer is sent on
+    // these reads, but the server does NOT require a session for them:
+    // the served pairing page reads the same routes with no bearer at
+    // all, so the server answers unauthenticated query-param reads
+    // (documented limitation — gating them would break that page).
+    // Every other call keeps using apiJsonTimeout above.
     async function walletApiJson(path, init, timeoutMs = 10000) {
       if (!walletConnection) throw new Error('session_unavailable');
       return walletConnection.authenticatedJson(path, init, timeoutMs);
@@ -5781,7 +5784,7 @@
       if (m === 'request_timeout') return 'Backend request timed out. No data shown.';
       if (m === 'wallet_not_connected') return 'No wallet connected — connect your Concordium Wallet from the header first.';
       if (m === 'session_unavailable') return 'No active owner session — connect your Concordium Wallet from the header first.';
-      if (m.startsWith('wallets_http_401') || m.startsWith('wallet_http_401')) return 'Your owner session expired or was revoked — reconnect your Concordium Wallet from the header. No agent wallet data shown.';
+      if (m.startsWith('wallets_http_401') || m.startsWith('wallet_http_401')) return 'The wallet API refused the request (401) — reconnect your Concordium Wallet from the header. No agent wallet data shown.';
       if (m === 'helper_missing') return 'Concordium Browser Wallet helper missing — the wallet extension is not available in this browser.';
       if (m === 'wallet_unavailable') return 'Concordium Wallet unavailable — the extension could not be reached.';
       if (m === 'signature_rejected') return 'Signature rejected in the wallet — nothing was submitted.';
@@ -6229,7 +6232,9 @@
 
     // GET /api/wallets?owner=<owner address> — the owner's agent wallets.
     // Authenticated: the session bearer credential is sent by
-    // walletApiJson; a 401 means the session expired or was revoked.
+    // walletApiJson, but the server does not gate this route on the
+    // session (it answers unauthenticated reads too); a non-200 here
+    // is a server-side refusal, not proof a session expired.
     async function fetchOwnerWallets() {
       const owner = ownerIdentity();
       if (!owner) throw new Error('wallet_not_connected');
@@ -8982,7 +8987,9 @@
     // events. Strict shape validation: the response must carry this
     // wallet's own record (the detail view renders ONLY this wallet).
     // Authenticated: the session bearer credential is sent by
-    // walletApiJson; a 401 means the session expired or was revoked.
+    // walletApiJson, but the server does not gate this route on the
+    // session (it answers unauthenticated reads too); a non-200 here
+    // is a server-side refusal, not proof a session expired.
     async function fetchAgentWallet(walletId) {
       const { status, body } = await walletApiJson('/api/wallet?walletId=' + encodeURIComponent(walletId), undefined, 10000);
       if (status !== 200) throw new Error('wallet_http_' + status + (body && body.error ? ': ' + body.error : ''));

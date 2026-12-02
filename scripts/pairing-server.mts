@@ -80,10 +80,15 @@
  *                                idle lock (shutdown still locks).
  *   AGENTTRUST_STATE_DB          default <repo>/pairing-permissions.db —
  *                                durable pairing / permission / authorization
- *                                state. Sessions, challenges, approval
+ *                                state. Sessions are SQLite-backed and durable
+ *                                in the same file; challenges, approval
  *                                tokens, and prepared checkouts stay
  *                                in-memory by design and do not survive a
  *                                restart.
+ *   AGENTTRUST_SESSION_TTL       default 3600 — bearer-session lifetime in
+ *                                seconds (60..604800). An invalid value
+ *                                fails startup: the session manager
+ *                                validates it while the stores open.
  *
  * Run: npx tsx scripts/pairing-server.mts
  */
@@ -192,10 +197,11 @@ async function main(): Promise<void> {
   // the agreed recipient; it never rewrites the literal above.
   assertAgreedPayTo(PAY_TO);
 
-  // Durable pairing / permission / authorization state. Sessions,
-  // challenges, approval tokens, and prepared checkouts stay in-memory
-  // by design and do not survive a restart; signing keys do not survive
-  // one either unless the vault is unlocked again — signing stays
+  // Durable pairing / permission / authorization state. Sessions are
+  // SQLite-backed and durable in the same state file; challenges,
+  // approval tokens, and prepared checkouts stay in-memory by design
+  // and do not survive a restart; signing keys do not survive one
+  // either unless the vault is unlocked again — signing stays
   // blocked until then.
   const stores = createPersistentStores(join(STATIC_ROOT, '..'));
   const store = stores.store;
@@ -356,6 +362,7 @@ async function main(): Promise<void> {
     {
       store,
       session,
+      sessions: stores.sessions,
       config: { network: NETWORK, defaultAgentId: DEFAULT_AGENT_ID, host: HOST, port: PORT, genesisHash: TESTNET_GENESIS_HASH, ownerPrimaryAccount: (process.env.AGENTTRUST_OWNER_PRIMARY_ACCOUNT ?? '').trim() || OWNER_PRIMARY_WALLET },
       getAccountInfo: (address) => accountProvider.getAccountInfo(address, NETWORK),
       verifyAgentIdentity,
