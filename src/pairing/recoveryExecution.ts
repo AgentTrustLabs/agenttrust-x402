@@ -73,8 +73,7 @@ import type { CredentialDeploymentInfo } from '@concordium/web-sdk';
 /** Concordium Testnet, CAIP-2. Must match `agentCredentialDeployment.ts`. */
 export const RECOVERY_TESTNET_CAIP2 = 'ccd:4221332d34e1694168c2a0c0b3fd0f27';
 /** Testnet genesis hash. Must match `agentCredentialDeployment.ts`. */
-export const RECOVERY_TESTNET_GENESIS_HASH =
-  '4221332d34e1694168c2a0c0b3fd0f273809612cb13d000d5c2e00e85f50f796';
+export const RECOVERY_TESTNET_GENESIS_HASH = '4221332d34e1694168c2a0c0b3fd0f273809612cb13d000d5c2e00e85f50f796';
 
 /** Transaction-specific base cost C_t for a plain CCD transfer (Concordium `Cost.hs`; same value as `localSenderSigning.ts`). */
 export const SIMPLE_TRANSFER_BASE_COST_NRG = 300n;
