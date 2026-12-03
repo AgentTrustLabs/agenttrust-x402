@@ -64,8 +64,10 @@
  *   --environment     deployment environment ('local' | 'staging' |
  *                     'production'), else $AGENTTRUST_ENV. Declares the
  *                     environment for the facilitator port gate.
- *   --owner           explicit owner override. Without it the owner is
- *                     resolved per token from the registry
+ *   --owner           explicit owner, checked against the registry-
+ *                     resolved owner for the token: a mismatch, or an
+ *                     unreachable registry, refuses startup. Without it
+ *                     the owner is resolved per token from the registry
  *                     (`resolveRegistryOwner`); when the registry cannot be
  *                     reached, $AGENTTRUST_OWNER_PRIMARY_ACCOUNT is used
  *                     with a loud warning; with neither, startup refuses.
@@ -119,7 +121,7 @@ function usage(): string {
     '  --host <host>            bind host, loopback only (default 127.0.0.1)',
     '  --port <port>            bind port (default 4020; 0 = ephemeral)',
     '  --agent-id <id>          provider agent id (default 1004)',
-    '  --owner <address>        provider owner wallet address (default: resolved per token from the registry)',
+    '  --owner <address>        provider owner wallet address (verified against the registry owner)',
     '  --state-db <path>        state DB file (REQUIRED: --state-db, else $AGENTTRUST_STATE_DB; no default)',
     '  --wallet-db <path>       wallet DB file (REQUIRED: --wallet-db, else $AGENTTRUST_WALLET_DB; no default)',
     '  --facilitator-url <url>  facilitator URL (REQUIRED: --facilitator-url, else $AGENTTRUST_FACILITATOR_URL; no default)',
@@ -252,23 +254,41 @@ async function main(): Promise<void> {
   const nodePort = Number(process.env.AGENTTRUST_NODE_PORT ?? TESTNET.grpcPort);
 
   // Provider owner: resolved per token from the registry, never a
-  // hardcoded address. `--owner` is an explicit override only. When the
-  // registry cannot be reached, an explicitly configured owner is used
-  // instead with a loud warning (same fallback as the pairing server);
-  // with neither, startup refuses.
+  // hardcoded address. `--owner` names the expected owner and is
+  // checked against the registry-resolved owner for the token with
+  // exact byte equality (Concordium addresses are case-sensitive
+  // base58 — a case-variant is a different account, so no case folding
+  // here): a mismatch refuses startup, and an unreachable registry
+  // with `--owner` refuses startup too — there is no silent fallback
+  // to a configured value when an explicit owner was given. Without
+  // `--owner` the registry value is used; when the registry cannot be
+  // reached, an explicitly configured owner is used instead with a
+  // loud warning (same fallback as the pairing server); with neither,
+  // startup refuses.
   const registryUrl = process.env.AGENTTRUST_REGISTRY_URL ?? TESTNET.mcpUrl;
   const registry = new AgentRegistryMcp(registryUrl, network === TESTNET.caip2 ? 'testnet' : 'mainnet');
   const discoverAgent: Parameters<typeof resolveRegistryOwner>[0] = async (_network: string, tokenId: number) => {
     const record = await registry.callToolRaw<Record<string, unknown>>('agent_of', { token_id: tokenId });
     return { agents: [record] };
   };
+  const ownerResolution = await resolveRegistryOwner(discoverAgent, agentId, network);
   let owner: string;
   let ownerSource: string;
   if (args['owner']) {
+    if (!ownerResolution.ok) {
+      throw new Error(
+        `a2a server: refusing to start: cannot verify --owner for agent ${agentId} against the registry (${ownerResolution.reason}) — ` +
+          'the registry must be reachable to confirm the owner.',
+      );
+    }
+    if (args['owner'] !== ownerResolution.ownerAccount) {
+      throw new Error(
+        `a2a server: refusing to start: --owner ${args['owner']} does not match the registry owner ${ownerResolution.ownerAccount} for agent ${agentId}.`,
+      );
+    }
     owner = args['owner'];
     ownerSource = '--owner';
   } else {
-    const ownerResolution = await resolveRegistryOwner(discoverAgent, agentId, network);
     const envOwner = (process.env.AGENTTRUST_OWNER_PRIMARY_ACCOUNT ?? '').trim();
     if (ownerResolution.ok) {
       owner = ownerResolution.ownerAccount;

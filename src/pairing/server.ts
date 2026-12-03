@@ -523,7 +523,21 @@ function createApiHandler(deps: PairingServerDeps) {
         json(res, 400, { ok: false, error: 'invalid pairingId' });
         return;
       }
+      // The record names the agent / network / wallet the revocation
+      // covers: read it before revoking, so the cleanup below targets
+      // exactly this pairing.
+      const pairing = store.getPairing(pairingId);
       const revoked = store.revoke(pairingId);
+      if (pairing) {
+        // A prepared checkout must not outlive its pairing: cancel
+        // every still-prepared checkout for this agent (releasing each
+        // reservation) and invalidate the wallet permission, so no
+        // prepared checkout can confirm after the unlink. This runs
+        // synchronously with the revocation above, so a confirm that
+        // has not already started cannot slip in between.
+        deps.checkout?.cancelPreparedForAgent(pairing.agentId, pairing.network);
+        deps.permissions?.invalidateWallet(pairing.walletAddress);
+      }
       // Durable sessions bound to this pairing die with it.
       deps.sessions?.revokeSessionsForPairing(pairingId);
       session.unlinkAgent();
@@ -1241,6 +1255,7 @@ function createApiHandler(deps: PairingServerDeps) {
         result.reason === 'unknown_checkout' ? 404
         : result.reason === 'checkout_already_confirmed' ? 409
         : result.reason === 'checkout_expired' || result.reason.startsWith('signed_transaction_mismatch') ? 422
+        : result.reason === 'agent_not_paired' || result.reason === 'permission_revoked' ? 403
         : 200;
       json(res, status, {
         ok: false,

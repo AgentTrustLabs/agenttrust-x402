@@ -12,7 +12,8 @@
  *      8787 string is a refusal assertion only — nothing connects).
  *   5. Wrong owner (explicit --owner has no wallet row in the state DB)
  *      → the server still starts, but paid skills stay DISABLED: the
- *      card advertises only `echo`.
+ *      card advertises only `echo`. The --owner value must match the
+ *      registry owner for the token; the registry is stubbed locally.
  *   6. Agreed provider recipient (4dWn…) → the server starts, the paid
  *      skill is advertised, the free skill still runs end to end, and
  *      the task records endpoint answers.
@@ -20,6 +21,18 @@
  *      wallet (3o2g…), the sponsor (3xRV…), or the retired payTo
  *      (3dX7…) — refuses at startup, before the server listens or
  *      advertises anything (no paid skill is ever offered or run).
+ *   8. Explicit --owner matching the registry owner starts.
+ *   9. Explicit --owner that mismatches the registry owner refuses
+ *      at startup (exact byte equality — a case-variant is a
+ *      different account and refuses too).
+ *  10. Unreachable registry with --owner refuses at startup (fail
+ *      closed — no silent fallback to a configured value).
+ *  11. No --owner resolves the owner from the registry (unchanged).
+ *  12. No --owner + unreachable registry falls back to the
+ *      operator-configured owner with a loud warning (unchanged).
+ *
+ * The registry is stubbed locally (plain HTTP JSON-RPC `tools/call`
+ * for `agent_of`); nothing here contacts the real registry.
  *
  * All spawns use temp dirs and ephemeral ports only. The spawned env is
  * stripped of every AGENTTRUST_* variable so no ambient config leaks in.
@@ -104,12 +117,12 @@ interface Spawned {
   waitExit: (timeoutMs: number) => Promise<number | null>;
 }
 
-function spawnLauncher(args: string[], cwd: string): Spawned {
+function spawnLauncher(args: string[], cwd: string, extraEnv: Record<string, string> = {}): Spawned {
   let out = '';
   let err = '';
   const child = spawn(process.execPath, [TSX, LAUNCHER, ...args], {
     cwd,
-    env: cleanEnv(),
+    env: { ...cleanEnv(), ...extraEnv },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
   child.stdout?.on('data', (d) => { out += d.toString(); });
@@ -145,6 +158,53 @@ async function startSupportedStub(): Promise<{ url: string; close: () => Promise
     url: `http://127.0.0.1:${addr.port}`,
     close: () => new Promise<void>((resolve) => server.close(() => resolve())),
   };
+}
+
+/** Minimal registry stub: answers MCP `tools/call` for `agent_of` with a record naming `ownerAccount`. */
+async function startRegistryStub(ownerAccount: string): Promise<{ url: string; close: () => Promise<void> }> {
+  const server = createServer((req, res) => {
+    let body = '';
+    req.on('data', (c) => { body += c.toString(); });
+    req.on('end', () => {
+      let id: unknown = 1;
+      try {
+        id = (JSON.parse(body) as { id?: unknown }).id ?? 1;
+      } catch {
+        /* keep the default id */
+      }
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({
+        jsonrpc: '2.0',
+        id,
+        result: {
+          content: [{
+            type: 'text',
+            text: JSON.stringify({
+              token_id: 1004,
+              owner_account: ownerAccount,
+              agent_wallet: AGREED_PAY_TO,
+              status: 'active',
+            }),
+          }],
+        },
+      }));
+    });
+  });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
+  const addr = server.address() as { port: number };
+  return {
+    url: `http://127.0.0.1:${addr.port}`,
+    close: () => new Promise<void>((resolve) => server.close(() => resolve())),
+  };
+}
+
+/** A loopback port with nothing listening on it (bind, read, close). */
+async function closedPort(): Promise<number> {
+  const server = createServer(() => {});
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
+  const port = (server.address() as { port: number }).port;
+  await new Promise<void>((resolve) => server.close(() => resolve()));
+  return port;
 }
 
 function makeTestKey(address = OWNER) {
@@ -301,6 +361,10 @@ test('NEGATIVE — missing env + production port 8787 refuses at config resoluti
 test('wrong owner (no wallet row for the resolved owner) keeps paid skills disabled', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'a2a-launcher-wrongowner-'));
   const stub = await startSupportedStub();
+  // The explicit --owner must match the registry owner for the token:
+  // the stub names the same wrong owner, so the check passes and the
+  // wallet-row miss is what disables paid skills.
+  const registry = await startRegistryStub(WRONG_OWNER);
   let spawned: Spawned | null = null;
   try {
     // The DB holds a wallet row for OWNER (4dWn) — but the server is
@@ -313,7 +377,7 @@ test('wrong owner (no wallet row for the resolved owner) keeps paid skills disab
       '--owner', WRONG_OWNER, '--pay-to', PAY_TO, '--environment', 'local',
       '--state-db', stateDb, '--wallet-db', stateDb,
       '--facilitator-url', stub.url,
-    ], dir);
+    ], dir, { AGENTTRUST_REGISTRY_URL: registry.url });
     await waitFor(
       () => spawned?.stdout().includes('a2a server: ready') ?? false,
       30_000,
@@ -333,6 +397,7 @@ test('wrong owner (no wallet row for the resolved owner) keeps paid skills disab
   } finally {
     if (spawned) await stopChild(spawned.child);
     await stub.close();
+    await registry.close();
     rmSync(dir, { recursive: true, force: true });
   }
 });
@@ -343,6 +408,7 @@ test('wrong owner (no wallet row for the resolved owner) keeps paid skills disab
 async function expectPayToRefused(payTo: string, label: string): Promise<void> {
   const dir = mkdtempSync(join(tmpdir(), 'a2a-launcher-badpayto-'));
   const stub = await startSupportedStub();
+  const registry = await startRegistryStub(OWNER);
   try {
     // The wallet row must exist: without it the launcher takes the
     // no-wallet branch (paid disabled) and never reaches the guard, so a
@@ -355,7 +421,7 @@ async function expectPayToRefused(payTo: string, label: string): Promise<void> {
       '--owner', OWNER, '--pay-to', payTo, '--environment', 'local',
       '--state-db', stateDb, '--wallet-db', stateDb,
       '--facilitator-url', stub.url,
-    ], dir);
+    ], dir, { AGENTTRUST_REGISTRY_URL: registry.url });
     const code = await spawned.waitExit(20_000);
     notOk(code === null, `${label}: the launcher exited (did not hang)`);
     notOk(code === 0, `${label}: the launcher refused (exit ${code})`);
@@ -366,6 +432,7 @@ async function expectPayToRefused(payTo: string, label: string): Promise<void> {
     notOk(spawned.stdout().includes('reverse_text — paid 1 µCCD — advertised'), `${label}: the paid skill was never advertised`);
   } finally {
     await stub.close();
+    await registry.close();
     rmSync(dir, { recursive: true, force: true });
   }
 }
@@ -373,6 +440,7 @@ async function expectPayToRefused(payTo: string, label: string): Promise<void> {
 test('agreed provider recipient (4dWn…) starts and advertises the paid skill', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'a2a-launcher-agreedpayto-'));
   const stub = await startSupportedStub();
+  const registry = await startRegistryStub(OWNER);
   let spawned: Spawned | null = null;
   try {
     const stateDb = join(dir, 'state.db');
@@ -383,7 +451,7 @@ test('agreed provider recipient (4dWn…) starts and advertises the paid skill',
       '--owner', OWNER, '--pay-to', AGREED_PAY_TO, '--environment', 'local',
       '--state-db', stateDb, '--wallet-db', stateDb,
       '--facilitator-url', stub.url,
-    ], dir);
+    ], dir, { AGENTTRUST_REGISTRY_URL: registry.url });
     await waitFor(
       () => spawned?.stdout().includes('a2a server: ready') ?? false,
       30_000,
@@ -418,6 +486,7 @@ test('agreed provider recipient (4dWn…) starts and advertises the paid skill',
   } finally {
     if (spawned) await stopChild(spawned.child);
     await stub.close();
+    await registry.close();
     rmSync(dir, { recursive: true, force: true });
   }
 });
@@ -436,6 +505,184 @@ test('NEGATIVE — sponsor fee payer (3xRV…) as payTo is refused at startup', 
 
 test('NEGATIVE — retired historical payTo (3dX7…) is refused at startup', async () => {
   await expectPayToRefused(RETIRED_PAY_TO, 'retired payTo');
+});
+
+test('explicit --owner matching the registry owner starts', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'a2a-launcher-ownermatch-'));
+  const stub = await startSupportedStub();
+  const registry = await startRegistryStub(OWNER);
+  let spawned: Spawned | null = null;
+  try {
+    const stateDb = join(dir, 'state.db');
+    await seedOwnerWalletRow(stateDb);
+    const port = 46600 + Math.floor(Math.random() * 300);
+    spawned = spawnLauncher([
+      '--port', String(port), '--agent-id', PROVIDER_AGENT_ID,
+      '--owner', OWNER, '--pay-to', AGREED_PAY_TO, '--environment', 'local',
+      '--state-db', stateDb, '--wallet-db', stateDb,
+      '--facilitator-url', stub.url,
+    ], dir, { AGENTTRUST_REGISTRY_URL: registry.url });
+    await waitFor(
+      () => spawned?.stdout().includes('a2a server: ready') ?? false,
+      30_000,
+      'matching-owner server did not become ready',
+      () => `stdout:\n${spawned?.stdout().slice(-2000)}\nstderr:\n${spawned?.stderr().slice(-2000)}`,
+    );
+    ok(spawned.stdout().includes(`a2a server: owner ${OWNER} (--owner)`), 'the owner line names the explicit --owner');
+    ok(spawned.stdout().includes('reverse_text — paid 1 µCCD — advertised'), 'paid skill is advertised for the verified owner');
+  } finally {
+    if (spawned) await stopChild(spawned.child);
+    await stub.close();
+    await registry.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('NEGATIVE — --owner mismatching the registry owner refuses at startup', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'a2a-launcher-ownermismatch-'));
+  const stub = await startSupportedStub();
+  const registry = await startRegistryStub(OWNER);
+  try {
+    const stateDb = join(dir, 'state.db');
+    const port = 46600 + Math.floor(Math.random() * 300);
+    const spawned = spawnLauncher([
+      '--port', String(port), '--agent-id', PROVIDER_AGENT_ID,
+      '--owner', WRONG_OWNER, '--pay-to', AGREED_PAY_TO, '--environment', 'local',
+      '--state-db', stateDb, '--wallet-db', stateDb,
+      '--facilitator-url', stub.url,
+    ], dir, { AGENTTRUST_REGISTRY_URL: registry.url });
+    const code = await spawned.waitExit(20_000);
+    notOk(code === null, 'the launcher exited (did not hang)');
+    notOk(code === 0, `the launcher refused (exit ${code})`);
+    const combined = spawned.stdout() + spawned.stderr();
+    ok(combined.includes('refusing to start'), `the refusal says it refuses to start (output: ${combined.slice(-500)})`);
+    ok(combined.includes('does not match the registry owner'), `the refusal names the registry mismatch (output: ${combined.slice(-500)})`);
+    notOk(spawned.stdout().includes('a2a server: ready'), 'the server never became ready');
+    notOk(spawned.stdout().includes('a2a server: listening on'), 'the server never listened');
+  } finally {
+    await stub.close();
+    await registry.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('NEGATIVE — a case-variant --owner is a different owner and refuses at startup', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'a2a-launcher-ownercase-'));
+  const stub = await startSupportedStub();
+  const registry = await startRegistryStub(OWNER);
+  try {
+    // Same letters, one case flipped: Concordium addresses are
+    // case-sensitive base58, so this names a different account.
+    const caseVariant = OWNER.replace('W', 'w');
+    notOk(caseVariant === OWNER, 'the variant really differs from the registry owner');
+    const stateDb = join(dir, 'state.db');
+    const port = 46600 + Math.floor(Math.random() * 300);
+    const spawned = spawnLauncher([
+      '--port', String(port), '--agent-id', PROVIDER_AGENT_ID,
+      '--owner', caseVariant, '--pay-to', AGREED_PAY_TO, '--environment', 'local',
+      '--state-db', stateDb, '--wallet-db', stateDb,
+      '--facilitator-url', stub.url,
+    ], dir, { AGENTTRUST_REGISTRY_URL: registry.url });
+    const code = await spawned.waitExit(20_000);
+    notOk(code === null, 'the launcher exited (did not hang)');
+    notOk(code === 0, `the launcher refused (exit ${code})`);
+    const combined = spawned.stdout() + spawned.stderr();
+    ok(combined.includes('does not match the registry owner'), `the refusal names the registry mismatch (output: ${combined.slice(-500)})`);
+    notOk(spawned.stdout().includes('a2a server: ready'), 'the server never became ready');
+  } finally {
+    await stub.close();
+    await registry.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('NEGATIVE — unreachable registry with --owner refuses at startup', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'a2a-launcher-registrydown-'));
+  const stub = await startSupportedStub();
+  try {
+    const dead = await closedPort();
+    const stateDb = join(dir, 'state.db');
+    const port = 46600 + Math.floor(Math.random() * 300);
+    const spawned = spawnLauncher([
+      '--port', String(port), '--agent-id', PROVIDER_AGENT_ID,
+      '--owner', OWNER, '--pay-to', AGREED_PAY_TO, '--environment', 'local',
+      '--state-db', stateDb, '--wallet-db', stateDb,
+      '--facilitator-url', stub.url,
+    ], dir, { AGENTTRUST_REGISTRY_URL: `http://127.0.0.1:${dead}` });
+    const code = await spawned.waitExit(20_000);
+    notOk(code === null, 'the launcher exited (did not hang)');
+    notOk(code === 0, `the launcher refused (exit ${code})`);
+    const combined = spawned.stdout() + spawned.stderr();
+    ok(combined.includes('refusing to start'), `the refusal says it refuses to start (output: ${combined.slice(-500)})`);
+    ok(combined.includes('cannot verify --owner'), `the refusal names the unverifiable --owner (output: ${combined.slice(-500)})`);
+    notOk(spawned.stdout().includes('a2a server: ready'), 'the server never became ready');
+    notOk(spawned.stdout().includes('a2a server: listening on'), 'the server never listened');
+  } finally {
+    await stub.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('no --owner resolves the owner from the registry', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'a2a-launcher-noowner-'));
+  const stub = await startSupportedStub();
+  const registry = await startRegistryStub(OWNER);
+  let spawned: Spawned | null = null;
+  try {
+    const stateDb = join(dir, 'state.db');
+    await seedOwnerWalletRow(stateDb);
+    const port = 46600 + Math.floor(Math.random() * 300);
+    spawned = spawnLauncher([
+      '--port', String(port), '--agent-id', PROVIDER_AGENT_ID,
+      '--pay-to', AGREED_PAY_TO, '--environment', 'local',
+      '--state-db', stateDb, '--wallet-db', stateDb,
+      '--facilitator-url', stub.url,
+    ], dir, { AGENTTRUST_REGISTRY_URL: registry.url });
+    await waitFor(
+      () => spawned?.stdout().includes('a2a server: ready') ?? false,
+      30_000,
+      'no---owner server did not become ready',
+      () => `stdout:\n${spawned?.stdout().slice(-2000)}\nstderr:\n${spawned?.stderr().slice(-2000)}`,
+    );
+    ok(spawned.stdout().includes(`a2a server: owner ${OWNER} (registry)`), 'the owner line names the registry as the source');
+    ok(spawned.stdout().includes('reverse_text — paid 1 µCCD — advertised'), 'paid skill is advertised for the registry-resolved owner');
+  } finally {
+    if (spawned) await stopChild(spawned.child);
+    await stub.close();
+    await registry.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('no --owner + unreachable registry falls back to the operator-configured owner with a warning', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'a2a-launcher-noownerfallback-'));
+  const stub = await startSupportedStub();
+  let spawned: Spawned | null = null;
+  try {
+    const dead = await closedPort();
+    const stateDb = join(dir, 'state.db');
+    await seedOwnerWalletRow(stateDb);
+    const port = 46600 + Math.floor(Math.random() * 300);
+    spawned = spawnLauncher([
+      '--port', String(port), '--agent-id', PROVIDER_AGENT_ID,
+      '--pay-to', AGREED_PAY_TO, '--environment', 'local',
+      '--state-db', stateDb, '--wallet-db', stateDb,
+      '--facilitator-url', stub.url,
+    ], dir, { AGENTTRUST_REGISTRY_URL: `http://127.0.0.1:${dead}`, AGENTTRUST_OWNER_PRIMARY_ACCOUNT: OWNER });
+    await waitFor(
+      () => spawned?.stdout().includes('a2a server: ready') ?? false,
+      30_000,
+      'fallback-owner server did not become ready',
+      () => `stdout:\n${spawned?.stdout().slice(-2000)}\nstderr:\n${spawned?.stderr().slice(-2000)}`,
+    );
+    ok(spawned.stdout().includes(`a2a server: owner ${OWNER} (operator-configured)`), 'the owner line names the operator-configured fallback');
+    ok((spawned.stdout() + spawned.stderr()).includes('NOT registry-verified'), 'the fallback carries the loud NOT-registry-verified warning');
+    ok(spawned.stdout().includes('reverse_text — paid 1 µCCD — advertised'), 'paid skill is advertised for the fallback owner');
+  } finally {
+    if (spawned) await stopChild(spawned.child);
+    await stub.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 let passed = 0;

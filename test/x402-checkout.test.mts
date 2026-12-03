@@ -94,6 +94,10 @@ interface StackOptions {
   feePayer?: string | null;
   withPermission?: boolean;
   nodeDown?: boolean;
+  /** Override the pairing predicate (default: the pairing store, as production wires it). */
+  isPaired?: (agentId: string, network: string) => boolean;
+  /** When set, every facilitator settle waits on this promise first (race tests). */
+  settleGate?: Promise<void>;
 }
 
 interface ServerHandle {
@@ -201,6 +205,7 @@ async function buildStack(opts: StackOptions = {}) {
     ...inner,
     async settle(payload: unknown, reqs: unknown, settleOpts?: { attribution?: { agentId: string; walletId: string } }) {
       settleCalls.push({ attribution: settleOpts?.attribution });
+      if (opts.settleGate) await opts.settleGate;
       if (opts.facilitatorMode === 'throw') throw new Error('facilitator down');
       return inner.settle(payload as never, reqs as never, settleOpts as never);
     },
@@ -231,9 +236,11 @@ async function buildStack(opts: StackOptions = {}) {
     chain,
     permissions,
     // Pairing predicate is existence-only: an ACTIVE pairing for
-    // (agent, network). It takes no presented account — the checkout
+    // (agent, network), read from the same store the production
+    // launcher wires in. It takes no presented account — the checkout
     // validates the presenter against the resolved wallet's owner.
-    isPaired: (agentId, network) => agentId === 'agent-1' && network === CAIP2,
+    // Tests may override it to flip pairing state mid-checkout.
+    isPaired: opts.isPaired ?? ((agentId, network) => pairing.findPaired(agentId, network) !== undefined),
     now,
   });
   const registry = createAgentWalletContextRegistry({
@@ -1014,6 +1021,175 @@ test('checkout service get returns the public view and hides internals', async (
     const unknown = await api(stack.server.port, '/api/x402/checkout?checkoutId=no-such');
     assert.equal(unknown.status, 404);
   } finally {
+    await stack.server.close();
+  }
+});
+
+/** Re-grant the permission with new limits (fresh challenge + signature). Re-granting preserves the existing spending accounting and reservations; only the grant fields change. */
+async function regrant(stack: Stack, limits: { perTxMicroCcd: bigint | null; dailyMicroCcd: bigint | null; periodMicroCcd: bigint | null; periodSeconds: number | null }): Promise<void> {
+  const { signer, accountInfo } = makeTestKey(OWNER);
+  const grantChallenge = stack.permissions.issueChallenge({ walletAddress: OWNER, agentId: 'agent-1', network: CAIP2, action: 'grant' });
+  const grantSig = await signMessage(AccountAddress.fromBase58(OWNER), grantChallenge.message, signer as never);
+  const granted = await stack.permissions.grantPermission({
+    walletAddress: OWNER, agentId: 'agent-1', network: CAIP2, pairingId: stack.pairingId,
+    limits, recipientAllowlist: null, policy: 'bounded_auto',
+    challenge: grantChallenge, signature: grantSig, accountInfo: accountInfo as never,
+  });
+  assert.equal(granted.ok, true, 're-grant failed: ' + granted.reason);
+}
+
+test('checkout confirm refuses when the pairing was revoked after prepare', async () => {
+  const paired = { current: true };
+  const stack = await buildStack({
+    isPaired: (agentId, network) => paired.current && agentId === 'agent-1' && network === CAIP2,
+  });
+  try {
+    const res = await api(stack.server.port, '/api/x402/prepare', prepareBody(stack));
+    assert.equal(res.status, 200, JSON.stringify(res.json));
+    const checkout = res.json.checkout;
+    const signed = await buildSignedPayload(stack, checkout);
+    assert.equal(pendingReservations(stack), 1, 'prepare must reserve capacity');
+    paired.current = false;
+    const refused = await api(stack.server.port, '/api/x402/confirm', {
+      checkoutId: checkout.checkoutId,
+      signedTransaction: signed,
+    });
+    assert.equal(refused.status, 403, JSON.stringify(refused.json));
+    assert.equal(refused.json.ok, false);
+    assert.match(String(refused.json.error), /agent_not_paired/);
+    assert.equal(refused.json.status, 'rejected');
+    assert.equal(pendingReservations(stack), 0, 'refused confirm must release its reservation');
+    // The capacity is really free again: a fresh checkout prepares once pairing returns.
+    paired.current = true;
+    const again = await api(stack.server.port, '/api/x402/prepare', prepareBody(stack));
+    assert.equal(again.status, 200, JSON.stringify(again.json));
+  } finally {
+    await stack.server.close();
+  }
+});
+
+test('checkout confirm refuses when the permission was invalidated after prepare', async () => {
+  const stack = await buildStack();
+  try {
+    const res = await api(stack.server.port, '/api/x402/prepare', prepareBody(stack));
+    assert.equal(res.status, 200, JSON.stringify(res.json));
+    const checkout = res.json.checkout;
+    const signed = await buildSignedPayload(stack, checkout);
+    assert.equal(pendingReservations(stack), 1, 'prepare must reserve capacity');
+    const invalidated = stack.permissions.invalidateWallet(OWNER);
+    assert.equal(invalidated, 1, 'one permission must be invalidated');
+    const refused = await api(stack.server.port, '/api/x402/confirm', {
+      checkoutId: checkout.checkoutId,
+      signedTransaction: signed,
+    });
+    assert.equal(refused.status, 403, JSON.stringify(refused.json));
+    assert.equal(refused.json.ok, false);
+    assert.match(String(refused.json.error), /permission_revoked/);
+    assert.equal(refused.json.status, 'rejected');
+    assert.equal(pendingReservations(stack), 0, 'refused confirm must release its reservation');
+  } finally {
+    await stack.server.close();
+  }
+});
+
+test('checkout confirm refuses when the grant terms no longer fit after prepare', async () => {
+  const stack = await buildStack();
+  try {
+    const res = await api(stack.server.port, '/api/x402/prepare', prepareBody(stack));
+    assert.equal(res.status, 200, JSON.stringify(res.json));
+    const checkout = res.json.checkout;
+    const signed = await buildSignedPayload(stack, checkout);
+    // Narrow the grant below the prepared amount (500): the re-grant
+    // preserves the existing reservation, only the terms change.
+    await regrant(stack, { perTxMicroCcd: 100n, dailyMicroCcd: null, periodMicroCcd: null, periodSeconds: null });
+    assert.equal(pendingReservations(stack), 1, 're-grant must preserve the reservation');
+    const refused = await api(stack.server.port, '/api/x402/confirm', {
+      checkoutId: checkout.checkoutId,
+      signedTransaction: signed,
+    });
+    assert.equal(refused.status, 200, JSON.stringify(refused.json));
+    assert.equal(refused.json.ok, false);
+    assert.match(String(refused.json.error), /per_tx_limit_exceeded/);
+    assert.equal(refused.json.status, 'rejected');
+    assert.equal(pendingReservations(stack), 0, 'refused confirm must release its reservation');
+  } finally {
+    await stack.server.close();
+  }
+});
+
+test('unlink cancels a prepared checkout and invalidates the permission; a later confirm is refused', async () => {
+  const stack = await buildStack();
+  try {
+    const res = await api(stack.server.port, '/api/x402/prepare', prepareBody(stack));
+    assert.equal(res.status, 200, JSON.stringify(res.json));
+    const checkout = res.json.checkout;
+    const signed = await buildSignedPayload(stack, checkout);
+    assert.equal(pendingReservations(stack), 1, 'prepare must reserve capacity');
+    const unlink = await api(stack.server.port, '/api/unlink', { pairingId: stack.pairingId });
+    assert.equal(unlink.status, 200, JSON.stringify(unlink.json));
+    assert.equal(unlink.json.ok, true);
+    assert.equal(unlink.json.revoked, true);
+    assert.equal(stack.pairing.getPairing(stack.pairingId)?.state, 'revoked', 'pairing must be revoked');
+    assert.equal(stack.permissions.getPermission(OWNER, 'agent-1', CAIP2)?.revoked, true, 'permission must be invalidated');
+    assert.equal(pendingReservations(stack), 0, 'unlink must release the prepared checkout reservation');
+    const refused = await api(stack.server.port, '/api/x402/confirm', {
+      checkoutId: checkout.checkoutId,
+      signedTransaction: signed,
+    });
+    assert.equal(refused.status, 409, JSON.stringify(refused.json));
+    assert.equal(refused.json.ok, false);
+    assert.match(String(refused.json.error), /checkout_already_confirmed/);
+    assert.equal(pendingReservations(stack), 0, 'refused confirm must hold no reservation');
+    // And no fresh checkout can be prepared for the unlinked agent.
+    const again = await api(stack.server.port, '/api/x402/prepare', prepareBody(stack));
+    assert.equal(again.status, 403, JSON.stringify(again.json));
+    assert.match(String(again.json.error), /agent_not_paired/);
+  } finally {
+    await stack.server.close();
+  }
+});
+
+test('unlink racing a confirm: at most one wins, no settle after unlink', async () => {
+  let releaseSettle!: () => void;
+  const settleGate = new Promise<void>((resolve) => { releaseSettle = resolve; });
+  const stack = await buildStack({ settleGate });
+  try {
+    const res = await api(stack.server.port, '/api/x402/prepare', prepareBody(stack));
+    assert.equal(res.status, 200, JSON.stringify(res.json));
+    const checkout = res.json.checkout;
+    const signed = await buildSignedPayload(stack, checkout);
+    // Start the confirm and let it reach the facilitator settle, where
+    // it blocks on the gate: the checkout is now mid-confirm.
+    const confirming = stack.checkout.confirm({ checkoutId: checkout.checkoutId, signedTransaction: signed });
+    const deadline = Date.now() + 10_000;
+    while (stack.settleCalls.length < 1) {
+      if (Date.now() > deadline) throw new Error('confirm did not reach settle in time');
+      await new Promise((r) => setTimeout(r, 10));
+    }
+    // The unlink lands while the confirm is in flight: the mid-confirm
+    // checkout is left alone (0 cancelled) and the confirm wins.
+    const cancelled = stack.checkout.cancelPreparedForAgent('agent-1', CAIP2);
+    assert.equal(cancelled, 0, 'a mid-confirm checkout must not be cancelled');
+    releaseSettle();
+    const done = await confirming;
+    assert.equal(done.ok, true, JSON.stringify(done));
+    assert.equal(done.status, 'finalized');
+    assert.equal(stack.settleCalls.length, 2, 'settle runs twice by design (authorize + verification)');
+    assert.equal(stack.checkout.cancelPreparedForAgent('agent-1', CAIP2), 0, 'no prepared checkout remains');
+    // The other order: cancel first, then confirm loses.
+    stack.clock.ms += 1_000;
+    const res2 = await api(stack.server.port, '/api/x402/prepare', prepareBody(stack));
+    assert.equal(res2.status, 200, JSON.stringify(res2.json));
+    const checkout2 = res2.json.checkout;
+    const signed2 = await buildSignedPayload(stack, checkout2);
+    assert.equal(stack.checkout.cancelPreparedForAgent('agent-1', CAIP2), 1, 'the prepared checkout must be cancelled');
+    const refused = await stack.checkout.confirm({ checkoutId: checkout2.checkoutId, signedTransaction: signed2 });
+    assert.equal(refused.ok, false);
+    assert.equal(refused.status, 'rejected');
+    assert.equal(stack.settleCalls.length, 2, 'the refused confirm must not settle');
+    assert.equal(pendingReservations(stack), 0, 'the cancelled checkout must hold no reservation');
+  } finally {
+    releaseSettle();
     await stack.server.close();
   }
 });

@@ -198,6 +198,14 @@ export interface CheckoutService {
     signedTransaction: unknown;
   }): Promise<ConfirmResult>;
   cancel(input: { checkoutId: string }): CancelResult;
+  /**
+   * Cancel every still-prepared checkout for one agent on one network,
+   * releasing each reservation. A checkout already mid-confirm is left
+   * alone: its settle was authorized while the pairing was active, and
+   * the confirm refuses any second attempt. Returns how many were
+   * cancelled.
+   */
+  cancelPreparedForAgent(agentId: string, network: string): number;
   get(checkoutId: string): CheckoutView | null;
   /**
    * Capacity reservation for a still-prepared checkout with this
@@ -603,6 +611,45 @@ export function createCheckoutService(opts: CheckoutServiceOptions): CheckoutSer
     // confirm loses instead of settling twice.
     record.confirming = true;
 
+    // Current pairing + authorization, re-checked at confirm time: the
+    // pairing may have been revoked and the permission invalidated (or
+    // the grant narrowed) since prepare, and a prepared checkout must
+    // never settle on prepare-time authorization alone. The permission
+    // re-check excludes this checkout's own reservation, so it is not
+    // counted twice, and the reservation itself must still be pending.
+    // This runs synchronously — after `confirming` is set and before
+    // any await — so a revocation that lands first (which cancels this
+    // checkout) and this confirm cannot interleave: at most one wins.
+    // On refusal the reservation is released.
+    const currentAuthorization = (): { ok: true } | { ok: false; reason: string } => {
+      if (!opts.isPaired(record.agentId, record.network)) {
+        return { ok: false, reason: 'agent_not_paired' };
+      }
+      const allowed = opts.permissions.isPaymentAllowed({
+        walletAddress: record.ownerWalletAddress,
+        agentId: record.agentId,
+        network: record.network,
+        recipient: record.payTo,
+        amountMicroCcd: record.amountMicroCcd,
+        excludeReservationId: record.reservationId,
+      });
+      if (!allowed.ok) return { ok: false, reason: allowed.reason ?? 'authorization_revoked' };
+      const permission = opts.permissions.getPermission(record.ownerWalletAddress, record.agentId, record.network);
+      const reservation = permission?.reservations.get(record.reservationId);
+      if (!reservation || reservation.status !== 'pending') {
+        return { ok: false, reason: 'reservation_released' };
+      }
+      return { ok: true };
+    };
+    const current = currentAuthorization();
+    if (!current.ok) {
+      record.confirming = false;
+      record.status = 'rejected';
+      record.reason = current.reason;
+      record.onSettleFail(record.reservationId);
+      return { ok: false, status: 'rejected', reason: record.reason, checkout: publicView(record) };
+    }
+
     const mismatch = signedTransactionMismatch(record, signedTransaction);
     if (mismatch !== null) {
       record.confirming = false;
@@ -628,9 +675,11 @@ export function createCheckoutService(opts: CheckoutServiceOptions): CheckoutSer
     // verify + settle, with attribution so the payment lands in this
     // agent's dashboard history), then the provider's independent
     // on-chain verification + replay claim. The permission check here
-    // returns the reservation made at prepare — it does not re-reserve
-    // or re-validate terms (the digest match above already bound the
-    // signed transaction to the prepared terms).
+    // re-validates the CURRENT pairing and authorization (see above)
+    // and returns the reservation made at prepare only when they still
+    // hold — it never re-reserves, so the capacity is counted once.
+    // The digest match above already bound the signed transaction to
+    // the prepared terms.
     const decision = await authorizePayment({
       facilitator: opts.facilitator,
       paymentPayload: envelope,
@@ -646,7 +695,18 @@ export function createCheckoutService(opts: CheckoutServiceOptions): CheckoutSer
       // The service clock (injected in tests, real time in production):
       // expiry is judged against the same clock that built the checkout.
       nowSeconds: Math.floor(now() / 1000),
-      permissionCheck: () => ({ ok: true as const, reservationId: record.reservationId }),
+      // Re-validated at the last synchronous moment before any
+      // facilitator call: the check above already passed in this same
+      // synchronous stretch, so this only fires if the authorization
+      // changed in between — which cannot happen without an await —
+      // but the settle must never run on an unconditional pass. The
+      // prepare-time reservation is returned only when the current
+      // authorization still holds: nothing is re-reserved.
+      permissionCheck: () => {
+        const check = currentAuthorization();
+        if (!check.ok) return { ok: false as const, reason: check.reason };
+        return { ok: true as const, reservationId: record.reservationId };
+      },
       // Capacity becomes recorded spending only when the provider's
       // independent chain verification confirms the payment (below):
       // a facilitator settle alone — real or simulated — only retains
@@ -661,6 +721,14 @@ export function createCheckoutService(opts: CheckoutServiceOptions): CheckoutSer
       const ambiguous = isAmbiguousReason(decision.reason);
       record.status = ambiguous ? 'unknown' : 'rejected';
       record.reason = decision.reason;
+      // A refusal from the authorization check inside `authorizePayment`
+      // leaves the reservation untouched (no settle ran): release it
+      // here, so no capacity stays held for a checkout that can never
+      // settle. Every other refusal path already released or retained
+      // it inside `authorizePayment`.
+      if (decision.reason.startsWith('permission: ')) {
+        record.onSettleFail(record.reservationId);
+      }
       clearSettlement(record);
       return { ok: false, status: record.status, reason: decision.reason, checkout: publicView(record) };
     }
@@ -782,6 +850,16 @@ export function createCheckoutService(opts: CheckoutServiceOptions): CheckoutSer
     return { ok: false, status: 'rejected', reason: record.reason, checkout: publicView(record) };
   }
 
+  /**
+   * Move one still-prepared checkout to cancelled and release its
+   * reservation. The caller has already checked status + confirming.
+   */
+  function cancelPrepared(record: InternalCheckout): void {
+    record.status = 'rejected';
+    record.reason = 'cancelled';
+    record.onSettleFail(record.reservationId);
+  }
+
   function cancel(input: { checkoutId: string }): CancelResult {
     prune();
     const record = checkouts.get(input.checkoutId);
@@ -792,10 +870,20 @@ export function createCheckoutService(opts: CheckoutServiceOptions): CheckoutSer
     if (record.status !== 'prepared' || record.confirming) {
       return { ok: false, reason: 'checkout_already_confirmed' };
     }
-    record.status = 'rejected';
-    record.reason = 'cancelled';
-    record.onSettleFail(record.reservationId);
+    cancelPrepared(record);
     return { ok: true, status: 'rejected', reason: 'cancelled', checkout: publicView(record) };
+  }
+
+  function cancelPreparedForAgent(agentId: string, network: string): number {
+    prune();
+    let cancelled = 0;
+    for (const record of checkouts.values()) {
+      if (record.agentId !== agentId || record.network !== network) continue;
+      if (record.status !== 'prepared' || record.confirming) continue;
+      cancelPrepared(record);
+      cancelled++;
+    }
+    return cancelled;
   }
 
   function get(checkoutId: string): CheckoutView | null {
@@ -812,5 +900,5 @@ export function createCheckoutService(opts: CheckoutServiceOptions): CheckoutSer
     return undefined;
   }
 
-  return { prepare, confirm, cancel, get, reservationIdForDigest };
+  return { prepare, confirm, cancel, cancelPreparedForAgent, get, reservationIdForDigest };
 }
