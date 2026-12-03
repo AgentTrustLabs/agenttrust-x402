@@ -36,7 +36,7 @@ const REQUEST = {
   resourceUrl: 'https://provider.invalid/paid/resource',
   description: 'gated resource',
   mimeType: 'application/json',
-  amountMicroCcd: '250000',
+  amountMicroCcd: '1',
 };
 
 const fetchServing = (bytes) => async () => ({
@@ -197,7 +197,7 @@ test('full pipeline grants access with a receipt and a complete audit trail', as
   ok(result.granted, 'granted');
   eq(result.trust.trust_decision, 'TRUSTED', 'trust');
   eq(result.policy.code, 'ALLOWED', 'policy');
-  eq(result.requirements.amount, '250000', 'amount');
+  eq(result.requirements.amount, '1', 'amount');
   eq(result.requirements.asset, 'CCD', 'asset');
   eq(result.requirements.payTo, OWNER, 'payTo taken from the registry record');
   eq(result.receipt.transaction, TX, 'receipt tx');
@@ -315,7 +315,7 @@ test('policy amount cap blocks commerce before payment', async () => {
   const fac = mockFacilitator('ok');
   const result = await runCommerce(client, { tokenId: TOKEN_ID }, REQUEST, baseDeps({
     facilitator: fac,
-    policy: { ...STRICT_POLICY, maxAmountMicroCcd: '1000' },
+    policy: { ...STRICT_POLICY, maxAmountMicroCcd: '0' },
   }));
   eq(result.stage, 'trust_rejected', 'stage');
   notOk(result.granted, 'denied');
@@ -382,7 +382,7 @@ test('a payload tampered at the client is rejected before settlement', async () 
   const result = await runCommerce(client, { tokenId: TOKEN_ID }, REQUEST, baseDeps({
     facilitator: fac,
     createPaymentPayload: async req => {
-      const p = structuralPayload({ ...req, amount: '1' }); // underpays
+      const p = structuralPayload({ ...req, amount: '2' }); // underpays
       return p as never;
     },
   }));

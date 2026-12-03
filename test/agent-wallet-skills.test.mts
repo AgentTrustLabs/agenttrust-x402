@@ -247,13 +247,13 @@ test('08. wrong network is rejected', async () => {
 test('09. paused, revoked, and recovery-required wallets are rejected for payments', async () => {
   const { skills, mgr, walletId } = await buildStack({ funded: true });
   mgr.pause(walletId);
-  const paused = await skills.invoke(ctx(), 'wallet_request_payment', { recipient: RECIPIENT, amountMicroCcd: '100' });
+  const paused = await skills.invoke(ctx(), 'wallet_request_payment', { recipient: RECIPIENT, amountMicroCcd: '1' });
   eq((paused as { code: string }).code, 'wallet_paused', 'paused');
   mgr.resume(walletId);
-  const okRes = await skills.invoke(ctx(), 'wallet_request_payment', { recipient: RECIPIENT, amountMicroCcd: '100' });
+  const okRes = await skills.invoke(ctx(), 'wallet_request_payment', { recipient: RECIPIENT, amountMicroCcd: '1' });
   eq(okRes.ok, true, 'resumed allows');
   mgr.revoke(walletId);
-  const revoked = await skills.invoke(ctx(), 'wallet_request_payment', { recipient: RECIPIENT, amountMicroCcd: '100' });
+  const revoked = await skills.invoke(ctx(), 'wallet_request_payment', { recipient: RECIPIENT, amountMicroCcd: '1' });
   eq((revoked as { code: string }).code, 'wallet_revoked', 'revoked');
 });
 
@@ -317,7 +317,7 @@ test('13. manual policy returns approval_required, and an approval request is no
 
 test('14. owner approval is required and bound to exact parameters', async () => {
   const { skills, permissions } = await buildStack({ funded: true, policy: 'manual' });
-  const req = await skills.invoke(ctx(), 'wallet_request_approval', { recipient: RECIPIENT, amountMicroCcd: '100', context: 'c1' });
+  const req = await skills.invoke(ctx(), 'wallet_request_approval', { recipient: RECIPIENT, amountMicroCcd: '1', context: 'c1' });
   const approvalId = (req as { data: any }).data.approvalId as string;
   // owner approves with a real signature
   const { signer, accountInfo } = makeTestKey();
@@ -325,7 +325,7 @@ test('14. owner approval is required and bound to exact parameters', async () =>
   const signature = await signMessage(AccountAddress.fromBase58(SENDER), challenge.message, signer as never);
   const ap = await permissions.approveApproval({
     approvalId, walletAddress: SENDER, agentId: 'agent-1', network: CAIP2,
-    recipient: RECIPIENT, amountMicroCcd: '100', context: 'c1', challenge, signature, accountInfo: accountInfo as never,
+    recipient: RECIPIENT, amountMicroCcd: '1', context: 'c1', challenge, signature, accountInfo: accountInfo as never,
   });
   eq(ap.ok, true, 'approved');
   const token = (ap as { token: string }).token;
@@ -334,10 +334,10 @@ test('14. owner approval is required and bound to exact parameters', async () =>
   eq(tampered.ok, false, 'tampered rejected');
   eq((tampered as { code: string }).code, 'approval_param_mismatch', 'code');
   // exact parameters succeed
-  const good = await skills.invoke(ctx(), 'wallet_request_payment', { recipient: RECIPIENT, amountMicroCcd: '100', context: 'c1', approvalToken: token });
+  const good = await skills.invoke(ctx(), 'wallet_request_payment', { recipient: RECIPIENT, amountMicroCcd: '1', context: 'c1', approvalToken: token });
   eq(good.ok, true, 'approved payment executes');
   // replay rejected
-  const replay = await skills.invoke(ctx(), 'wallet_request_payment', { recipient: RECIPIENT, amountMicroCcd: '100', context: 'c1', approvalToken: token });
+  const replay = await skills.invoke(ctx(), 'wallet_request_payment', { recipient: RECIPIENT, amountMicroCcd: '1', context: 'c1', approvalToken: token });
   eq(replay.ok, false, 'replay rejected');
 });
 
@@ -346,7 +346,7 @@ test('14. owner approval is required and bound to exact parameters', async () =>
 test('15. bounded_auto payment settles through the existing pipeline but is unverified without a chain read', async () => {
   const { skills, facilitator } = await buildStack({ funded: true, limits: { perTx: 1000n } });
   CALLS.length = 0;
-  const r = await skills.invoke(ctx(), 'wallet_request_payment', { recipient: RECIPIENT, amountMicroCcd: '500', context: 'c' });
+  const r = await skills.invoke(ctx(), 'wallet_request_payment', { recipient: RECIPIENT, amountMicroCcd: '1', context: 'c' });
   eq(r.ok, true, 'skill ran');
   eq((r as { data: any }).data.state, 'settled_unverified', 'settle alone is never reported as executed without a chain read');
   ok(facilitator.calls.includes('verify'), 'facilitator verified');
@@ -369,16 +369,16 @@ test('17. recipient allowlist is enforced', async () => {
   eq(bad.ok, false, 'rejected');
   eq((bad as { code: string }).code, 'recipient_not_allowed', 'code');
   eq(CALLS.length, 0, 'no facilitator call');
-  const good = await skills.invoke(ctx(), 'wallet_request_payment', { recipient: RECIPIENT, amountMicroCcd: '100' });
+  const good = await skills.invoke(ctx(), 'wallet_request_payment', { recipient: RECIPIENT, amountMicroCcd: '1' });
   eq(good.ok, true, 'allowed recipient');
 });
 
 test('18. daily limit blocks the second payment', async () => {
-  const { skills } = await buildStack({ funded: true, limits: { daily: 1000n } });
-  const first = await skills.invoke(ctx(), 'wallet_request_payment', { recipient: RECIPIENT, amountMicroCcd: '600' });
+  const { skills } = await buildStack({ funded: true, limits: { daily: 1n } });
+  const first = await skills.invoke(ctx(), 'wallet_request_payment', { recipient: RECIPIENT, amountMicroCcd: '1' });
   eq(first.ok, true, 'first ok');
   CALLS.length = 0;
-  const second = await skills.invoke(ctx(), 'wallet_request_payment', { recipient: RECIPIENT, amountMicroCcd: '600' });
+  const second = await skills.invoke(ctx(), 'wallet_request_payment', { recipient: RECIPIENT, amountMicroCcd: '1' });
   eq(second.ok, false, 'second blocked');
   eq((second as { code: string }).code, 'daily_limit_exceeded', 'code');
   eq(CALLS.length, 0, 'no facilitator call');
@@ -502,7 +502,7 @@ const stubChain = (summary: Record<string, unknown>) => ({
 
 test('25. simulated settle is reported as simulated, never executed', async () => {
   const { skills } = await buildStack({ funded: true, facilitator: mockFacilitator('ok') });
-  const r = await skills.invoke(ctx(), 'wallet_request_payment', { recipient: RECIPIENT, amountMicroCcd: '500', context: 'c' });
+  const r = await skills.invoke(ctx(), 'wallet_request_payment', { recipient: RECIPIENT, amountMicroCcd: '1', context: 'c' });
   eq(r.ok, true, 'skill ran');
   const d = (r as { data: any }).data;
   eq(d.state, 'simulated', 'simulated settle is not executed');
@@ -514,9 +514,9 @@ test('26. chain-finalized matching transfer is reported as executed', async () =
   const { skills } = await buildStack({
     funded: true,
     facilitator: liveFacilitator(txHash),
-    chain: stubChain({ status: 'finalized', recipient: RECIPIENT, amount: '500', network: CAIP2, blockHash: 'c'.repeat(64) }),
+    chain: stubChain({ status: 'finalized', recipient: RECIPIENT, amount: '1', network: CAIP2, blockHash: 'c'.repeat(64) }),
   });
-  const r = await skills.invoke(ctx(), 'wallet_request_payment', { recipient: RECIPIENT, amountMicroCcd: '500', context: 'c' });
+  const r = await skills.invoke(ctx(), 'wallet_request_payment', { recipient: RECIPIENT, amountMicroCcd: '1', context: 'c' });
   eq(r.ok, true, 'skill ran');
   const d = (r as { data: any }).data;
   eq(d.state, 'executed', 'finalized matching transfer executes');
@@ -529,9 +529,9 @@ test('27. pending chain read is reported as settled_unverified, never executed',
   const { skills } = await buildStack({
     funded: true,
     facilitator: liveFacilitator(txHash),
-    chain: stubChain({ status: 'pending', recipient: RECIPIENT, amount: '500', network: CAIP2 }),
+    chain: stubChain({ status: 'pending', recipient: RECIPIENT, amount: '1', network: CAIP2 }),
   });
-  const r = await skills.invoke(ctx(), 'wallet_request_payment', { recipient: RECIPIENT, amountMicroCcd: '500', context: 'c' });
+  const r = await skills.invoke(ctx(), 'wallet_request_payment', { recipient: RECIPIENT, amountMicroCcd: '1', context: 'c' });
   eq(r.ok, true, 'skill ran');
   eq((r as { data: any }).data.state, 'settled_unverified', 'pending is not executed');
 });
@@ -543,14 +543,14 @@ test('28. unavailable chain read, or a throwing chain reader, is settled_unverif
     facilitator: liveFacilitator(txHash),
     chain: stubChain({ status: 'unavailable' }),
   });
-  const r = await skills.invoke(ctx(), 'wallet_request_payment', { recipient: RECIPIENT, amountMicroCcd: '500', context: 'c' });
+  const r = await skills.invoke(ctx(), 'wallet_request_payment', { recipient: RECIPIENT, amountMicroCcd: '1', context: 'c' });
   eq(r.ok, true, 'skill ran');
   eq((r as { data: any }).data.state, 'settled_unverified', 'unavailable is not executed');
   const throwing = {
     async readTransfer(_h: string): Promise<never> { throw new Error('node down'); },
   };
   const s2 = await buildStack({ funded: true, facilitator: liveFacilitator(txHash), chain: throwing });
-  const r2 = await s2.skills.invoke(ctx(), 'wallet_request_payment', { recipient: RECIPIENT, amountMicroCcd: '500', context: 'c' });
+  const r2 = await s2.skills.invoke(ctx(), 'wallet_request_payment', { recipient: RECIPIENT, amountMicroCcd: '1', context: 'c' });
   eq(r2.ok, true, 'skill ran');
   eq((r2 as { data: any }).data.state, 'settled_unverified', 'throwing reader fails closed to unverified');
 });
@@ -562,7 +562,7 @@ test('29. finalized transfer with a mismatched amount fails, never executes', as
     facilitator: liveFacilitator(txHash),
     chain: stubChain({ status: 'finalized', recipient: RECIPIENT, amount: '999', network: CAIP2 }),
   });
-  const r = await skills.invoke(ctx(), 'wallet_request_payment', { recipient: RECIPIENT, amountMicroCcd: '500', context: 'c' });
+  const r = await skills.invoke(ctx(), 'wallet_request_payment', { recipient: RECIPIENT, amountMicroCcd: '1', context: 'c' });
   eq(r.ok, false, 'mismatch rejected');
   eq((r as { code: string }).code, 'chain_mismatch', 'code');
 });
@@ -572,9 +572,9 @@ test('30. finalized transfer rejected on chain fails, never executes', async () 
   const { skills } = await buildStack({
     funded: true,
     facilitator: liveFacilitator(txHash),
-    chain: stubChain({ status: 'rejected', recipient: RECIPIENT, amount: '500', network: CAIP2 }),
+    chain: stubChain({ status: 'rejected', recipient: RECIPIENT, amount: '1', network: CAIP2 }),
   });
-  const r = await skills.invoke(ctx(), 'wallet_request_payment', { recipient: RECIPIENT, amountMicroCcd: '500', context: 'c' });
+  const r = await skills.invoke(ctx(), 'wallet_request_payment', { recipient: RECIPIENT, amountMicroCcd: '1', context: 'c' });
   eq(r.ok, false, 'rejected on chain');
   eq((r as { code: string }).code, 'chain_rejected', 'code');
 });

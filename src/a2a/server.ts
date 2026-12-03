@@ -26,7 +26,8 @@
  * the server answers with TASK_STATE_INPUT_REQUIRED + payment-required
  * metadata; the client pays through the AgentTrust payment path and
  * resubmits the signed payload; the server verifies (preflight → facilitator
- * verify → facilitator settle, idempotent) and then INDEPENDENTLY verifies
+ * verify → facilitator settle, skipped when the chain already holds the
+ * settlement) and then INDEPENDENTLY verifies
  * the exact transaction on Concordium Testnet through the injected
  * ChainVerifier (finalized status, sender, recipient, amount, network,
  * sponsor) — only then is the payment recorded as settled and the skill
@@ -98,7 +99,7 @@ export interface A2AServerOptions {
   /** Per-agent base path, e.g. "/a2a/agents/1004". */
   basePath: string;
   taskStore: A2ATaskStore;
-  /** Facilitator client used to verify + (idempotently) settle payments. */
+  /** Facilitator client used to verify + settle payments. Double settlement is prevented locally (see `findConfirmedSettlement`): the facilitator's settle is never assumed idempotent. */
   facilitator: ConsumerFacilitator;
   /** On-chain account receiving paid-skill payments. Null = paid skills disabled. */
   payTo: string | null;
@@ -389,8 +390,9 @@ export class A2AServer {
    *     the node, or the tx is not yet finalized). The caller keeps the
    *     task INPUT_REQUIRED with paymentStatus 'submitted' so the client
    *     can resubmit the same payload after the evidence exists; the
-   *     facilitator's settle is idempotent on the digest, so resubmission
-   *     never pays twice. The skill is NOT executed. Nothing is
+   *     facilitator's settle is never assumed idempotent: a resubmission
+   *     re-checks the chain for a finalized settlement before settling
+   *     again, so resubmission never pays twice. The skill is NOT executed. Nothing is
    *     resubmitted automatically.
    *   - 'mismatch' — the chain evidence EXISTS but disagrees with the
    *     demand. The caller FAILS the task with paymentStatus 'failed';
@@ -524,6 +526,63 @@ export class A2AServer {
   }
 
   /**
+   * Pre-settle check: does the chain already hold a finalized
+   * transaction for this payment? Candidate hashes come from the
+   * durable task record (a previous settle attempt stored its hash
+   * with this digest) and from the facilitator's payment detail for
+   * the digest; every candidate is verified through the same chain
+   * gate that confirms a fresh settle, so a hash is only trusted
+   * when the chain itself says it is the demanded payment. Returns
+   * the confirmed settlement, or `{ settled: false }` when no
+   * candidate is chain-confirmed (unknown, pending, or mismatched).
+   *
+   * This is the local double-settlement protection: a resubmission
+   * after an ambiguous settle calls this before settling again, and
+   * skips the settle call when the payment already landed. It never
+   * relies on the facilitator's settle being idempotent.
+   *
+   * Reusable step: the next recovery work (a task recorded 'settled'
+   * but never completed — skill not executed, receipt not attached)
+   * reuses this to re-derive the settlement from the chain instead of
+   * settling again: call it with the stored digest/requirements, and
+   * complete from the returned evidence when it settles.
+   */
+  private async findConfirmedSettlement(args: {
+    taskId: string;
+    digest: string;
+    requirements: PaymentRequirements;
+    expectedSender: string | null;
+  }): Promise<
+    | { settled: true; txHash: string; chain: ChainTransferSummary }
+    | { settled: false }
+  > {
+    const record = this.taskStore.get(args.taskId);
+    const candidates: string[] = [];
+    if (record?.txHash && record.paymentDigest === args.digest) candidates.push(record.txHash);
+    if (this.facilitator.getPaymentDetail) {
+      try {
+        const detail = await this.facilitator.getPaymentDetail(args.digest);
+        if (detail.status === 200 && isRecord(detail.body)) {
+          const tx = (detail.body as Record<string, unknown>)['transaction'];
+          if (typeof tx === 'string' && tx.length > 0 && !candidates.includes(tx)) candidates.push(tx);
+        }
+      } catch {
+        // Detail unavailable: the stored candidate (if any) still stands.
+      }
+    }
+    for (const txHash of candidates) {
+      const gate = await this.verifyChainSettlement({
+        txHash,
+        requirements: args.requirements,
+        expectedSender: args.expectedSender,
+        digest: args.digest,
+      });
+      if (gate.ok) return { settled: true, txHash, chain: gate.chain };
+    }
+    return { settled: false };
+  }
+
+  /**
    * Verify a submitted payment and, on success, execute the skill.
    * Returns the final task + the stream events. A settle THROW is ambiguous:
    * the task stays INPUT_REQUIRED (paymentStatus 'submitted') so the client
@@ -580,37 +639,61 @@ export class A2AServer {
       return { ...failed, ambiguous: false };
     }
 
+    const digest = a2aPaymentDigest(payload);
+    const expectedSender = senderOfEnvelope(payload);
     const attribution =
       callerAgentId !== 'unknown' && callerWalletId
         ? { agentId: callerAgentId, walletId: callerWalletId }
         : undefined;
+    // Pre-settle check: a resubmission after an ambiguous settle must
+    // not settle twice. When the chain already holds a finalized
+    // transaction for this digest, skip the settle call and continue
+    // from the existing evidence below (the detail read + chain gate
+    // run unchanged).
+    const alreadySettled = await this.findConfirmedSettlement({
+      taskId: task.id,
+      digest,
+      requirements,
+      expectedSender,
+    });
     let settle: Awaited<ReturnType<ConsumerFacilitator['settle']>>;
-    try {
-      settle = attribution
-        ? await this.facilitator.settle(payload, requirements, { attribution })
-        : await this.facilitator.settle(payload, requirements);
-    } catch (e) {
-      // Ambiguous: the facilitator may have settled after the client stopped
-      // waiting. Leave the task INPUT_REQUIRED so the client can resubmit the
-      // same payload (the facilitator's settle is idempotent on the digest).
-      this.taskStore.update(task.id, {
-        task,
-        taskState: 'TASK_STATE_INPUT_REQUIRED',
-        paymentStatus: 'submitted',
-        detail: `settle threw (ambiguous, resubmission allowed): ${(e as Error).message}`,
-      });
-      const waiting: Task = {
-        ...task,
-        status: {
-          state: 'TASK_STATE_INPUT_REQUIRED',
-          message: this.newMessage(
-            'ROLE_AGENT',
-            'Payment verification is ambiguous — the settlement outcome is unknown. Resubmit the same signed payload to verify again; do not pay twice.',
-          ),
-          timestamp: a2aTimestamp(this.now()),
-        },
+    if (alreadySettled.settled) {
+      settle = {
+        success: true,
+        transaction: alreadySettled.txHash,
+        network: requirements.network,
+        amount: requirements.amount,
       };
-      return { task: waiting, events: [{ task: waiting }], ambiguous: true };
+    } else {
+      try {
+        settle = attribution
+          ? await this.facilitator.settle(payload, requirements, { attribution })
+          : await this.facilitator.settle(payload, requirements);
+      } catch (e) {
+        // Ambiguous: the facilitator may have settled after the client stopped
+        // waiting. Leave the task INPUT_REQUIRED so the client can resubmit the
+        // same payload; the resubmission re-checks the chain for a finalized
+        // settlement before settling again, so it never pays twice.
+        this.taskStore.update(task.id, {
+          task,
+          taskState: 'TASK_STATE_INPUT_REQUIRED',
+          paymentStatus: 'submitted',
+          paymentDigest: digest,
+          detail: `settle threw (ambiguous, resubmission allowed): ${(e as Error).message}`,
+        });
+        const waiting: Task = {
+          ...task,
+          status: {
+            state: 'TASK_STATE_INPUT_REQUIRED',
+            message: this.newMessage(
+              'ROLE_AGENT',
+              'Payment verification is ambiguous — the settlement outcome is unknown. Resubmit the same signed payload to verify again; do not pay twice.',
+            ),
+            timestamp: a2aTimestamp(this.now()),
+          },
+        };
+        return { task: waiting, events: [{ task: waiting }], ambiguous: true };
+      }
     }
     if (!settle?.success) {
       const reason = `settlement failed: ${settle?.errorReason ?? 'unknown'}${settle?.errorMessage ? ` — ${settle.errorMessage}` : ''}`;
@@ -627,7 +710,21 @@ export class A2AServer {
       return { ...failed, ambiguous: false };
     }
 
-    const digest = a2aPaymentDigest(payload);
+    // Durable settle-attempt record: the settle was issued and its hash
+    // is stored now, before the detail read and the chain gate, so a
+    // restart between settle and completion does not lose the knowledge
+    // that a settle was attempted — a resubmission re-derives it from
+    // the chain instead of settling again.
+    this.taskStore.update(task.id, {
+      task,
+      taskState: 'TASK_STATE_INPUT_REQUIRED',
+      paymentStatus: 'submitted',
+      paymentDigest: digest,
+      txHash: settle.transaction,
+      facilitatorRecordRef: digest,
+      detail: `settle issued tx=${settle.transaction} (awaiting chain confirmation)`,
+    });
+
     const settledAt = a2aTimestamp(this.now());
     // Resolve the block from the facilitator's stored record when available.
     let block: number | null = null;
@@ -666,7 +763,6 @@ export class A2AServer {
     // payment and the account that signed the payload. No payment is
     // recorded as finalized and no paid skill executes until this gate
     // passes.
-    const expectedSender = senderOfEnvelope(payload);
     const chainGate = await this.verifyChainSettlement({
       txHash: settle.transaction,
       requirements,
@@ -677,9 +773,9 @@ export class A2AServer {
       if (chainGate.kind === 'ambiguous') {
         // Outcome unknown: keep the task INPUT_REQUIRED with the
         // facilitator's settle evidence preserved, so the client can
-        // resubmit the same payload after the evidence exists. The
-        // facilitator's settle is idempotent on the digest, so
-        // resubmission never pays twice. Never resubmit automatically.
+        // resubmit the same payload after the evidence exists. A
+        // resubmission re-checks the chain before settling again, so
+        // it never pays twice. Never resubmit automatically.
         const waiting: Task = {
           ...task,
           status: {
@@ -818,11 +914,12 @@ export class A2AServer {
         // previous submission ended ambiguously (settle threw, or the
         // chain evidence was missing / not yet finalized) and the client
         // is resubmitting the same payload so the server can verify it
-        // again. The facilitator's settle is idempotent on the digest,
-        // so a resubmission never pays twice. (Before the chain gate,
-        // this guard only accepted 'required', which rejected exactly
-        // the resubmissions the ambiguity handling promises — the gate
-        // exposed that the resubmission contract was unenforceable.)
+        // again. A resubmission re-checks the chain for a finalized
+        // settlement before settling again, so it never pays twice.
+        // (Before the chain gate, this guard only accepted 'required',
+        // which rejected exactly the resubmissions the ambiguity
+        // handling promises — the gate exposed that the resubmission
+        // contract was unenforceable.)
         if (task.status.state !== 'TASK_STATE_INPUT_REQUIRED' || (record.paymentStatus !== 'required' && record.paymentStatus !== 'submitted')) {
           throw Object.assign(new Error(`task ${message.taskId} is not awaiting payment (state ${task.status.state}, payment ${record.paymentStatus})`), {
             code: A2A_ERRORS.INVALID_PARAMS,

@@ -770,11 +770,12 @@ test('amount wiring: balance covers 1 µCCD but not 2 (executor pre-check + buil
     eq(w.nonceCalls.count, nonceBefore, 'no nonce fetched for the refused payment — nothing signed');
     eq(w.facilitator.settleCalls, 1, 'facilitator settle called only for the authorized payment');
     // The builder gate itself got the amount too (not only the executor
-    // pre-check): a direct factory build for 2 µCCD refuses the same way.
+    // pre-check): a direct factory build for 2 µCCD refuses at the
+    // ceiling, before the readiness check runs.
     const built = await w.factory(requirement('2'), { agentId: AGENT_A_ID, ownerWalletAddress: OWNER, network: CAIP2 });
     eq(built.ok, false, 'direct builder build for 2 µCCD is refused');
     if (built.ok) return;
-    eq(built.reason, 'wallet_not_payment_ready: funded', 'builder gate refusal names the funded condition');
+    eq(built.reason, 'amount_ceiling_exceeded', 'builder gate refuses above the ceiling before the readiness check');
     eq(w.nonceCalls.count, nonceBefore, 'builder gate refused before the nonce fetch');
   } finally {
     w.close();
@@ -880,11 +881,11 @@ test('gate preserved: ambiguous chain evidence keeps the task INPUT_REQUIRED, sk
     // so there is exactly one facilitator record. Neither is a retry.
     eq(w.facilitator.settleCalls, 2, 'two settles for one explicit flow (executor + server re-settle, same digest)');
     eq(w.facilitator.records.size, 1, 'one facilitator record — the server re-settle is idempotent');
-    eq(w.chainVerifier?.calls.length, 1, 'chain gate ran exactly once');
+    eq(w.chainVerifier?.calls.length, 2, 'chain read twice: pre-settle verification + chain gate');
     // Nothing resubmits on its own: the server has no retry loop.
     await sleep(150);
     eq(w.facilitator.settleCalls, 2, 'no second settle after waiting — nothing auto-retried');
-    eq(w.chainVerifier?.calls.length, 1, 'no second chain read after waiting — nothing auto-retried');
+    eq(w.chainVerifier?.calls.length, 2, 'no second chain read after waiting — nothing auto-retried');
     eq(w.taskStore.get(result.task.id)?.paymentStatus, 'submitted', 'record still submitted after waiting');
   } finally {
     await w.closeServer();
@@ -942,11 +943,11 @@ test('no auto-retry: explicit resubmission of the same payload is client-driven 
     // re-settle, idempotent on the digest → one record).
     eq(w.facilitator.settleCalls, 2, 'two settles for the explicit submission (executor + server)');
     eq(w.facilitator.records.size, 1, 'one facilitator record for the explicit submission');
-    eq(w.chainVerifier?.calls.length, 1, 'one chain read for the explicit submission');
+    eq(w.chainVerifier?.calls.length, 2, 'two chain reads for the explicit submission (pre-settle verification + gate)');
     // No background retry between the explicit submissions.
     await sleep(150);
     eq(w.facilitator.settleCalls, 2, 'no settle while waiting — nothing auto-retried');
-    eq(w.chainVerifier?.calls.length, 1, 'no chain read while waiting — nothing auto-retried');
+    eq(w.chainVerifier?.calls.length, 2, 'no chain read while waiting — nothing auto-retried');
     // The CLIENT resubmits the SAME signed payload: the server settles it
     // again (third call, idempotent — no second record), the gate runs
     // again, the task stays INPUT_REQUIRED, the skill still does not execute.
@@ -963,7 +964,7 @@ test('no auto-retry: explicit resubmission of the same payload is client-driven 
     ok(!resubmitted.task.artifacts || resubmitted.task.artifacts.length === 0, 'resubmission still executes nothing');
     eq(w.facilitator.settleCalls, 3, 'resubmission settles once more through the server (idempotent)');
     eq(w.facilitator.records.size, 1, 'resubmission created no second facilitator record (idempotent settle)');
-    eq(w.chainVerifier?.calls.length, 2, 'the chain gate ran again on the explicit resubmission');
+    eq(w.chainVerifier?.calls.length, 4, 'the chain gate ran again on the explicit resubmission (pre-settle verification + gate)');
   } finally {
     await w.closeServer();
   }

@@ -49,7 +49,7 @@ const FEE_PAYER = '3xRV448QMiTDyeAdiS9FfzZLWFUnKqTJZ2bx2aNd44zksrSxUK';
 // so the challenge fixture must use it.
 const PAY_TO = '4dWn8miA4PB7qE7mQpAPtG71JNWz5BBsNJPuq98znRF5evZg4d';
 const RECIPIENT2 = OWNER;
-const AMOUNT = '500';
+const AMOUNT = '1';
 const RESOURCE_URL = 'https://example.com/protected';
 const ORIGIN = 'http://127.0.0.1:4518';
 const EXPLORER_TX = 'https://ccdexplorer.io/testnet/transaction';
@@ -98,6 +98,15 @@ interface StackOptions {
   isPaired?: (agentId: string, network: string) => boolean;
   /** When set, every facilitator settle waits on this promise first (race tests). */
   settleGate?: Promise<void>;
+  /** When set, every facilitator verify waits on this promise first (race tests). */
+  verifyGate?: Promise<void>;
+  /**
+   * Mutable chain state for reconciliation tests: the chain fake reads
+   * `status`/`recipient`/`amount` from here (falling back to the
+   * fixed `chainStatus`/`chainRecipient`/`chainAmount` options), so a
+   * test can flip the chain outcome between confirm and reconcile.
+   */
+  chainState?: { status?: 'finalized' | 'pending' | 'unavailable' | 'rejected'; recipient?: string; amount?: string };
 }
 
 interface ServerHandle {
@@ -184,16 +193,17 @@ async function buildStack(opts: StackOptions = {}) {
   const readiness = manager.getPaymentReadiness(wallet.walletId, { amountMicroCcd: AMOUNT });
   const chain = {
     async readTransfer(txHash: string) {
+      const status = opts.chainState?.status ?? opts.chainStatus;
       const base = {
         sender: AGENT_ACCOUNT,
         sponsor: opts.feePayer === null ? undefined : (opts.feePayer ?? FEE_PAYER),
-        recipient: opts.chainRecipient ?? PAY_TO,
-        amount: opts.chainAmount ?? AMOUNT,
+        recipient: opts.chainState?.recipient ?? opts.chainRecipient ?? PAY_TO,
+        amount: opts.chainState?.amount ?? opts.chainAmount ?? AMOUNT,
         network: CAIP2,
       };
-      if (opts.chainStatus === 'unavailable') return { ...base, status: 'unavailable' as const, blockHash: undefined };
-      if (opts.chainStatus === 'pending') return { ...base, status: 'pending' as const, blockHash: undefined };
-      if (opts.chainStatus === 'rejected') {
+      if (status === 'unavailable') return { ...base, status: 'unavailable' as const, blockHash: undefined };
+      if (status === 'pending') return { ...base, status: 'pending' as const, blockHash: undefined };
+      if (status === 'rejected') {
         return { ...base, status: 'rejected' as const, blockHash: undefined, failed: opts.chainFailed ?? false };
       }
       return { ...base, status: 'finalized' as const, blockHash: 'block-' + txHash.slice(0, 8) };
@@ -201,8 +211,14 @@ async function buildStack(opts: StackOptions = {}) {
   };
   const inner = mockFacilitator(opts.facilitatorMode === 'throw' ? 'ok' : (opts.facilitatorMode ?? 'ok'));
   const settleCalls: Array<{ attribution?: unknown }> = [];
+  const verifyCalls: Array<{}> = [];
   const facilitator = {
     ...inner,
+    async verify(payload: unknown, reqs: unknown) {
+      verifyCalls.push({});
+      if (opts.verifyGate) await opts.verifyGate;
+      return inner.verify(payload as never, reqs as never);
+    },
     async settle(payload: unknown, reqs: unknown, settleOpts?: { attribution?: { agentId: string; walletId: string } }) {
       settleCalls.push({ attribution: settleOpts?.attribution });
       if (opts.settleGate) await opts.settleGate;
@@ -280,6 +296,7 @@ async function buildStack(opts: StackOptions = {}) {
   });
   return {
     clock,
+    chainState: opts.chainState,
     pairing,
     permissions,
     manager,
@@ -291,6 +308,7 @@ async function buildStack(opts: StackOptions = {}) {
     registry,
     facilitator,
     settleCalls,
+    verifyCalls,
     server,
     readiness,
   };
@@ -442,7 +460,7 @@ test('checkout prepare enforces per-tx and daily limits through reservations', a
   // limit breach is refused there as `wallet_not_payment_ready: policy`
   // before the gate; the gate remains the authoritative check (and the
   // only one that enforces the recipient allowlist).
-  const stack = await buildStack({ perTx: 400n });
+  const stack = await buildStack({ perTx: 0n });
   try {
     const perTx = await api(stack.server.port, '/api/x402/prepare', prepareBody(stack));
     assert.equal(perTx.status, 422);
@@ -450,7 +468,7 @@ test('checkout prepare enforces per-tx and daily limits through reservations', a
   } finally {
     await stack.server.close();
   }
-  const daily = await buildStack({ daily: 600n });
+  const daily = await buildStack({ daily: 1n });
   try {
     const first = await api(daily.server.port, '/api/x402/prepare', prepareBody(daily));
     assert.equal(first.status, 200, JSON.stringify(first.json));
@@ -464,17 +482,17 @@ test('checkout prepare enforces per-tx and daily limits through reservations', a
 });
 
 test('checkout prepare with explicit send terms uses a dedicated provider at confirm', async () => {
-  const stack = await buildStack({ chainRecipient: RECIPIENT2, chainAmount: '100' });
+  const stack = await buildStack({ chainRecipient: RECIPIENT2, chainAmount: '1' });
   try {
     const res = await api(stack.server.port, '/api/x402/prepare', prepareBody(stack, {
       payTo: RECIPIENT2,
-      amountMicroCcd: '100',
+      amountMicroCcd: '1',
       resourceUrl: 'agenttrust://agent/agent-1/payment',
     }));
     assert.equal(res.status, 200, JSON.stringify(res.json));
     const checkout = res.json.checkout;
     assert.equal(checkout.payTo, RECIPIENT2);
-    assert.equal(checkout.amountMicroCcd, '100');
+    assert.equal(checkout.amountMicroCcd, '1');
     assert.equal(checkout.resourceUrl, 'agenttrust://agent/agent-1/payment');
     const signed = await buildSignedPayload(stack, checkout);
     const confirmed = await api(stack.server.port, '/api/x402/confirm', {
@@ -501,11 +519,11 @@ test('checkout prepare fails closed when the challenge has no fee payer', async 
 });
 
 test('checkout end-to-end over HTTP: prepare -> approval page -> confirm -> finalized', async () => {
-  // Daily limit 600 with a 500 payment: prepare reserves 500, and the
+  // Daily limit 1 with a 1 payment: prepare reserves 1, and the
   // approval-page signing must exclude that reservation from its own
-  // capacity re-check (0 spent + 500 reserved + 500 amount would
-  // otherwise exceed 600 and make the checkout unsignable).
-  const stack = await buildStack({ daily: 600n });
+  // capacity re-check (0 spent + 1 reserved + 1 amount would
+  // otherwise exceed 1 and make the checkout unsignable).
+  const stack = await buildStack({ daily: 1n });
   try {
     const res = await api(stack.server.port, '/api/x402/prepare', prepareBody(stack));
     assert.equal(res.status, 200, JSON.stringify(res.json));
@@ -542,7 +560,7 @@ test('checkout end-to-end over HTTP: prepare -> approval page -> confirm -> fina
 });
 
 test('checkout confirm: tampered signed transaction is refused and the reservation released', async () => {
-  const stack = await buildStack({ daily: 600n });
+  const stack = await buildStack({ daily: 1n });
   try {
     const res = await api(stack.server.port, '/api/x402/prepare', prepareBody(stack));
     const checkout = res.json.checkout;
@@ -633,7 +651,7 @@ test('checkout confirm: simulated settle retains the reservation until the chain
   // Pending chain: the mock settle ran, but the reservation must stay
   // 'retained' — capacity held, spending NOT recorded — until a chain
   // read confirms the payment.
-  const stack = await buildStack({ chainStatus: 'pending', daily: 600n });
+  const stack = await buildStack({ chainStatus: 'pending', daily: 1n });
   try {
     const res = await api(stack.server.port, '/api/x402/prepare', prepareBody(stack));
     const checkout = res.json.checkout;
@@ -655,7 +673,7 @@ test('checkout confirm: simulated settle retains the reservation until the chain
 });
 
 test('checkout confirm: finalized chain finalizes the reservation and records spending', async () => {
-  const stack = await buildStack({ daily: 600n });
+  const stack = await buildStack({ daily: 1n });
   try {
     const res = await api(stack.server.port, '/api/x402/prepare', prepareBody(stack));
     const checkout = res.json.checkout;
@@ -670,7 +688,7 @@ test('checkout confirm: finalized chain finalizes the reservation and records sp
     assert.equal(reservations.length, 1);
     assert.equal(reservations[0].status, 'finalized', 'chain confirmation finalizes the reservation');
     const spent = [...perm.dailySpent.values()].reduce((a, b) => a + b, 0n);
-    assert.equal(spent, 500n, 'spending recorded only after chain confirmation');
+    assert.equal(spent, 1n, 'spending recorded only after chain confirmation');
   } finally {
     await stack.server.close();
   }
@@ -691,6 +709,130 @@ test('checkout confirm: chain-rejected transaction is rejected', async () => {
     assert.equal(confirmed.json.status, 'rejected');
     assert.equal(pendingReservations(stack), 0, 'rejected checkout must release its reservation');
   } finally {
+    await stack.server.close();
+  }
+});
+
+test('checkout reservation expiry frees capacity after the TTL', async () => {
+  const stack = await buildStack({ chainStatus: 'pending', daily: 1n });
+  try {
+    const res = await api(stack.server.port, '/api/x402/prepare', prepareBody(stack));
+    const checkout = res.json.checkout;
+    const signed = await buildSignedPayload(stack, checkout);
+    const confirmed = await api(stack.server.port, '/api/x402/confirm', {
+      checkoutId: checkout.checkoutId,
+      signedTransaction: signed,
+    });
+    assert.equal(confirmed.json.status, 'pending');
+    assert.equal(pendingReservations(stack), 1, 'pending chain leaves the reservation retained');
+    // Advance past the 900-second reservation TTL: the retained
+    // reservation no longer counts against capacity (lazy expiry),
+    // even before the reclaim releases the record.
+    stack.clock.ms += 901_000;
+    const allowed = stack.permissions.isPaymentAllowed({
+      walletAddress: OWNER, agentId: 'agent-1', network: CAIP2,
+      recipient: PAY_TO, amountMicroCcd: '1',
+    });
+    assert.equal(allowed.ok, true, 'expired reservation no longer counts against capacity');
+    assert.equal(stack.permissions.reclaimExpiredReservations(), 1, 'one expired reservation reclaimed');
+    const perm = stack.permissions.getPermission(OWNER, 'agent-1', CAIP2)!;
+    assert.equal([...perm.reservations.values()][0].status, 'released', 'reclaimed reservation is released');
+    // And a fresh payment fits in the freed capacity.
+    const again = await api(stack.server.port, '/api/x402/prepare', prepareBody(stack));
+    assert.equal(again.status, 200, JSON.stringify(again.json));
+    assert.equal(pendingReservations(stack), 1, 'fresh prepare reserves again');
+  } finally {
+    await stack.server.close();
+  }
+});
+
+test('checkout reconcile finalizes a pending checkout once the chain confirms', async () => {
+  const chainState: { status: 'finalized' | 'pending' | 'unavailable' | 'rejected' } = { status: 'pending' };
+  const stack = await buildStack({ chainState, daily: 1n });
+  try {
+    const res = await api(stack.server.port, '/api/x402/prepare', prepareBody(stack));
+    const checkout = res.json.checkout;
+    const signed = await buildSignedPayload(stack, checkout);
+    const confirmed = await api(stack.server.port, '/api/x402/confirm', {
+      checkoutId: checkout.checkoutId,
+      signedTransaction: signed,
+    });
+    assert.equal(confirmed.json.status, 'pending');
+    assert.equal(pendingReservations(stack), 1, 'pending chain leaves the reservation retained');
+    // Still unresolved: reconcile leaves it alone.
+    const unresolved = await stack.checkout.reconcileCheckout({ checkoutId: checkout.checkoutId });
+    assert.equal(unresolved.ok, false);
+    assert.equal(unresolved.reason, 'still_unresolved');
+    assert.equal(pendingReservations(stack), 1, 'unresolved checkout keeps its reservation');
+    // The chain confirms: reconcile finalizes and records spending.
+    chainState.status = 'finalized';
+    const done = await stack.checkout.reconcileCheckout({ checkoutId: checkout.checkoutId });
+    assert.equal(done.ok, true, JSON.stringify(done));
+    assert.equal(done.status, 'finalized');
+    assert.equal(pendingReservations(stack), 0, 'finalized checkout holds no reservation');
+    const perm = stack.permissions.getPermission(OWNER, 'agent-1', CAIP2)!;
+    const spent = [...perm.dailySpent.values()].reduce((a, b) => a + b, 0n);
+    assert.equal(spent, 1n, 'spending recorded on chain confirmation');
+    assert.equal([...perm.reservations.values()][0].status, 'finalized', 'reservation finalized');
+  } finally {
+    await stack.server.close();
+  }
+});
+
+test('checkout reconcile releases a pending checkout the chain rejects', async () => {
+  const chainState: { status: 'finalized' | 'pending' | 'unavailable' | 'rejected' } = { status: 'pending' };
+  const stack = await buildStack({ chainState, daily: 1n });
+  try {
+    const res = await api(stack.server.port, '/api/x402/prepare', prepareBody(stack));
+    const checkout = res.json.checkout;
+    const signed = await buildSignedPayload(stack, checkout);
+    const confirmed = await api(stack.server.port, '/api/x402/confirm', {
+      checkoutId: checkout.checkoutId,
+      signedTransaction: signed,
+    });
+    assert.equal(confirmed.json.status, 'pending');
+    chainState.status = 'rejected';
+    const done = await stack.checkout.reconcileCheckout({ checkoutId: checkout.checkoutId });
+    assert.equal(done.ok, false);
+    assert.equal(done.status, 'rejected');
+    assert.equal(pendingReservations(stack), 0, 'rejected checkout releases its reservation');
+    const perm = stack.permissions.getPermission(OWNER, 'agent-1', CAIP2)!;
+    const spent = [...perm.dailySpent.values()].reduce((a, b) => a + b, 0n);
+    assert.equal(spent, 0n, 'no spending recorded for a rejected payment');
+  } finally {
+    await stack.server.close();
+  }
+});
+
+test('revocation during facilitator verify refuses before settle', async () => {
+  let releaseVerify!: () => void;
+  const verifyGate = new Promise<void>((resolve) => { releaseVerify = resolve; });
+  const stack = await buildStack({ verifyGate });
+  try {
+    const res = await api(stack.server.port, '/api/x402/prepare', prepareBody(stack));
+    assert.equal(res.status, 200, JSON.stringify(res.json));
+    const checkout = res.json.checkout;
+    const signed = await buildSignedPayload(stack, checkout);
+    // Start the confirm and let it reach the facilitator verify, where
+    // it blocks on the gate: the checkout is now mid-confirm.
+    const confirming = stack.checkout.confirm({ checkoutId: checkout.checkoutId, signedTransaction: signed });
+    const deadline = Date.now() + 10_000;
+    while (stack.verifyCalls.length < 1) {
+      if (Date.now() > deadline) throw new Error('confirm did not reach verify in time');
+      await new Promise((r) => setTimeout(r, 10));
+    }
+    // The revocation lands while verify is awaited: the pre-settle
+    // re-check must refuse, and no settle may run.
+    assert.equal(stack.permissions.revokePermission(OWNER, 'agent-1', CAIP2), true, 'revoke must land');
+    releaseVerify();
+    const done = await confirming;
+    assert.equal(done.ok, false, JSON.stringify(done));
+    assert.equal(done.status, 'rejected');
+    assert.match(String(done.reason), /pre-settle authorization refused/);
+    assert.equal(stack.settleCalls.length, 0, 'settle must never run after revocation');
+    assert.equal(pendingReservations(stack), 0, 'reservation released');
+  } finally {
+    releaseVerify();
     await stack.server.close();
   }
 });
@@ -832,7 +974,7 @@ test('checkout confirm: facilitator verify-reject is rejected, settle-nohash is 
 });
 
 test('checkout expiry and cancel release the reservation', async () => {
-  const stack = await buildStack({ daily: 600n });
+  const stack = await buildStack({ daily: 1n });
   try {
     const res = await api(stack.server.port, '/api/x402/prepare', prepareBody(stack));
     const checkout = res.json.checkout;
@@ -1099,9 +1241,9 @@ test('checkout confirm refuses when the grant terms no longer fit after prepare'
     assert.equal(res.status, 200, JSON.stringify(res.json));
     const checkout = res.json.checkout;
     const signed = await buildSignedPayload(stack, checkout);
-    // Narrow the grant below the prepared amount (500): the re-grant
+    // Narrow the grant below the prepared amount (1): the re-grant
     // preserves the existing reservation, only the terms change.
-    await regrant(stack, { perTxMicroCcd: 100n, dailyMicroCcd: null, periodMicroCcd: null, periodSeconds: null });
+    await regrant(stack, { perTxMicroCcd: 0n, dailyMicroCcd: null, periodMicroCcd: null, periodSeconds: null });
     assert.equal(pendingReservations(stack), 1, 're-grant must preserve the reservation');
     const refused = await api(stack.server.port, '/api/x402/confirm', {
       checkoutId: checkout.checkoutId,

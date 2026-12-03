@@ -47,7 +47,7 @@ const OWNER = '4dWn8miA4PB7qE7mQpAPtG71JNWz5BBsNJPuq98znRF5evZg4d';
 const AGENT_ACCOUNT = '3whdieGHx43KKRwQYbC5pAUdmWZ61B7yreNRU9i36MtdCvajR8';
 const FEE_PAYER = '3xRV448QMiTDyeAdiS9FfzZLWFUnKqTJZ2bx2aNd44zksrSxUK';
 const PAY_TO = '4EfgogKPXiP1PZpEE4YVZkU4KYFMyvtRKCQ8JEJLdhtaPdQuT5';
-const AMOUNT = '500';
+const AMOUNT = '1';
 const RESOURCE_URL = 'https://example.com/protected';
 
 const tests: Array<[string, () => Promise<void> | void]> = [];
@@ -314,6 +314,26 @@ test('07. requirement validation is a pure function', () => {
   eq(validateAgentRequirement(req, CAIP2), null, 'valid');
   eq(validateAgentRequirement({ ...req, network: MAINNET_CAIP2 }, CAIP2), 'wrong_network', 'network');
   eq(validateAgentRequirement(req, MAINNET_CAIP2), 'wrong_network', 'agent network');
+  // Single-payment ceiling: above it is refused, exactly at it is allowed.
+  eq(validateAgentRequirement({ ...req, amount: '2' }, CAIP2), 'amount_ceiling_exceeded', 'above the ceiling');
+  eq(validateAgentRequirement({ ...req, amount: '1' }, CAIP2), null, 'at the ceiling');
+  eq(validateAgentRequirement({ ...req, amount: '2' }, CAIP2, 500n), null, 'explicit ceiling override allows');
+  eq(validateAgentRequirement({ ...req, amount: '501' }, CAIP2, 500n), 'amount_ceiling_exceeded', 'override ceiling still binds');
+  process.env.AGENTTRUST_MAX_SINGLE_PAYMENT_MICRO_CCD = '500';
+  try {
+    eq(validateAgentRequirement({ ...req, amount: '500' }, CAIP2), null, 'operator override raises the ceiling');
+  } finally {
+    delete process.env.AGENTTRUST_MAX_SINGLE_PAYMENT_MICRO_CCD;
+  }
+  eq(validateAgentRequirement({ ...req, amount: '2' }, CAIP2), 'amount_ceiling_exceeded', 'ceiling restored after override');
+});
+
+test('07b. amount above the single-payment ceiling refused before signing', async () => {
+  const s = await buildStack();
+  const over = { ...s.requirements, amount: '2' };
+  const r = await s.factory(over as never, s.agent);
+  eq((r as { reason: string }).reason, 'amount_ceiling_exceeded', 'ceiling reason');
+  eq(signedCount(s.mgr, s.walletId), 0, 'nothing signed');
 });
 
 // ── 3. wallet gates ─────────────────────────────────────────────────────────
@@ -367,7 +387,7 @@ test('12. non-integer nonce fails closed', async () => {
 // ── 5. permission denial inside signing ─────────────────────────────────────
 
 test('13. per-transaction limit denial refuses inside signing, nothing signed', async () => {
-  const s = await buildStack({ perTx: 100n });
+  const s = await buildStack({ perTx: 0n });
   const built = await s.factory(s.requirements, s.agent);
   eq(built.ok, false, 'refused');
   eq((built as { reason: string }).reason, 'per_tx_limit_exceeded', 'reason');

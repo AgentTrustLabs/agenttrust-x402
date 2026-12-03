@@ -33,11 +33,12 @@
 
 import { openStateDb } from './persistentState.js';
 import type { DatabaseSync } from 'node:sqlite';
-import type {
-  ActivityEvent,
-  AgentPermission,
-  PaymentApproval,
-  PermissionBackend,
+import {
+  reservationExpiresAt,
+  type ActivityEvent,
+  type AgentPermission,
+  type PaymentApproval,
+  type PermissionBackend,
 } from './permissions.js';
 
 export class SqlitePermissionBackend implements PermissionBackend {
@@ -48,6 +49,7 @@ export class SqlitePermissionBackend implements PermissionBackend {
   constructor(path: string) {
     this.db = openStateDb(path);
     this.ensureExpiresAtColumn();
+    this.ensureReservationExpiresAtColumn();
   }
 
   /**
@@ -63,6 +65,20 @@ export class SqlitePermissionBackend implements PermissionBackend {
     const cols = this.db.prepare('PRAGMA table_info(permissions)').all() as Array<{ name: string }>;
     if (!cols.some((c) => c.name === 'expires_at')) {
       this.db.exec('ALTER TABLE permissions ADD COLUMN expires_at INTEGER');
+    }
+  }
+
+  /**
+   * Same guarded-add pattern for `reservations.expires_at`: the
+   * reservation expiry (unix seconds) is stored with the record, so
+   * the expiry survives a process restart and the startup reclaim can
+   * act on rows written by an earlier process. Legacy rows (NULL)
+   * fall back to createdAt + TTL when assembled.
+   */
+  private ensureReservationExpiresAtColumn(): void {
+    const cols = this.db.prepare('PRAGMA table_info(reservations)').all() as Array<{ name: string }>;
+    if (!cols.some((c) => c.name === 'expires_at')) {
+      this.db.exec('ALTER TABLE reservations ADD COLUMN expires_at INTEGER');
     }
   }
 
@@ -177,15 +193,25 @@ export class SqlitePermissionBackend implements PermissionBackend {
         upsertDaily.run(p.walletAddress, p.agentId, p.network, dayKey, amount.toString());
       }
       const upsertReservation = this.db.prepare(
-        `INSERT INTO reservations (id, wallet_address, agent_id, network, amount_micro_ccd, created_at, status)
-         VALUES (?,?,?,?,?,?,?)
+        `INSERT INTO reservations (id, wallet_address, agent_id, network, amount_micro_ccd, created_at, expires_at, status)
+         VALUES (?,?,?,?,?,?,?,?)
          ON CONFLICT(id) DO UPDATE SET
            amount_micro_ccd=excluded.amount_micro_ccd,
            created_at=excluded.created_at,
+           expires_at=excluded.expires_at,
            status=excluded.status`,
       );
       for (const [id, r] of p.reservations) {
-        upsertReservation.run(id, p.walletAddress, p.agentId, p.network, r.amount.toString(), r.createdAt, r.status);
+        upsertReservation.run(
+          id,
+          p.walletAddress,
+          p.agentId,
+          p.network,
+          r.amount.toString(),
+          r.createdAt,
+          r.expiresAt ?? reservationExpiresAt(r.createdAt),
+          r.status,
+        );
       }
       for (const a of p.approvals.values()) {
         this.upsertApprovalRow(a);
@@ -306,13 +332,16 @@ export class SqlitePermissionBackend implements PermissionBackend {
       .all(walletAddress, agentId, network) as Record<string, unknown>[]) {
       dailySpent.set(String(r['day_key']), BigInt(String(r['amount_micro_ccd'])));
     }
-    const reservations = new Map<string, { amount: bigint; createdAt: number; status: 'pending' | 'finalized' | 'released' | 'retained' }>();
+    const reservations = new Map<string, { amount: bigint; createdAt: number; expiresAt: number; status: 'pending' | 'finalized' | 'released' | 'retained' }>();
     for (const r of this.db
-      .prepare('SELECT id, amount_micro_ccd, created_at, status FROM reservations WHERE wallet_address = ? AND agent_id = ? AND network = ?')
+      .prepare('SELECT id, amount_micro_ccd, created_at, expires_at, status FROM reservations WHERE wallet_address = ? AND agent_id = ? AND network = ?')
       .all(walletAddress, agentId, network) as Record<string, unknown>[]) {
+      const createdAt = Number(r['created_at']);
       reservations.set(String(r['id']), {
         amount: BigInt(String(r['amount_micro_ccd'])),
-        createdAt: Number(r['created_at']),
+        createdAt,
+        // Legacy rows (NULL) fall back to createdAt + TTL.
+        expiresAt: r['expires_at'] === null || r['expires_at'] === undefined ? reservationExpiresAt(createdAt) : Number(r['expires_at']),
         status: r['status'] as 'pending' | 'finalized' | 'released' | 'retained',
       });
     }

@@ -14,8 +14,13 @@ import { makeFakeAccountInfo } from '../services/facilitator/src/senderVerifier.
 import {
   PermissionManager,
   createPermissionChallenge,
+  validateBoundedAutoPolicy,
   type SpendingLimits,
 } from '../src/pairing/permissions.js';
+import { SqlitePermissionBackend } from '../src/pairing/permissionsSqlite.js';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { authorizePayment } from '../src/payments/x402.js';
 import type { ConsumerFacilitator } from '../src/payments/x402.js';
 import type { VerifyResponse, SettleResponse } from '@x402/core/types';
@@ -362,18 +367,18 @@ function payloadFor(reqs: PaymentRequirements) {
 
 test('16. concurrent reservations cannot bypass limits', async () => {
   const m = new PermissionManager({ now: () => 1_000_000_000_000 });
-  await grant(m, { limits: { perTxMicroCcd: null, dailyMicroCcd: 1000n, periodMicroCcd: null, periodSeconds: null } });
+  await grant(m, { limits: { perTxMicroCcd: null, dailyMicroCcd: 1n, periodMicroCcd: null, periodSeconds: null } });
   // two synchronous reservations — the second must fail because the first reserved capacity
-  const a = m.checkAndReserve({ walletAddress: SENDER, agentId: 'agent-1', network: CAIP2, recipient: RECIPIENT, amountMicroCcd: '600' });
-  const b = m.checkAndReserve({ walletAddress: SENDER, agentId: 'agent-1', network: CAIP2, recipient: RECIPIENT, amountMicroCcd: '600' });
+  const a = m.checkAndReserve({ walletAddress: SENDER, agentId: 'agent-1', network: CAIP2, recipient: RECIPIENT, amountMicroCcd: '1' });
+  const b = m.checkAndReserve({ walletAddress: SENDER, agentId: 'agent-1', network: CAIP2, recipient: RECIPIENT, amountMicroCcd: '1' });
   eq(a.ok, true, 'first reserved');
   eq(b.ok, false, 'second blocked');
   eq((b as { reason: string }).reason, 'daily_limit_exceeded', 'reason');
   // two concurrent authorizePayment calls with a FRESH manager
   const m2 = new PermissionManager({ now: () => 1_000_000_000_000 });
-  await grant(m2, { limits: { perTxMicroCcd: null, dailyMicroCcd: 1000n, periodMicroCcd: null, periodSeconds: null } });
+  await grant(m2, { limits: { perTxMicroCcd: null, dailyMicroCcd: 1n, periodMicroCcd: null, periodSeconds: null } });
   const log: CallLog = { verify: 0, settle: 0 };
-  const reqs = requirements(RECIPIENT, '600');
+  const reqs = requirements(RECIPIENT, '1');
   const [r1, r2] = await Promise.all([
     authorizePayment({ facilitator: fakeFacilitator({}, log), paymentPayload: payloadFor(reqs), requirements: reqs, settle: true, permissionCheck: (p) => m2.checkAndReserve({ walletAddress: SENDER, agentId: 'agent-1', network: p.network, recipient: p.recipient, amountMicroCcd: p.amountMicroCcd }) }),
     authorizePayment({ facilitator: fakeFacilitator({}, log), paymentPayload: payloadFor(reqs), requirements: reqs, settle: true, permissionCheck: (p) => m2.checkAndReserve({ walletAddress: SENDER, agentId: 'agent-1', network: p.network, recipient: p.recipient, amountMicroCcd: p.amountMicroCcd }) }),
@@ -385,48 +390,48 @@ test('16. concurrent reservations cannot bypass limits', async () => {
 
 test('17. failed payment releases its reservation', async () => {
   const m = new PermissionManager({ now: () => 1_000_000_000_000 });
-  await grant(m, { limits: { perTxMicroCcd: null, dailyMicroCcd: 1000n, periodMicroCcd: null, periodSeconds: null } });
+  await grant(m, { limits: { perTxMicroCcd: null, dailyMicroCcd: 1n, periodMicroCcd: null, periodSeconds: null } });
   const log: CallLog = { verify: 0, settle: 0 };
   const failing = fakeFacilitator({ verify: { isValid: false, invalidReason: 'bad' } }, log);
   const r = await authorizePayment({
-    facilitator: failing, paymentPayload: payloadFor(requirements(RECIPIENT, '600')), requirements: requirements(RECIPIENT, '600'), settle: true,
+    facilitator: failing, paymentPayload: payloadFor(requirements(RECIPIENT, '1')), requirements: requirements(RECIPIENT, '1'), settle: true,
     permissionCheck: (p) => m.checkAndReserve({ walletAddress: SENDER, agentId: 'agent-1', network: p.network, recipient: p.recipient, amountMicroCcd: p.amountMicroCcd }),
     onSettleFail: (id) => m.releaseReservation(SENDER, 'agent-1', CAIP2, id),
   });
   eq(r.granted, false, 'rejected');
-  // capacity released: a new 600 reservation now fits
-  const next = m.checkAndReserve({ walletAddress: SENDER, agentId: 'agent-1', network: CAIP2, recipient: RECIPIENT, amountMicroCcd: '600' });
+  // capacity released: a new reservation now fits
+  const next = m.checkAndReserve({ walletAddress: SENDER, agentId: 'agent-1', network: CAIP2, recipient: RECIPIENT, amountMicroCcd: '1' });
   eq(next.ok, true, 'capacity released');
 });
 
 test('18. ambiguous submission retains its reservation', async () => {
   const m = new PermissionManager({ now: () => 1_000_000_000_000 });
-  await grant(m, { limits: { perTxMicroCcd: null, dailyMicroCcd: 1000n, periodMicroCcd: null, periodSeconds: null } });
+  await grant(m, { limits: { perTxMicroCcd: null, dailyMicroCcd: 1n, periodMicroCcd: null, periodSeconds: null } });
   const ambiguous = fakeFacilitator({ settle: { success: false, errorReason: 'timeout' } });
   const r = await authorizePayment({
-    facilitator: ambiguous, paymentPayload: payloadFor(requirements(RECIPIENT, '600')), requirements: requirements(RECIPIENT, '600'), settle: true,
+    facilitator: ambiguous, paymentPayload: payloadFor(requirements(RECIPIENT, '1')), requirements: requirements(RECIPIENT, '1'), settle: true,
     permissionCheck: (p) => m.checkAndReserve({ walletAddress: SENDER, agentId: 'agent-1', network: p.network, recipient: p.recipient, amountMicroCcd: p.amountMicroCcd }),
     onAmbiguous: (id) => m.retainReservation(SENDER, 'agent-1', CAIP2, id),
   });
   eq(r.granted, false, 'ambiguous');
-  const next = m.checkAndReserve({ walletAddress: SENDER, agentId: 'agent-1', network: CAIP2, recipient: RECIPIENT, amountMicroCcd: '600' });
+  const next = m.checkAndReserve({ walletAddress: SENDER, agentId: 'agent-1', network: CAIP2, recipient: RECIPIENT, amountMicroCcd: '1' });
   eq(next.ok, false, 'capacity retained');
   eq((next as { reason: string }).reason, 'daily_limit_exceeded', 'reason');
 });
 
 test('19. finalized payment becomes recorded spending', async () => {
   const m = new PermissionManager({ now: () => 1_000_000_000_000 });
-  await grant(m, { limits: { perTxMicroCcd: null, dailyMicroCcd: 1000n, periodMicroCcd: null, periodSeconds: null } });
+  await grant(m, { limits: { perTxMicroCcd: null, dailyMicroCcd: 1n, periodMicroCcd: null, periodSeconds: null } });
   const r = await authorizePayment({
-    facilitator: fakeFacilitator(), paymentPayload: payloadFor(requirements(RECIPIENT, '600')), requirements: requirements(RECIPIENT, '600'), settle: true,
+    facilitator: fakeFacilitator(), paymentPayload: payloadFor(requirements(RECIPIENT, '1')), requirements: requirements(RECIPIENT, '1'), settle: true,
     permissionCheck: (p) => m.checkAndReserve({ walletAddress: SENDER, agentId: 'agent-1', network: p.network, recipient: p.recipient, amountMicroCcd: p.amountMicroCcd }),
     onSettleSuccess: (id) => m.finalizeReservation(SENDER, 'agent-1', CAIP2, id),
   });
   eq(r.granted, true, 'granted');
   const p = m.getPermission(SENDER, 'agent-1', CAIP2)!;
   const total = [...p.dailySpent.values()].reduce((a, b) => a + b, 0n);
-  eq(total, 600n, 'recorded spending');
-  const next = m.checkAndReserve({ walletAddress: SENDER, agentId: 'agent-1', network: CAIP2, recipient: RECIPIENT, amountMicroCcd: '500' });
+  eq(total, 1n, 'recorded spending');
+  const next = m.checkAndReserve({ walletAddress: SENDER, agentId: 'agent-1', network: CAIP2, recipient: RECIPIENT, amountMicroCcd: '1' });
   eq(next.ok, false, 'daily cap now consumes recorded spending');
 });
 
@@ -465,6 +470,95 @@ test('22. network binding rejects cross-network payment', async () => {
   });
   eq(r.granted, false, 'denied');
   eq(log.settle, 0, 'settle never called');
+});
+
+/** Grant through the strict bounded-auto creation path. */
+async function grantBounded(
+  manager: PermissionManager,
+  opts: { perTx?: bigint | null; daily?: bigint | null; period?: bigint | null; periodSeconds?: number | null; allowlist?: string[] | null } = {},
+) {
+  const { signer, accountInfo } = makeTestKey();
+  const challenge = manager.issueChallenge({ walletAddress: SENDER, agentId: 'agent-1', network: CAIP2, action: 'grant' });
+  const signature = await signMessage(AccountAddress.fromBase58(SENDER), challenge.message, signer as never);
+  return manager.grantBoundedAutoPolicy({
+    walletAddress: SENDER, agentId: 'agent-1', network: CAIP2, pairingId: 'pairing-1',
+    perTxMicroCcd: opts.perTx ?? null,
+    dailyMicroCcd: opts.daily ?? null,
+    periodMicroCcd: opts.period ?? null,
+    periodSeconds: opts.periodSeconds ?? null,
+    recipientAllowlist: opts.allowlist === undefined ? null : opts.allowlist,
+    challenge, signature, accountInfo: accountInfo as never,
+  });
+}
+
+test('23. per-transaction cap above the ceiling is rejected at grant creation', async () => {
+  const spec = { dailyMicroCcd: 10n, periodMicroCcd: 100n, periodSeconds: 604800, recipientAllowlist: [OTHER_RECIPIENT] };
+  const over = validateBoundedAutoPolicy({ perTxMicroCcd: 2n, ...spec }, 1_000_000_000);
+  eq(over.ok, false, 'perTx above ceiling refused');
+  eq((over as { reason: string }).reason, 'per_tx_above_ceiling', 'reason');
+  eq(validateBoundedAutoPolicy({ perTxMicroCcd: 1n, ...spec }, 1_000_000_000).ok, true, 'perTx at the ceiling passes');
+  // Integration: the strict grant path refuses the over-ceiling spec
+  // before any challenge is consumed, and accepts the at-ceiling one.
+  const m = new PermissionManager({ now: () => 1_000_000_000_000 });
+  const refused = await grantBounded(m, { perTx: 2n, daily: 10n, period: 100n, periodSeconds: 604800, allowlist: [OTHER_RECIPIENT] });
+  eq(refused.ok, false, 'grant refused');
+  eq((refused as { reason: string }).reason, 'per_tx_above_ceiling', 'reason');
+  const allowed = await grantBounded(m, { perTx: 1n, daily: 10n, period: 100n, periodSeconds: 604800, allowlist: [OTHER_RECIPIENT] });
+  eq(allowed.ok, true, 'grant at the ceiling succeeds');
+});
+
+test('24. expired reservations stop counting and are reclaimed', async () => {
+  let clock = 1_000_000_000_000;
+  const m = new PermissionManager({ now: () => clock });
+  await grant(m, { limits: { perTxMicroCcd: null, dailyMicroCcd: 1n, periodMicroCcd: null, periodSeconds: null } });
+  const a = m.checkAndReserve({ walletAddress: SENDER, agentId: 'agent-1', network: CAIP2, recipient: RECIPIENT, amountMicroCcd: '1' });
+  eq(a.ok, true, 'reserved');
+  const blocked = m.checkAndReserve({ walletAddress: SENDER, agentId: 'agent-1', network: CAIP2, recipient: RECIPIENT, amountMicroCcd: '1' });
+  eq(blocked.ok, false, 'blocked while held');
+  // Advance past the 900-second TTL: capacity frees (lazy expiry) even
+  // before the reclaim releases the record.
+  clock += 901_000;
+  const freed = m.checkAndReserve({ walletAddress: SENDER, agentId: 'agent-1', network: CAIP2, recipient: RECIPIENT, amountMicroCcd: '1' });
+  eq(freed.ok, true, 'capacity freed after expiry');
+  eq(m.reclaimExpiredReservations(), 1, 'one expired reservation reclaimed');
+  const p = m.getPermission(SENDER, 'agent-1', CAIP2)!;
+  const released = [...p.reservations.values()].find((r) => r.status === 'released');
+  ok(released !== undefined, 'expired reservation released');
+});
+
+test('25. expired reservations are reclaimed on store reopen; unexpired survive', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'agenttrust-perm-restart-'));
+  const dbPath = join(dir, 'state.db');
+  try {
+    let clock = 1_000_000_000_000;
+    const backend = new SqlitePermissionBackend(dbPath);
+    const m = new PermissionManager({ backend, now: () => clock });
+    await grant(m, { limits: { perTxMicroCcd: null, dailyMicroCcd: 10n, periodMicroCcd: null, periodSeconds: null } });
+    const a = m.checkAndReserve({ walletAddress: SENDER, agentId: 'agent-1', network: CAIP2, recipient: RECIPIENT, amountMicroCcd: '1' });
+    eq(a.ok, true, 'reserved');
+    const reservationId = (a as { reservationId: string }).reservationId;
+    eq(m.retainReservation(SENDER, 'agent-1', CAIP2, reservationId), true, 'retained');
+    m.close();
+    // Reopen before expiry: the retained reservation survives and still counts.
+    const backend2 = new SqlitePermissionBackend(dbPath);
+    const m2 = new PermissionManager({ backend: backend2, now: () => clock });
+    const p2 = m2.getPermission(SENDER, 'agent-1', CAIP2)!;
+    eq(p2.reservations.get(reservationId)?.status, 'retained', 'unexpired reservation survives restart');
+    const blocked = m2.checkAndReserve({ walletAddress: SENDER, agentId: 'agent-1', network: CAIP2, recipient: RECIPIENT, amountMicroCcd: '10' });
+    eq(blocked.ok, false, 'unexpired reservation still counts after restart');
+    m2.close();
+    // Reopen after expiry: the startup reclaim releases it.
+    clock += 901_000;
+    const backend3 = new SqlitePermissionBackend(dbPath);
+    const m3 = new PermissionManager({ backend: backend3, now: () => clock });
+    const p3 = m3.getPermission(SENDER, 'agent-1', CAIP2)!;
+    eq(p3.reservations.get(reservationId)?.status, 'released', 'expired reservation reclaimed on open');
+    const freed = m3.checkAndReserve({ walletAddress: SENDER, agentId: 'agent-1', network: CAIP2, recipient: RECIPIENT, amountMicroCcd: '10' });
+    eq(freed.ok, true, 'capacity freed after restart reclaim');
+    m3.close();
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 // ── runner ───────────────────────────────────────────────────────────────────

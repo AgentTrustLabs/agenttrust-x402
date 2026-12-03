@@ -144,6 +144,18 @@ export type CancelResult =
   | { ok: true; status: 'rejected'; reason: 'cancelled'; checkout: CheckoutView }
   | { ok: false; reason: string };
 
+/**
+ * Outcome of reconciling a checkout left `pending` or `unknown` after
+ * confirm. `ok: true` means the chain read confirmed the payment and
+ * the reservation became recorded spending. Any other outcome leaves
+ * the checkout (and its reservation) unchanged, except a chain read
+ * that definitively refutes the payment, which releases the
+ * reservation and rejects the checkout.
+ */
+export type ReconcileResult =
+  | { ok: true; status: 'finalized'; checkout: CheckoutView }
+  | { ok: false; reason: string; status?: CheckoutStatus; checkout?: CheckoutView };
+
 export interface CheckoutServiceOptions {
   /** Agent-wallet port (the manager boundary in production). */
   wallets: AgentWalletSignerPort;
@@ -208,6 +220,16 @@ export interface CheckoutService {
   cancelPreparedForAgent(agentId: string, network: string): number;
   get(checkoutId: string): CheckoutView | null;
   /**
+   * Reconcile a checkout left `pending` or `unknown` after confirm:
+   * read the settlement hash on chain and finalize the reservation
+   * (chain-confirmed) or release it (chain-refuted). A checkout that
+   * is still unresolved on chain is left unchanged — the reservation
+   * expiry bounds how long it can hold capacity. No HTTP route is
+   * wired for this yet; the service method is the reconciliation hook
+   * for the operator / a later caller.
+   */
+  reconcileCheckout(input: { checkoutId: string }): Promise<ReconcileResult>;
+  /**
    * Capacity reservation for a still-prepared checkout with this
    * signing digest, when one exists. The approval-page context uses it
    * so signing does not count the checkout's own reserved capacity
@@ -227,6 +249,15 @@ interface InternalCheckout extends CheckoutView {
   onAmbiguous: (reservationId: string) => void;
   /** True while a confirm is in flight (concurrent second confirm loses). */
   confirming: boolean;
+  /**
+   * Settlement hash returned by `authorizePayment` at confirm, kept
+   * internal (never in the public view) so `reconcileCheckout` can
+   * read it on chain later. A settle hash alone is never presented
+   * as a chain transaction.
+   */
+  settleTxHash?: string;
+  /** True when the settle that produced `settleTxHash` was simulated. */
+  settleSimulated?: boolean;
 }
 
 function isPlainObject(v: unknown): v is Record<string, unknown> {
@@ -280,6 +311,8 @@ function publicView(c: InternalCheckout): CheckoutView {
     onSettleFail: _onSettleFail,
     onAmbiguous: _onAmbiguous,
     confirming: _confirming,
+    settleTxHash: _settleTxHash,
+    settleSimulated: _settleSimulated,
     ...view
   } = c;
   return view;
@@ -707,6 +740,11 @@ export function createCheckoutService(opts: CheckoutServiceOptions): CheckoutSer
         if (!check.ok) return { ok: false as const, reason: check.reason };
         return { ok: true as const, reservationId: record.reservationId };
       },
+      // Re-checked immediately before the settle HTTP call: a pairing
+      // revoked while verify was awaited refuses the settle (the
+      // reservation is released inside `authorizePayment`; verify does
+      // not settle, so nothing can have landed).
+      preSettleCheck: () => currentAuthorization(),
       // Capacity becomes recorded spending only when the provider's
       // independent chain verification confirms the payment (below):
       // a facilitator settle alone — real or simulated — only retains
@@ -733,6 +771,12 @@ export function createCheckoutService(opts: CheckoutServiceOptions): CheckoutSer
       return { ok: false, status: record.status, reason: decision.reason, checkout: publicView(record) };
     }
     const txHash = decision.receipt!.transaction;
+    // Keep the settle hash internally (never in the public view) so
+    // `reconcileCheckout` can read it on chain later: a `pending` or
+    // `unknown` checkout may still confirm, and its reservation must
+    // be finalized or released from that chain read — not left held.
+    record.settleTxHash = txHash;
+    record.settleSimulated = decision.receipt!.simulated === true;
     // A settle hash is not a chain transaction: the hash and any explorer
     // link are attached only below, after the independent chain
     // verification confirms finalization — and never for a simulated
@@ -819,12 +863,20 @@ export function createCheckoutService(opts: CheckoutServiceOptions): CheckoutSer
         clearSettlement(record);
         return { ok: false, status: 'rejected', reason: record.reason, checkout: publicView(record) };
       }
+      // The reservation stays retained, not released: the payment may
+      // still land, and `reconcileCheckout` finalizes or releases it
+      // from a later chain read (the reservation expiry bounds the
+      // hold). Only the settlement display fields are cleared.
       record.status = 'pending';
       record.reason = 'transaction not finalized';
       clearSettlement(record);
       return { ok: false, status: 'pending', reason: record.reason, checkout: publicView(record) };
     }
     if (outcome.status === 503) {
+      // The reservation stays retained: the chain read was
+      // unavailable, so the payment is neither confirmed nor refuted.
+      // `reconcileCheckout` retries the read; the reservation expiry
+      // bounds the hold.
       record.status = 'unknown';
       record.reason = 'on-chain verification unavailable';
       clearSettlement(record);
@@ -848,6 +900,70 @@ export function createCheckoutService(opts: CheckoutServiceOptions): CheckoutSer
     record.reason = `provider rejected: ${String(body['error'] ?? body['reason'] ?? outcome.reason)}`;
     clearSettlement(record);
     return { ok: false, status: 'rejected', reason: record.reason, checkout: publicView(record) };
+  }
+
+  /**
+   * Reconcile a checkout left `pending` or `unknown` after confirm by
+   * reading its settlement hash on chain. Chain-confirmed finalizes
+   * the reservation (recorded spending, hash + explorer attached —
+   * never for a simulated settle); chain-refuted releases it and
+   * rejects the checkout. Anything unresolved on chain (pending,
+   * unavailable, unreadable, or a read that omits the fields needed
+   * to match) leaves the checkout and its reservation unchanged: the
+   * reservation expiry bounds how long it can hold capacity, and the
+   * caller retries later. Finalizing is a no-op when the reservation
+   * was already reclaimed by expiry; the checkout still reflects the
+   * chain outcome.
+   */
+  async function reconcileCheckout(input: { checkoutId: string }): Promise<ReconcileResult> {
+    prune();
+    const record = checkouts.get(input.checkoutId);
+    if (!record) return { ok: false, reason: 'unknown_checkout' };
+    if (record.status !== 'pending' && record.status !== 'unknown') {
+      return { ok: false, reason: 'checkout_not_reconcilable', status: record.status };
+    }
+    if (typeof record.settleTxHash !== 'string' || record.settleTxHash === '') {
+      return { ok: false, reason: 'no_settle_attempt', status: record.status };
+    }
+    if (!opts.chain) return { ok: false, reason: 'no_chain_reader', status: record.status };
+    let summary: Awaited<ReturnType<ChainVerifier['readTransfer']>>;
+    try {
+      summary = await opts.chain.readTransfer(record.settleTxHash);
+    } catch {
+      return { ok: false, reason: 'chain_read_unavailable', status: record.status };
+    }
+    if (summary.status === 'rejected' || summary.failed === true) {
+      record.onSettleFail(record.reservationId);
+      record.status = 'rejected';
+      record.reason = 'transaction rejected on chain';
+      clearSettlement(record);
+      return { ok: false, status: 'rejected', reason: record.reason, checkout: publicView(record) };
+    }
+    if (summary.status !== 'finalized') {
+      return { ok: false, reason: 'still_unresolved', status: record.status };
+    }
+    const mismatch =
+      (summary.recipient !== undefined && summary.recipient !== record.payTo) ||
+      (summary.amount !== undefined && String(summary.amount) !== record.amountMicroCcd) ||
+      (summary.network !== undefined && summary.network !== record.network);
+    if (mismatch) {
+      record.onSettleFail(record.reservationId);
+      record.status = 'rejected';
+      record.reason = 'chain_mismatch';
+      clearSettlement(record);
+      return { ok: false, status: 'rejected', reason: record.reason, checkout: publicView(record) };
+    }
+    if (summary.recipient === undefined || summary.amount === undefined) {
+      return { ok: false, reason: 'still_unresolved', status: record.status };
+    }
+    record.onSettleSuccess(record.reservationId);
+    record.status = 'finalized';
+    if (!record.settleSimulated) {
+      record.transaction = record.settleTxHash;
+      const explorer = explorerUrl(record.network, record.settleTxHash);
+      if (explorer) record.explorerUrl = explorer;
+    }
+    return { ok: true, status: 'finalized', checkout: publicView(record) };
   }
 
   /**
@@ -900,5 +1016,5 @@ export function createCheckoutService(opts: CheckoutServiceOptions): CheckoutSer
     return undefined;
   }
 
-  return { prepare, confirm, cancel, cancelPreparedForAgent, get, reservationIdForDigest };
+  return { prepare, confirm, cancel, cancelPreparedForAgent, get, reservationIdForDigest, reconcileCheckout };
 }

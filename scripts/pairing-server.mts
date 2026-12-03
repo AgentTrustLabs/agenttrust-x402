@@ -52,6 +52,22 @@
  *                                address, announced in the 402 requirement's
  *                                extra.feePayer. Without it, checkout
  *                                preparation fails closed (missing_fee_payer).
+ *   AGENTTRUST_MAX_SINGLE_PAYMENT_MICRO_CCD
+ *                                default 1 — the single-payment ceiling in
+ *                                microCCD: no single payment above this
+ *                                amount is authorized in the payment path,
+ *                                and no per-transaction grant cap above it
+ *                                is accepted. A positive integer string.
+ *                                A malformed value refuses startup (and
+ *                                refuses payments while set). Raise it
+ *                                only as an explicit operator decision
+ *                                when a priced resource costs more than
+ *                                the default: the default challenge
+ *                                amount (AGENTTRUST_X402_AMOUNT, 500)
+ *                                exceeds the default ceiling, so the
+ *                                live agent-wallet client path refuses
+ *                                that challenge until one of the two is
+ *                                set deliberately.
  *   AGENTTRUST_AGENT_WALLET_ALLOWED_ORIGINS
  *                                comma-separated origins allowed to ask the
  *                                embedded-wallet contexts to sign; default
@@ -104,6 +120,7 @@ import { AgenticWalletManager } from '../src/pairing/agenticWallet.js';
 import { WalletStore } from '../src/pairing/walletStore.js';
 import { VaultKeyStore } from '../src/pairing/embeddedVault.js';
 import { OWNER_PRIMARY_WALLET, assertAgreedPayTo } from '../src/core/walletRoles.js';
+import { resolveMaxSinglePaymentMicroCcd } from '../src/payments/paymentLimits.js';
 import { WalletSkills } from '../src/pairing/walletSkills.js';
 import { createWalletPaymentExecutor } from '../src/pairing/walletPaymentPipeline.js';
 import { mockFacilitator, structuralPayload } from '../src/commerce/simulation.js';
@@ -198,6 +215,12 @@ async function main(): Promise<void> {
   // the agreed recipient; it never rewrites the literal above.
   assertAgreedPayTo(PAY_TO);
 
+  // Single-payment ceiling, validated before any store opens: a
+  // malformed override refuses startup (main's catch exits 1) instead
+  // of running payments under a misread limit.
+  const maxSinglePayment = resolveMaxSinglePaymentMicroCcd();
+  console.log(`  single-payment ceiling: ${maxSinglePayment} microCCD`);
+
   // Durable pairing / permission / authorization state. Sessions are
   // SQLite-backed and durable in the same state file; challenges,
   // approval tokens, and prepared checkouts stay in-memory by design
@@ -217,6 +240,12 @@ async function main(): Promise<void> {
   const a2aTasks = new A2ATaskStore({ path: stateDbPath });
   console.log('  a2a tasks mounted on the state db (GET /api/a2a/tasks)');
   const permissions = stores.permissions;
+  // Periodic reclaim of expired reservations (every 60 s): capacity
+  // held by a payment that never resolved is freed durably. The
+  // manager already reclaimed expired reservations on store open and
+  // the counting functions never count an expired reservation, so this
+  // is the durable sweep, not the only bound.
+  permissions.startExpiredReservationSweeper();
   const session = new WalletSession();
   const walletStore = new WalletStore({ path: process.env.AGENTTRUST_WALLET_DB ?? join(STATIC_ROOT, '..', 'wallets.db') });
 

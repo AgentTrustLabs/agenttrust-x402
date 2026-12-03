@@ -78,6 +78,8 @@ class TestFacilitator implements ConsumerFacilitator {
   readonly records = new Map<string, { digest: string; txHash: string; block: number; agentId: string | null; walletId: string | null }>();
   verifyCalls = 0;
   settleCalls = 0;
+  /** When set, the next settle call throws (then clears) — ambiguous-settle tests. */
+  failNextSettle = false;
 
   async verify(payload: PaymentPayload, requirements: PaymentRequirements): Promise<VerifyResponse> {
     this.verifyCalls++;
@@ -88,6 +90,10 @@ class TestFacilitator implements ConsumerFacilitator {
 
   async settle(payload: PaymentPayload, requirements: PaymentRequirements, opts?: { attribution?: { agentId: string; walletId: string } }): Promise<SettleResponse> {
     this.settleCalls++;
+    if (this.failNextSettle) {
+      this.failNextSettle = false;
+      throw new Error('facilitator down');
+    }
     const digest = a2aPaymentDigest(payload);
     const existing = this.records.get(digest);
     if (existing) {
@@ -130,6 +136,41 @@ class TestChainVerifier implements ChainVerifier {
   readonly calls: string[] = [];
   async readTransfer(txHash: string): Promise<ChainTransferSummary> {
     this.calls.push(txHash);
+    return {
+      status: 'finalized',
+      failed: false,
+      sender: AGENT_ACCOUNT,
+      sponsor: FEE_PAYER,
+      recipient: PAY_TO,
+      amount: '1',
+      network: CAIP2,
+      blockHash: 'aa'.repeat(32),
+    };
+  }
+}
+
+// ── mutable chain verifier (resubmission / restart tests) ─────────────────
+
+/**
+ * Chain verifier whose outcome the test flips between submissions: a
+ * 'pending' read makes the server's chain gate ambiguous (the task
+ * stays INPUT_REQUIRED), a 'finalized' read confirms the payment.
+ * The finalized summary matches the paid flow exactly.
+ */
+class MutableChainVerifier implements ChainVerifier {
+  status: 'finalized' | 'pending' | 'unavailable' | 'rejected' = 'finalized';
+  readonly calls: string[] = [];
+  async readTransfer(txHash: string): Promise<ChainTransferSummary> {
+    this.calls.push(txHash);
+    if (this.status === 'pending') {
+      return { status: 'pending', sender: AGENT_ACCOUNT, sponsor: FEE_PAYER, recipient: PAY_TO, amount: '1', network: CAIP2 };
+    }
+    if (this.status === 'rejected') {
+      return { status: 'rejected', sender: AGENT_ACCOUNT, sponsor: FEE_PAYER, recipient: PAY_TO, amount: '1', network: CAIP2 };
+    }
+    if (this.status === 'unavailable') {
+      return { status: 'unavailable', sender: AGENT_ACCOUNT, sponsor: FEE_PAYER, recipient: PAY_TO, amount: '1', network: CAIP2 };
+    }
     return {
       status: 'finalized',
       failed: false,
@@ -196,15 +237,16 @@ interface World {
   baseUrl: string;
   client: ReturnType<typeof createA2AClient>;
   executor: A2APaymentExecutor;
+  factory: ReturnType<typeof createAgentPaymentPayloadFactory>;
   facilitator: TestFacilitator;
-  chainVerifier: TestChainVerifier;
+  chainVerifier: ChainVerifier;
   taskStore: A2ATaskStore;
   callerWalletId: string;
   notReadyWalletId: string;
   close: () => Promise<void>;
 }
 
-async function buildWorld(): Promise<World> {
+async function buildWorld(opts: { chainVerifier?: ChainVerifier; facilitator?: TestFacilitator } = {}): Promise<World> {
   const dir = mkdtempSync(join(tmpdir(), 'a2a-e2e-'));
   const stateDbPath = join(dir, 'state.db');
   const now = () => Date.now();
@@ -249,7 +291,7 @@ async function buildWorld(): Promise<World> {
   const getNextNonce = async (_sender: string): Promise<number> => 7;
   const port = agentWalletsPort(mgr);
   const factory = createAgentPaymentPayloadFactory({ wallets: port, getNextNonce, now });
-  const facilitator = new TestFacilitator();
+  const facilitator = opts.facilitator ?? new TestFacilitator();
   const executor = createAgentTrustPaymentExecutor({ permissions, facilitator, createPaymentPayload: factory });
 
   const httpServer = createServer();
@@ -259,7 +301,7 @@ async function buildWorld(): Promise<World> {
   const baseUrl = `${origin}${a2aAgentBasePath(PROVIDER_AGENT_ID)}`;
   const card = buildAgentTrustAgentCard({ agentId: PROVIDER_AGENT_ID, origin, payTo: PAY_TO });
   const taskStore = new A2ATaskStore({ path: stateDbPath });
-  const chainVerifier = new TestChainVerifier();
+  const chainVerifier = opts.chainVerifier ?? new TestChainVerifier();
   const server = new A2AServer({
     agentId: PROVIDER_AGENT_ID,
     agentCard: card,
@@ -279,6 +321,7 @@ async function buildWorld(): Promise<World> {
     baseUrl,
     client: createA2AClient({ baseUrl }),
     executor,
+    factory,
     facilitator,
     chainVerifier,
     taskStore,
@@ -464,6 +507,189 @@ test('e2e: resubmitting the same payment after completion is refused — no doub
     eq(w.facilitator.settleCalls, settleCallsAfterFirst, 'no second settle was attempted');
   } finally {
     await w.close();
+  }
+});
+
+// ── resubmission helpers ──────────────────────────────────────────────────
+
+/** Create a paid task and pay for it; return the task id + signed envelope. */
+async function startPaidTask(w: World): Promise<{ taskId: string; payload: PaymentPayload }> {
+  const first = await w.client.sendMessage({ text: 'abc', skillId: 'reverse_text', callerAgentId: CALLER_AGENT_ID, callerWalletId: w.callerWalletId });
+  ok('task' in first, 'paid task created');
+  const taskId = first.task.id;
+  const requirement = parsePaymentRequired(first.task.status.message?.metadata)?.requirements;
+  ok(requirement, 'payment-required carries requirements');
+  const paid = await w.executor.pay({
+    requirement: requirement as PaymentRequirements,
+    resourceUrl: `${w.baseUrl}/tasks/${taskId}`,
+    requestId: `req-${taskId}`,
+    agent: { agentId: CALLER_AGENT_ID, ownerWalletAddress: OWNER, network: CAIP2 },
+  });
+  ok(paid.ok, 'payment succeeds');
+  return { taskId, payload: paid.payload };
+}
+
+/** Submit a signed payment envelope for an existing task. */
+async function submitPayment(w: World, taskId: string, payload: PaymentPayload, client: ReturnType<typeof createA2AClient> = w.client) {
+  return client.sendMessage({
+    text: 'Payment submitted.',
+    skillId: 'reverse_text',
+    taskId,
+    callerAgentId: CALLER_AGENT_ID,
+    callerWalletId: w.callerWalletId,
+    metadata: buildPaymentSubmittedMetadata(payload),
+  });
+}
+
+test('e2e: resubmission after an ambiguous settle does not settle a second time', async () => {
+  const chain = new MutableChainVerifier();
+  chain.status = 'pending';
+  const w = await buildWorld({ chainVerifier: chain });
+  try {
+    const { taskId, payload } = await startPaidTask(w);
+    const first = await submitPayment(w, taskId, payload);
+    ok('task' in first, 'submission returns a task');
+    eq(first.task.status.state, 'TASK_STATE_INPUT_REQUIRED', 'ambiguous chain leaves the task awaiting payment');
+    const record = w.taskStore.get(taskId);
+    eq(record?.paymentStatus, 'submitted', 'payment recorded as submitted');
+    ok(record?.txHash, 'settle hash stored durably');
+    eq(w.facilitator.settleCalls, 2, 'two settles so far (client + server)');
+    eq(w.facilitator.records.size, 1, 'one settlement recorded');
+    // The chain confirms: resubmit the SAME envelope.
+    chain.status = 'finalized';
+    const second = await submitPayment(w, taskId, payload);
+    ok('task' in second, 'resubmission returns a task');
+    eq(second.task.status.state, 'TASK_STATE_COMPLETED', 'task completes from the existing settlement');
+    eq(w.facilitator.settleCalls, 2, 'no second server settle on resubmission');
+    eq(w.facilitator.records.size, 1, 'still exactly one settlement recorded');
+    eq(w.taskStore.get(taskId)?.paymentStatus, 'settled', 'payment recorded as settled');
+  } finally {
+    await w.close();
+  }
+});
+
+test('e2e: resubmission of a genuinely unsettled payment settles exactly once', async () => {
+  const chain = new MutableChainVerifier();
+  chain.status = 'pending';
+  const w = await buildWorld({ chainVerifier: chain });
+  try {
+    // Create the paid task but do NOT pay through the executor: build
+    // the signed envelope directly, so no settle exists anywhere yet.
+    const first = await w.client.sendMessage({ text: 'abc', skillId: 'reverse_text', callerAgentId: CALLER_AGENT_ID, callerWalletId: w.callerWalletId });
+    ok('task' in first, 'paid task created');
+    const taskId = first.task.id;
+    const requirement = parsePaymentRequired(first.task.status.message?.metadata)?.requirements;
+    ok(requirement, 'payment-required carries requirements');
+    const built = await w.factory(requirement as PaymentRequirements, { agentId: CALLER_AGENT_ID, ownerWalletAddress: OWNER, network: CAIP2 });
+    ok(built.ok, 'factory builds the signed payload');
+    const payload = {
+      x402Version: 2,
+      accepted: requirement,
+      payload: (built as { payload: unknown }).payload,
+      resource: { url: `${w.baseUrl}/tasks/${taskId}` },
+      requestId: 'req-direct',
+      agentId: CALLER_AGENT_ID,
+      walletId: (built as { walletId: string }).walletId,
+    } as unknown as PaymentPayload;
+    eq(w.facilitator.settleCalls, 0, 'nothing settled yet');
+    eq(w.facilitator.records.size, 0, 'no settlement recorded yet');
+    const submitted = await submitPayment(w, taskId, payload);
+    ok('task' in submitted, 'submission returns a task');
+    eq(submitted.task.status.state, 'TASK_STATE_INPUT_REQUIRED', 'ambiguous chain leaves the task awaiting payment');
+    eq(w.facilitator.settleCalls, 1, 'the server settled exactly once');
+    eq(w.facilitator.records.size, 1, 'one settlement recorded');
+    // The chain confirms: resubmit the SAME envelope — no second settle.
+    chain.status = 'finalized';
+    const second = await submitPayment(w, taskId, payload);
+    ok('task' in second, 'resubmission returns a task');
+    eq(second.task.status.state, 'TASK_STATE_COMPLETED', 'task completes from the existing settlement');
+    eq(w.facilitator.settleCalls, 1, 'no second settle on resubmission');
+    eq(w.facilitator.records.size, 1, 'still exactly one settlement recorded');
+    eq(w.taskStore.get(taskId)?.paymentStatus, 'settled', 'payment recorded as settled');
+  } finally {
+    await w.close();
+  }
+});
+
+test('e2e: thrown server settle stores the digest, resubmission completes without settling again', async () => {
+  const chain = new MutableChainVerifier();
+  chain.status = 'pending';
+  const w = await buildWorld({ chainVerifier: chain });
+  try {
+    const { taskId, payload } = await startPaidTask(w);
+    // The server's first settle attempt throws (ambiguous): the task
+    // stays INPUT_REQUIRED, the digest is stored, no hash exists.
+    w.facilitator.failNextSettle = true;
+    const first = await submitPayment(w, taskId, payload);
+    ok('task' in first, 'submission returns a task');
+    eq(first.task.status.state, 'TASK_STATE_INPUT_REQUIRED', 'thrown settle leaves the task awaiting payment');
+    const record = w.taskStore.get(taskId);
+    eq(record?.paymentStatus, 'submitted', 'payment recorded as submitted');
+    eq(record?.paymentDigest, a2aPaymentDigest(payload), 'digest stored for the thrown settle');
+    eq(record?.txHash, null, 'no settle hash stored for the thrown settle');
+    eq(w.facilitator.settleCalls, 2, 'two settle attempts so far (client + thrown server attempt)');
+    // The chain confirms the client's settlement: resubmit, no new settle.
+    chain.status = 'finalized';
+    const second = await submitPayment(w, taskId, payload);
+    ok('task' in second, 'resubmission returns a task');
+    eq(second.task.status.state, 'TASK_STATE_COMPLETED', 'task completes from the existing settlement');
+    eq(w.facilitator.settleCalls, 2, 'no second server settle on resubmission');
+    eq(w.facilitator.records.size, 1, 'still exactly one settlement recorded');
+  } finally {
+    await w.close();
+  }
+});
+
+test('e2e: restart between settle and completion does not produce a second settle', async () => {
+  const chain = new MutableChainVerifier();
+  chain.status = 'pending';
+  const w = await buildWorld({ chainVerifier: chain });
+  // NOTE: this test closes the world's task store itself to simulate a
+  // restart, so it must NOT call w.close() (double close). Cleanup is
+  // manual: the restarted server/store, then the temp dir.
+  let httpServer2: ReturnType<typeof createServer> | null = null;
+  let taskStore2: A2ATaskStore | null = null;
+  try {
+    const { taskId, payload } = await startPaidTask(w);
+    const first = await submitPayment(w, taskId, payload);
+    eq(first.task.status.state, 'TASK_STATE_INPUT_REQUIRED', 'ambiguous chain leaves the task awaiting payment');
+    eq(w.taskStore.get(taskId)?.paymentStatus, 'submitted', 'payment recorded as submitted');
+    ok(w.taskStore.get(taskId)?.txHash, 'settle hash stored durably');
+    eq(w.facilitator.settleCalls, 2, 'two settles so far (client + server)');
+    // Restart: close the store, reopen it on the same state db, and
+    // serve the same facilitator + chain verifier from a new server.
+    w.taskStore.close();
+    chain.status = 'finalized';
+    taskStore2 = new A2ATaskStore({ path: w.stateDbPath });
+    httpServer2 = createServer();
+    await new Promise<void>((resolve) => httpServer2!.listen(0, '127.0.0.1', () => resolve()));
+    const addr2 = httpServer2.address() as { port: number };
+    const origin2 = `http://127.0.0.1:${addr2.port}`;
+    const baseUrl2 = `${origin2}${a2aAgentBasePath(PROVIDER_AGENT_ID)}`;
+    const card2 = buildAgentTrustAgentCard({ agentId: PROVIDER_AGENT_ID, origin: origin2, payTo: PAY_TO });
+    const server2 = new A2AServer({
+      agentId: PROVIDER_AGENT_ID,
+      agentCard: card2,
+      basePath: a2aAgentBasePath(PROVIDER_AGENT_ID),
+      taskStore: taskStore2,
+      facilitator: w.facilitator,
+      payTo: PAY_TO,
+      feePayer: FEE_PAYER,
+      network: CAIP2,
+      chainVerifier: chain,
+    });
+    httpServer2.on('request', server2.requestListener);
+    const client2 = createA2AClient({ baseUrl: baseUrl2 });
+    const second = await submitPayment(w, taskId, payload, client2);
+    ok('task' in second, 'resubmission returns a task');
+    eq(second.task.status.state, 'TASK_STATE_COMPLETED', 'task completes from the pre-restart settlement');
+    eq(w.facilitator.settleCalls, 2, 'no second settle after restart');
+    eq(w.facilitator.records.size, 1, 'still exactly one settlement recorded');
+    eq(taskStore2.get(taskId)?.paymentStatus, 'settled', 'payment recorded as settled');
+  } finally {
+    if (httpServer2) await new Promise<void>((resolve) => httpServer2!.close(() => resolve()));
+    taskStore2?.close();
+    rmSync(w.dir, { recursive: true, force: true });
   }
 });
 

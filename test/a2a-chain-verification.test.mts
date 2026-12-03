@@ -458,7 +458,7 @@ test('chain gate: missing transaction keeps the task INPUT_REQUIRED (outcome unk
     ok(!resubmitted.task.artifacts || resubmitted.task.artifacts.length === 0, 'resubmission still executes nothing');
     eq(w.taskStore.get(taskId)?.paymentStatus, 'submitted', 'record still submitted after resubmission');
     eq(w.facilitator.records.size, 1, 'resubmission created no second facilitator record (idempotent settle)');
-    eq(w.chainVerifier?.calls.length, 2, 'the chain gate ran again on resubmission');
+    eq(w.chainVerifier?.calls.length, 4, 'the chain gate ran again on resubmission (pre-settle verification + gate per submission)');
   } finally {
     await w.close();
   }

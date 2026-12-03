@@ -27,7 +27,11 @@ import type { PermissionManager } from './permissions.js';
 import { createPaymentGate } from './paymentGate.js';
 import { authorizePayment, type ConsumerFacilitator } from '../payments/x402.js';
 import type { AgentPaymentBuildResult, AgentPaymentPayloadFactory } from '../x402/agentSenderSigning.js';
-import { paymentReadinessReason } from '../x402/agentSenderSigning.js';
+import { asAgentPaymentBuildResult, paymentReadinessReason } from '../x402/agentSenderSigning.js';
+import {
+  exceedsSinglePaymentCeiling,
+  resolveMaxSinglePaymentMicroCcd,
+} from '../payments/paymentLimits.js';
 
 export interface ParsedRequirement {
   resourceUrl: string;
@@ -35,7 +39,7 @@ export interface ParsedRequirement {
 }
 
 /** Parse the 402 challenge body into the exact requirement + resource binding. */
-export function parseProviderChallenge(challenge: unknown): ParsedRequirement | null {
+export function parseProviderChallenge(challenge: unknown, ceiling?: bigint): ParsedRequirement | null {
   if (!challenge || typeof challenge !== 'object') return null;
   const c = challenge as Record<string, unknown>;
   if (c['x402Version'] !== 2) return null;
@@ -48,6 +52,17 @@ export function parseProviderChallenge(challenge: unknown): ParsedRequirement | 
   if (req['scheme'] !== 'exact') return null;
   if (typeof req['network'] !== 'string') return null;
   if (typeof req['amount'] !== 'string' || !/^\d+$/.test(req['amount'])) return null;
+  // The single-payment ceiling applies at parse time, before any wallet
+  // lookup, reservation, or signing: a challenge demanding more than the
+  // ceiling is malformed for this client. A malformed ceiling
+  // configuration also refuses the challenge.
+  let effectiveCeiling: bigint;
+  try {
+    effectiveCeiling = ceiling ?? resolveMaxSinglePaymentMicroCcd();
+  } catch {
+    return null;
+  }
+  if (exceedsSinglePaymentCeiling(req['amount'], effectiveCeiling)) return null;
   if (typeof req['payTo'] !== 'string') return null;
   if (req['asset'] !== 'CCD') return null;
   return { resourceUrl: resource.url, requirements: req as unknown as PaymentRequirements };
@@ -88,20 +103,11 @@ export interface ProviderPaymentExecutorOptions {
 
 /**
  * Recognise the rich build result of the real agent payment factory
- * (`{ ok, payload, walletId, sender }` / `{ ok: false, reason }`).
- * Anything else is a plain inner payload, used as-is: one-argument
- * factories (structural doubles) return the payload directly and carry
- * no `ok` field.
+ * (shared recognition from the signing module — see
+ * `asAgentPaymentBuildResult`).
  */
 function asBuildResult(value: unknown): AgentPaymentBuildResult | null {
-  if (!value || typeof value !== 'object') return null;
-  const v = value as Record<string, unknown>;
-  if (typeof v['ok'] !== 'boolean') return null;
-  if (v['ok'] === false) {
-    return typeof v['reason'] === 'string' ? (v as unknown as AgentPaymentBuildResult) : null;
-  }
-  if (v['payload'] === undefined || typeof v['walletId'] !== 'string') return null;
-  return v as unknown as AgentPaymentBuildResult;
+  return asAgentPaymentBuildResult(value);
 }
 
 /**

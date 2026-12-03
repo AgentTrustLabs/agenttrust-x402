@@ -666,18 +666,39 @@ function createApiHandler(deps: PairingServerDeps) {
         json(res, 422, { ok: false, error: 'agent_not_paired' });
         return;
       }
-      const result = await perms.grantPermission({
-        walletAddress: parsed.walletAddress,
-        agentId: parsed.agentId,
-        network: config.network,
-        pairingId: pairing.id,
-        limits: parsed.limits,
-        recipientAllowlist: parsed.recipientAllowlist,
-        policy: parsed.policy,
-        challenge,
-        signature: body?.['signature'],
-        accountInfo,
-      });
+      // A `bounded_auto` grant goes through the strict creation path:
+      // the spec is validated (finite ordered caps, non-empty allowlist,
+      // per-transaction cap within the single-payment ceiling) before
+      // any challenge is consumed. `manual` grants stay on the
+      // permissive legacy path.
+      const result =
+        parsed.policy === 'bounded_auto'
+          ? await perms.grantBoundedAutoPolicy({
+              walletAddress: parsed.walletAddress,
+              agentId: parsed.agentId,
+              network: config.network,
+              pairingId: pairing.id,
+              perTxMicroCcd: parsed.limits.perTxMicroCcd,
+              dailyMicroCcd: parsed.limits.dailyMicroCcd,
+              periodMicroCcd: parsed.limits.periodMicroCcd,
+              periodSeconds: parsed.limits.periodSeconds,
+              recipientAllowlist: parsed.recipientAllowlist,
+              challenge,
+              signature: body?.['signature'],
+              accountInfo,
+            })
+          : await perms.grantPermission({
+              walletAddress: parsed.walletAddress,
+              agentId: parsed.agentId,
+              network: config.network,
+              pairingId: pairing.id,
+              limits: parsed.limits,
+              recipientAllowlist: parsed.recipientAllowlist,
+              policy: parsed.policy,
+              challenge,
+              signature: body?.['signature'],
+              accountInfo,
+            });
       if (!result.ok) {
         json(res, 422, { ok: false, error: result.reason });
         return;

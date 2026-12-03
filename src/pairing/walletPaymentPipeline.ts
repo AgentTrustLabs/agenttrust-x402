@@ -10,6 +10,14 @@
  * No signing, no settlement bypass, no private keys. The facilitator is injected;
  * in tests it is the shared mock, in production it is whatever the caller wired.
  *
+ * Order matters, and it is fixed: reserve BEFORE signing. The permission
+ * gate runs (full check + `checkAndReserve`) before the signing factory
+ * is called, and the reservation id is threaded to the factory, so the
+ * factory's signing-time permission re-check excludes this payment's
+ * own capacity instead of double-counting it. A payment the gate
+ * refuses never reaches the factory: no signature exists for it. A
+ * build/sign failure releases the reservation it just made.
+ *
  * Finality: a facilitator settle alone is never reported as executed.
  * After `authorizePayment` grants, the executor classifies the outcome
  * (see `PaymentFinality`): a simulated receipt is `simulated` without
@@ -24,18 +32,33 @@
  * executed.
  */
 
+import { randomBytes } from 'node:crypto';
 import { buildPaymentRequirements } from '../payments/x402.js';
 import { authorizePayment, type ConsumerFacilitator } from '../payments/x402.js';
 import type { ChainVerifier } from '../x402/provider.js';
 import { createPaymentGate } from './paymentGate.js';
 import type { PermissionManager } from './permissions.js';
 import type { PaymentExecutor } from './walletSkills.js';
+import { asAgentPaymentBuildResult } from '../x402/agentSenderSigning.js';
+import type { AgentPaymentIdentity } from '../x402/agentSenderSigning.js';
 
 export interface WalletPaymentExecutorOptions {
   permissions: PermissionManager;
   facilitator: ConsumerFacilitator;
-  /** Build the client payment payload for the given requirements. */
-  createPaymentPayload: (requirements: ReturnType<typeof buildPaymentRequirements>) => Promise<unknown>;
+  /**
+   * Build the client payment payload for the given requirements. Receives
+   * the reservation id made for this payment as a second argument, so the
+   * factory's signing-time permission re-check excludes this payment's
+   * own capacity. May return either the full client payment payload (the
+   * envelope) or the real factory's rich build result
+   * (`{ ok, payload, walletId, sender }` / `{ ok: false, reason }`):
+   * a rich ok:true result is wrapped into the client envelope here, and
+   * a rich ok:false result releases the reservation and refuses.
+   */
+  createPaymentPayload: (
+    requirements: ReturnType<typeof buildPaymentRequirements>,
+    identity: AgentPaymentIdentity,
+  ) => Promise<unknown>;
   /** Optional fee payer / timeout overrides forwarded to the requirements. */
   feePayer?: string;
   maxTimeoutSeconds?: number;
@@ -63,12 +86,13 @@ export function createWalletPaymentExecutor(opts: WalletPaymentExecutorOptions):
       });
       if (!gate.ok) return { ok: false, reason: gate.reason };
 
+      const resourceUrl = `agenttrust://agent/${args.agentId}/payment`;
       let requirements: ReturnType<typeof buildPaymentRequirements>;
       try {
         requirements = buildPaymentRequirements({
           payTo: args.recipient,
           amountMicroCcd: args.amountMicroCcd,
-          resourceUrl: `agenttrust://agent/${args.agentId}/payment`,
+          resourceUrl,
           network: args.network,
           ...(opts.feePayer ? { feePayer: opts.feePayer } : {}),
           ...(opts.maxTimeoutSeconds ? { maxTimeoutSeconds: opts.maxTimeoutSeconds } : {}),
@@ -77,21 +101,68 @@ export function createWalletPaymentExecutor(opts: WalletPaymentExecutorOptions):
         return { ok: false, reason: (e as Error).message };
       }
 
+      const nowSec = opts.nowSeconds ? opts.nowSeconds() : Math.floor(Date.now() / 1000);
+
+      // 1. Reserve first, before any signing. The gate runs the full
+      // permission check and reserves capacity in one synchronous step;
+      // a refusal means no signature is ever produced for this payment.
+      const reserved = gate.gate.permissionCheck({
+        recipient: args.recipient,
+        amountMicroCcd: args.amountMicroCcd,
+        network: args.network,
+        nowSeconds: nowSec,
+      });
+      if (!reserved.ok) {
+        return { ok: false, reason: `permission: ${reserved.reason}` };
+      }
+      const reservationId = reserved.reservationId;
+      const identity: AgentPaymentIdentity = {
+        agentId: args.agentId,
+        ownerWalletAddress: args.ownerWalletAddress,
+        network: args.network,
+        context: args.context,
+        reservationId,
+      };
+
+      // 2. Sign, with the reservation already held. The factory's
+      // signing-time re-check excludes this reservation, so the
+      // payment is not double-counted. A build/sign failure releases
+      // the reservation: nothing was signed, nothing is owed.
       let paymentPayload: unknown;
       try {
-        paymentPayload = await opts.createPaymentPayload(requirements);
+        const built = await opts.createPaymentPayload(requirements, identity);
+        const buildResult = asAgentPaymentBuildResult(built);
+        if (buildResult && !buildResult.ok) {
+          if (reservationId) gate.gate.onSettleFail(reservationId);
+          return { ok: false, reason: buildResult.reason };
+        }
+        paymentPayload = buildResult && buildResult.ok
+          ? {
+              x402Version: 2,
+              accepted: requirements,
+              payload: buildResult.payload,
+              resource: { url: resourceUrl },
+              requestId: randomBytes(16).toString('hex'),
+              agentId: args.agentId,
+              ...(buildResult.walletId ? { walletId: buildResult.walletId } : {}),
+            }
+          : built;
       } catch (e) {
+        if (reservationId) gate.gate.onSettleFail(reservationId);
         return { ok: false, reason: `payload: ${(e as Error).message}` };
       }
 
+      // 3. Settle. The reservation id is threaded through; the
+      // permission check is NOT passed twice (the reservation above
+      // already holds the capacity).
       const decision = await authorizePayment({
         facilitator: opts.facilitator,
         paymentPayload,
         requirements,
         settle: true,
         audit: { agentId: args.agentId, context: args.context },
-        ...(opts.nowSeconds ? { nowSeconds: opts.nowSeconds() } : {}),
-        permissionCheck: gate.gate.permissionCheck,
+        nowSeconds: nowSec,
+        ...(reservationId ? { reservationId } : {}),
         onSettleSuccess: gate.gate.onSettleSuccess,
         onSettleFail: gate.gate.onSettleFail,
         onAmbiguous: gate.gate.onAmbiguous,

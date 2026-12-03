@@ -23,6 +23,24 @@ import { randomBytes, createHash } from 'node:crypto';
 import { AccountAddress, type AccountInfo } from '@concordium/web-sdk';
 import { verifyOwnership, type OwnershipVerification } from './pairing.js';
 import { isOwnerPrimary, isSponsor } from '../core/walletRoles.js';
+import {
+  exceedsSinglePaymentCeiling,
+  resolveMaxSinglePaymentMicroCcd,
+} from '../payments/paymentLimits.js';
+
+/**
+ * Reservation time-to-live, in seconds. A reservation holds capacity
+ * for at most this long: 15 minutes covers the longest legitimate
+ * in-flight reservation (a transaction expiry is at most 600 seconds)
+ * with margin, and bounds any leak from a payment that never resolves
+ * to 15 minutes instead of a day or a period.
+ */
+export const RESERVATION_TTL_SECONDS = 900;
+
+/** Expiry instant (unix seconds) for a reservation created at `createdAt`. */
+export function reservationExpiresAt(createdAt: number): number {
+  return createdAt + RESERVATION_TTL_SECONDS;
+}
 
 // ─── types ──────────────────────────────────────────────────────────────────
 
@@ -60,7 +78,7 @@ export interface AgentPermission {
   dailySpent: Map<string, bigint>; // UTC day key -> amount
   periodStart: number; // unix seconds, aligned to period boundary
   periodSpent: bigint;
-  reservations: Map<string, { amount: bigint; createdAt: number; status: 'pending' | 'finalized' | 'released' | 'retained' }>;
+  reservations: Map<string, { amount: bigint; createdAt: number; expiresAt: number; status: 'pending' | 'finalized' | 'released' | 'retained' }>;
   // approvals
   approvals: Map<string, PaymentApproval>;
 }
@@ -83,6 +101,7 @@ export interface ActivityEvent {
     | 'payment_retained'
     | 'payment_finalized'
     | 'payment_reconciled'
+    | 'reservation_expired'
     | 'payment_denied';
   walletAddress: string;
   agentId: string;
@@ -181,12 +200,27 @@ export interface BoundedAutoPolicySpec {
  * Validate a bounded autonomous policy spec. Pure function: no state
  * change. Order is fixed (limits → allowlist → expiry) so the reason is
  * deterministic when several things are wrong.
+ *
+ * Besides finiteness and ordering, the per-transaction cap may not
+ * exceed the single-payment ceiling: a grant cannot authorize one
+ * payment larger than the ceiling. `ceiling` overrides the
+ * operator-configured value (tests pass it explicitly); otherwise the
+ * configured ceiling is resolved on every call. A malformed ceiling
+ * configuration refuses the grant.
  */
 export function validateBoundedAutoPolicy(
   spec: BoundedAutoPolicySpec,
   nowSeconds: number,
+  ceiling?: bigint,
 ): { ok: true } | { ok: false; reason: string } {
   if (spec.perTxMicroCcd === null || spec.perTxMicroCcd <= 0n) return { ok: false, reason: 'unbounded_policy' };
+  let effectiveCeiling: bigint;
+  try {
+    effectiveCeiling = ceiling ?? resolveMaxSinglePaymentMicroCcd();
+  } catch {
+    return { ok: false, reason: 'amount_ceiling_misconfigured' };
+  }
+  if (spec.perTxMicroCcd > effectiveCeiling) return { ok: false, reason: 'per_tx_above_ceiling' };
   if (spec.dailyMicroCcd === null || spec.dailyMicroCcd <= 0n) return { ok: false, reason: 'unbounded_policy' };
   if (spec.dailyMicroCcd < spec.perTxMicroCcd) return { ok: false, reason: 'invalid_limits' };
   if (spec.periodMicroCcd === null || spec.periodMicroCcd <= 0n) return { ok: false, reason: 'unbounded_policy' };
@@ -392,6 +426,67 @@ export class PermissionManager {
     this.random = opts.random ?? ((n) => Uint8Array.from(randomBytes(n)));
     this.backend = opts.backend ?? new InMemoryPermissionBackend();
     this.verifyWallet = opts.verifyWallet;
+    // Startup recovery: reservations left expired by a previous process
+    // (or a restart) are reclaimed on open, so capacity is not held by
+    // a record no live process will ever finalize or release. Guarded:
+    // a store that cannot be read here stays readable by the periodic
+    // sweeper instead of failing construction.
+    try {
+      this.reclaimExpiredReservations();
+    } catch {
+      // Reclaim is retried by the periodic sweeper; construction must not fail on it.
+    }
+  }
+
+  /**
+   * Reclaim expired reservations durably: every 'pending' or 'retained'
+   * reservation past its expiry becomes 'released' and stops counting
+   * against capacity. Returns the number reclaimed. The expiry is
+   * stored with the record, so this survives a process restart — the
+   * same pass runs on store open (constructor) and periodically via
+   * `startExpiredReservationSweeper`.
+   */
+  reclaimExpiredReservations(nowSeconds?: number): number {
+    if (!this.available) return 0;
+    const now = nowSeconds ?? this.nowSec();
+    let reclaimed = 0;
+    return this.backend.transact(() => {
+      for (const p of this.backend.listPermissions()) {
+        let changed = false;
+        for (const [id, r] of p.reservations) {
+          if (r.status !== 'pending' && r.status !== 'retained') continue;
+          const expiresAt = r.expiresAt ?? reservationExpiresAt(r.createdAt);
+          if (expiresAt > now) continue;
+          r.status = 'released';
+          changed = true;
+          reclaimed++;
+          this.log('reservation_expired', p.walletAddress, p.agentId, p.network, `amount=${r.amount} reservation=${id}`);
+        }
+        if (changed) this.backend.savePermission(p);
+      }
+      return reclaimed;
+    });
+  }
+
+  /**
+   * Start a periodic pass reclaiming expired reservations (default
+   * every 60 seconds). Returns a stop function. The interval is
+   * unref'd and never throws: a failed pass is retried on the next
+   * tick. Callers that own the process (launchers) start this once;
+   * short-lived managers (tests, one-shot CLIs) do not need it — the
+   * constructor pass and the lazy expiry in the counting functions
+   * already bound the leak.
+   */
+  startExpiredReservationSweeper(intervalMs = 60_000): () => void {
+    const timer = setInterval(() => {
+      try {
+        this.reclaimExpiredReservations();
+      } catch {
+        // Retried on the next tick; a failed sweep must never crash the process.
+      }
+    }, intervalMs);
+    if (typeof timer.unref === 'function') timer.unref();
+    return () => clearInterval(timer);
   }
 
   /** Release the backend (closes the SQLite connection when durable). */
@@ -714,7 +809,7 @@ export class PermissionManager {
       if (p.limits.dailyMicroCcd !== null) {
         const dayKey = utcDayKey(now);
         const spent = p.dailySpent.get(dayKey) ?? 0n;
-        const reserved = this.reservedInDay(p, dayKey);
+        const reserved = this.reservedInDay(p, dayKey, undefined, now);
         if (spent + reserved + amount > p.limits.dailyMicroCcd) {
           return { ok: false, reason: 'daily_limit_exceeded' };
         }
@@ -730,7 +825,7 @@ export class PermissionManager {
           p.periodSpent = 0n;
           rolledOver = true;
         }
-        const reserved = this.reservedInPeriod(p, p.periodStart, p.limits.periodSeconds);
+        const reserved = this.reservedInPeriod(p, p.periodStart, p.limits.periodSeconds, undefined, now);
         if (p.periodSpent + reserved + amount > p.limits.periodMicroCcd) {
           // The rollover is a state change: persist it even on denial, so the
           // stored period matches what a reader sees after this call.
@@ -745,31 +840,43 @@ export class PermissionManager {
         // Here we only record the reservation; approval gating is enforced in authorizePayment.
       }
 
-      // reserve
+      // reserve (with a durable expiry: createdAt + TTL, stored with
+      // the record so it survives a restart and bounds the leak)
       const reservationId = randomHex(16);
-      p.reservations.set(reservationId, { amount, createdAt: now, status: 'pending' });
+      p.reservations.set(reservationId, { amount, createdAt: now, expiresAt: reservationExpiresAt(now), status: 'pending' });
       this.backend.savePermission(p);
       this.log('payment_reserved', args.walletAddress, args.agentId, args.network, `amount=${args.amountMicroCcd} reservation=${reservationId}`);
       return { ok: true, reservationId };
     });
   }
 
-  private reservedInDay(p: AgentPermission, dayKey: string, excludeReservationId?: string): bigint {
+  /**
+   * In-flight capacity held by 'pending' and 'retained' reservations.
+   * Expired reservations never count (lazy expiry, evaluated from the
+   * stored expiry): a reservation past its TTL frees its capacity
+   * immediately, even before the sweeper reclaims the record durably.
+   * Records predating the expiry column fall back to createdAt + TTL.
+   */
+  private reservedInDay(p: AgentPermission, dayKey: string, excludeReservationId?: string, nowSeconds?: number): bigint {
+    const now = nowSeconds ?? this.nowSec();
     let total = 0n;
     for (const [id, r] of p.reservations) {
       if (excludeReservationId !== undefined && id === excludeReservationId) continue;
       // Only in-flight capacity counts here; finalized amounts live in dailySpent.
       if (r.status !== 'pending' && r.status !== 'retained') continue;
+      if ((r.expiresAt ?? reservationExpiresAt(r.createdAt)) <= now) continue;
       if (utcDayKey(r.createdAt) === dayKey) total += r.amount;
     }
     return total;
   }
 
-  private reservedInPeriod(p: AgentPermission, periodStartSec: number, periodSeconds: number, excludeReservationId?: string): bigint {
+  private reservedInPeriod(p: AgentPermission, periodStartSec: number, periodSeconds: number, excludeReservationId?: string, nowSeconds?: number): bigint {
+    const now = nowSeconds ?? this.nowSec();
     let total = 0n;
     for (const [id, r] of p.reservations) {
       if (excludeReservationId !== undefined && id === excludeReservationId) continue;
       if (r.status !== 'pending' && r.status !== 'retained') continue;
+      if ((r.expiresAt ?? reservationExpiresAt(r.createdAt)) <= now) continue;
       if (r.createdAt >= periodStartSec && r.createdAt < periodStartSec + periodSeconds) total += r.amount;
     }
     return total;
@@ -786,6 +893,10 @@ export class PermissionManager {
       // amount again here; a second finalize is a caller error, not a second
       // payment.)
       if (r.status === 'finalized') return false;
+      // An expired reservation still finalizes: the spend is real (the
+      // chain read confirmed it), so refusing would lose the spend
+      // record. Expiry bounds how long a reservation *holds* capacity,
+      // not whether a confirmed payment is recorded.
       // record spending
       // Spend is recorded on the finalization day, so a reservation created late on
       // one UTC day and finalized the next consumes the next day's budget.
@@ -1141,7 +1252,7 @@ export class PermissionManager {
       const now = this.nowSec();
       const dayKey = utcDayKey(now);
       const spent = p.dailySpent.get(dayKey) ?? 0n;
-      const reserved = this.reservedInDay(p, dayKey, args.excludeReservationId);
+      const reserved = this.reservedInDay(p, dayKey, args.excludeReservationId, now);
       if (spent + reserved + amount > p.limits.dailyMicroCcd) {
         return { ok: false, reason: 'daily_limit_exceeded' };
       }
@@ -1152,7 +1263,7 @@ export class PermissionManager {
       const now = this.nowSec();
       const ps = periodStart(now, p.limits.periodSeconds);
       const periodSpent = (ps !== p.periodStart) ? 0n : p.periodSpent;
-      const reserved = this.reservedInPeriod(p, ps, p.limits.periodSeconds, args.excludeReservationId);
+      const reserved = this.reservedInPeriod(p, ps, p.limits.periodSeconds, args.excludeReservationId, now);
       if (periodSpent + reserved + amount > p.limits.periodMicroCcd) {
         return { ok: false, reason: 'period_limit_exceeded' };
       }

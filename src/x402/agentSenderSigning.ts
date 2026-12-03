@@ -46,6 +46,10 @@ import { ConcordiumGRPCNodeClient, credentials } from '@concordium/web-sdk/nodej
 import type { PaymentRequirements } from '@x402/core/types';
 import { CCD_TESTNET_CAIP2, MAX_EXPIRY_OFFSET_SECONDS } from '../payments/x402.js';
 import {
+  exceedsSinglePaymentCeiling,
+  resolveMaxSinglePaymentMicroCcd,
+} from '../payments/paymentLimits.js';
+import {
   validateSenderTransaction,
   SIMPLE_TRANSFER_BASE_COST,
   DEFAULT_MAX_TOTAL_ENERGY,
@@ -330,6 +334,25 @@ export type AgentPaymentBuildResult =
     }
   | { ok: false; reason: string };
 
+/**
+ * Recognise the rich build result of the real agent payment factory
+ * (`{ ok, payload, walletId, sender }` / `{ ok: false, reason }`).
+ * Anything else is a plain inner payload, used as-is: one-argument
+ * factories (structural doubles) return the payload directly and carry
+ * no `ok` field. Both payment executors use this one recognition so a
+ * factory refusal is never mistaken for a signed payload.
+ */
+export function asAgentPaymentBuildResult(value: unknown): AgentPaymentBuildResult | null {
+  if (!value || typeof value !== 'object') return null;
+  const v = value as Record<string, unknown>;
+  if (typeof v['ok'] !== 'boolean') return null;
+  if (v['ok'] === false) {
+    return typeof v['reason'] === 'string' ? (v as unknown as AgentPaymentBuildResult) : null;
+  }
+  if (v['payload'] === undefined || typeof v['walletId'] !== 'string') return null;
+  return v as unknown as AgentPaymentBuildResult;
+}
+
 /** The agent payment builder: requirements + agent identity → signed payload (or a named refusal). */
 export interface AgentPaymentPayloadFactory {
   (requirements: PaymentRequirements, agent: AgentPaymentIdentity): Promise<AgentPaymentBuildResult>;
@@ -444,10 +467,18 @@ function energyToBigint(value: unknown): bigint | null {
 /**
  * Validate an x402 requirement for an agent payment. Returns an error reason,
  * or null when the requirement may be built. Pure function — no signing, no I/O.
+ *
+ * Besides the structural checks, the single-payment ceiling applies: an
+ * amount above the ceiling is refused here, before any wallet lookup,
+ * nonce fetch, or signing. `ceiling` overrides the operator-configured
+ * value (tests pass it explicitly); otherwise the configured ceiling is
+ * resolved on every call. A malformed ceiling configuration refuses the
+ * payment instead of paying under a misread limit.
  */
 export function validateAgentRequirement(
   requirements: unknown,
   agentNetwork: string,
+  ceiling?: bigint,
 ): string | null {
   if (!isPlainObject(requirements)) return 'malformed_requirement';
   if (requirements['scheme'] !== 'exact') return 'wrong_scheme';
@@ -463,6 +494,13 @@ export function validateAgentRequirement(
   } catch {
     return 'invalid_amount';
   }
+  let effectiveCeiling: bigint;
+  try {
+    effectiveCeiling = ceiling ?? resolveMaxSinglePaymentMicroCcd();
+  } catch {
+    return 'amount_ceiling_misconfigured';
+  }
+  if (exceedsSinglePaymentCeiling(amount, effectiveCeiling)) return 'amount_ceiling_exceeded';
   if (!isValidAddress(requirements['payTo'])) return 'invalid_payto';
   const timeout = requirements['maxTimeoutSeconds'];
   if (typeof timeout !== 'number' || !Number.isSafeInteger(timeout) || timeout <= 0) {

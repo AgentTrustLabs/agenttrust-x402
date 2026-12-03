@@ -25,6 +25,11 @@ import type {
   VerifyResponse,
 } from '@x402/core/types';
 
+import {
+  exceedsSinglePaymentCeiling,
+  resolveMaxSinglePaymentMicroCcd,
+} from './paymentLimits.js';
+
 /** Minimal facilitator surface required by the resource server. */
 export interface ConsumerFacilitator {
   verify(payload: PaymentPayload, requirements: PaymentRequirements): Promise<VerifyResponse>;
@@ -388,6 +393,22 @@ export async function authorizePayment(opts: {
   onSettleFail?: (reservationId: string) => void;
   /** Called when settlement outcome is ambiguous (capacity retained). */
   onAmbiguous?: (reservationId: string) => void;
+  /**
+   * Optional ceiling override (microCCD) for tests. Otherwise the
+   * operator-configured ceiling applies. A malformed configuration
+   * refuses the payment.
+   */
+  ceiling?: bigint;
+  /**
+   * Optional re-check consulted immediately before the settle HTTP
+   * call — after verify, before any settlement is issued. Return
+   * `{ ok: false, reason }` to refuse: the reservation is released
+   * (nothing settled) and the payment is not granted. Use it to close
+   * the in-flight window between the synchronous authorization check
+   * and the settle call (e.g. a pairing revoked while verify was
+   * awaited). A throwing check counts as a refusal.
+   */
+  preSettleCheck?: () => { ok: true } | { ok: false; reason: string };
 }): Promise<AccessDecision> {
   const { facilitator, paymentPayload, requirements } = opts;
 
@@ -416,6 +437,28 @@ export async function authorizePayment(opts: {
   }
   const payload = paymentPayload as PaymentPayload;
 
+  // Defense in depth: the single-payment ceiling applies here too, so a
+  // caller that skips the requirement-validation and challenge-parse
+  // layers still cannot settle an over-ceiling payment. This runs after
+  // preflight (an amount-mismatched payload keeps its preflight reason)
+  // and before any facilitator contact. A malformed ceiling
+  // configuration refuses the payment.
+  let effectiveCeiling: bigint;
+  try {
+    effectiveCeiling = opts.ceiling ?? resolveMaxSinglePaymentMicroCcd();
+  } catch {
+    if (reservationId && opts.onSettleFail) opts.onSettleFail(reservationId);
+    return { granted: false, receipt: null, reason: 'amount_ceiling_misconfigured' };
+  }
+  if (exceedsSinglePaymentCeiling(requirements.amount, effectiveCeiling)) {
+    if (reservationId && opts.onSettleFail) opts.onSettleFail(reservationId);
+    return {
+      granted: false,
+      receipt: null,
+      reason: `amount ceiling exceeded: ${requirements.amount} microCCD exceeds the ${effectiveCeiling} microCCD single-payment ceiling`,
+    };
+  }
+
   let verify: VerifyResponse;
   try {
     verify = await facilitator.verify(payload, requirements);
@@ -442,6 +485,28 @@ export async function authorizePayment(opts: {
       reason: 'verified only — settlement not requested',
       verify,
     };
+  }
+
+  // Re-check authorization at the last moment before settlement is
+  // issued: authorization may have been withdrawn while verify was
+  // awaited. A refusal here releases the reservation — verify does not
+  // settle, so nothing can have landed.
+  if (opts.preSettleCheck) {
+    let preSettle: { ok: true } | { ok: false; reason: string };
+    try {
+      preSettle = opts.preSettleCheck();
+    } catch (e) {
+      preSettle = { ok: false, reason: `pre-settle check threw: ${(e as Error).message}` };
+    }
+    if (!preSettle.ok) {
+      if (reservationId && opts.onSettleFail) opts.onSettleFail(reservationId);
+      return {
+        granted: false,
+        receipt: null,
+        reason: `pre-settle authorization refused: ${preSettle.reason}`,
+        verify,
+      };
+    }
   }
 
   let settle: SettleResponse;
