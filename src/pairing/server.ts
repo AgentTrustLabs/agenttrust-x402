@@ -30,6 +30,7 @@ import { OWNER_PRIMARY_WALLET } from '../core/walletRoles.js';
 import { WalletSkills } from './walletSkills.js';
 import { WalletSession } from './walletSession.js';
 import type { ConcordiumWalletProvider } from './walletConnector.js';
+import { createA2ATasksHandler } from '../a2a/server.js';
 
 export interface PairingServerConfig {
   /** CAIP-2 this deployment is pinned to. */
@@ -84,6 +85,29 @@ export interface PairingServerDeps {
     provider: import('../x402/provider.js').X402Provider;
     client: import('./walletX402Client.js').AgentWalletX402Client;
   };
+  /**
+   * Durable A2A task store (the SAME state DB file the A2A server writes
+   * to). Optional; when absent, the /api/a2a/tasks routes fail closed with
+   * 503. Owned by the wiring layer (the launcher), which opens it on the
+   * state DB path and closes it on shutdown. Read-only from this server:
+   * the pairing server never creates, updates, or settles a task through
+   * this store handle — task writes happen only inside the mounted A2A
+   * server.
+   */
+  a2aTasks?: import('../a2a/taskStore.js').A2ATaskStore;
+  /**
+   * Mounted A2A server (discovery + JSON-RPC execution/settlement +
+   * task records) for the configured provider agent. Optional; when
+   * absent, the A2A paths are not served here (the pairing 404
+   * answers). When present, requests matching the server's own surface
+   * (its `handlesRequest` predicate: per-agent card, per-agent
+   * JSON-RPC, /api/a2a/tasks) are delegated to it untouched — the
+   * pairing server adds no auth, no rewriting, and no second payment
+   * path; the ported server keeps its own readiness, reservation,
+   * attribution, and chain-verification gates. The mounted server
+   * never reads or modifies owner authorizations.
+   */
+  a2aServer?: import('../a2a/server.js').A2AServer;
   /**
    * Embedded-wallet signing context (agent-wallet approval page). Optional;
    * when absent, the agent-wallet signing routes fail closed. The wiring
@@ -260,6 +284,11 @@ export function createPairingHandler(
 
 function createApiHandler(deps: PairingServerDeps) {
   const { store, session, config } = deps;
+  // A2A durable-task read API, mounted on the same store the A2A server
+  // writes to. Built once here; the mount below delegates to it when no
+  // full A2A server is mounted (the mounted server serves the same
+  // records from its own store handle).
+  const a2aTasksHandler = deps.a2aTasks ? createA2ATasksHandler(deps.a2aTasks) : null;
 
   /**
    * Resolve the bearer session for this request. Returns the record, or
@@ -1301,6 +1330,27 @@ function createApiHandler(deps: PairingServerDeps) {
       const result = await skills.invoke({ agentId, ownerWalletAddress, network }, skillName, args);
       json(res, result.ok ? 200 : 422, { ok: result.ok, result });
       return;
+    }
+
+    // ── A2A tasks (mounted) ──────────────────────────────────────────────
+    // Discovery, execution, status, and settlement for the configured
+    // provider agent, served by the ported A2A implementation — this
+    // handler adds no route logic of its own. Precedence: a mounted
+    // A2A server owns the whole surface (card + JSON-RPC + task
+    // records); otherwise the durable-task read API alone is served
+    // from the shared store. Neither option reads or modifies owner
+    // authorizations, and neither creates a delegate or grant.
+    if (deps.a2aServer?.handlesRequest(req)) {
+      deps.a2aServer.requestListener(req, res);
+      return;
+    }
+    if (method === 'GET' && (url === '/api/a2a/tasks' || url.startsWith('/api/a2a/tasks/'))) {
+      if (!a2aTasksHandler) {
+        json(res, 503, { ok: false, error: 'a2a_tasks_unavailable' });
+        return;
+      }
+      if (a2aTasksHandler(req, res)) return;
+      // Not a tasks route after all (e.g. an unknown /api/a2a/* path): fall through to 404.
     }
 
     json(res, 404, { ok: false, error: 'not found' });

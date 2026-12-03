@@ -1,5 +1,8 @@
 # ─── dependencies ────────────────────────────────────────────────────────
 node_modules/
+# Bare form too: node_modules here is a symlink, and a directory-only
+# pattern does not match a symlink, so the bare form keeps it ignored.
+node_modules
 
 # ─── build output ───────────────────────────────────────────────────────
 # Emitted by `npm run build` (tsc); reproducible from src/.
@@ -27,6 +30,7 @@ npm-debug.log*
 .env
 .env.*
 !.env.example
+staging.env
 *.pem
 *.key
 *.p12

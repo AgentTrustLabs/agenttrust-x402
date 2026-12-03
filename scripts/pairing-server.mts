@@ -97,7 +97,7 @@ import { createServer, type IncomingMessage, type ServerResponse } from 'node:ht
 import { existsSync, readFileSync } from 'node:fs';
 import { extname, join, normalize } from 'node:path';
 import { TESTNET } from '../src/core/types.js';
-import { createPersistentStores } from '../src/pairing/persistentStores.js';
+import { createPersistentStores, resolveStateDbPath } from '../src/pairing/persistentStores.js';
 import { TESTNET_GENESIS_HASH, WalletSession } from '../src/pairing/walletSession.js';
 import { createAgentIdentityVerifier } from '../src/pairing/agentTrust.js';
 import { AgenticWalletManager } from '../src/pairing/agenticWallet.js';
@@ -117,6 +117,7 @@ import { ConcordiumChainVerifier } from '../src/x402/concordiumChainVerifier.js'
 import { AgentWalletX402Client } from '../src/pairing/walletX402Client.js';
 import { createProviderPaymentExecutor } from '../src/pairing/walletX402Client.js';
 import { createPairingHandler } from '../src/pairing/server.js';
+import { A2ATaskStore } from '../src/a2a/taskStore.js';
 import { promptHidden } from '../src/pairing/ttyPrompt.js';
 import { GrpcAccountInfoProvider } from '../services/facilitator/src/grpcAccountInfoProvider.js';
 import { AgentRegistryMcp } from '../src/registry/mcpClient.js';
@@ -203,8 +204,18 @@ async function main(): Promise<void> {
   // and do not survive a restart; signing keys do not survive one
   // either unless the vault is unlocked again — signing stays
   // blocked until then.
+  const stateDbPath = resolveStateDbPath(join(STATIC_ROOT, '..'));
   const stores = createPersistentStores(join(STATIC_ROOT, '..'));
   const store = stores.store;
+  // Durable A2A task store on the SAME state DB file the standalone A2A
+  // server writes to (WAL + busy_timeout, mirroring the pairing stores):
+  // the pairing server mounts the task read API on it, so a task written
+  // by the A2A server is visible here. The full A2A server (discovery +
+  // JSON-RPC execution/settlement) is NOT constructed here — it needs the
+  // real HTTP facilitator + sponsor classification from the standalone
+  // launcher; the mount option accepts one when a deployment wires it.
+  const a2aTasks = new A2ATaskStore({ path: stateDbPath });
+  console.log('  a2a tasks mounted on the state db (GET /api/a2a/tasks)');
   const permissions = stores.permissions;
   const session = new WalletSession();
   const walletStore = new WalletStore({ path: process.env.AGENTTRUST_WALLET_DB ?? join(STATIC_ROOT, '..', 'wallets.db') });
@@ -367,6 +378,7 @@ async function main(): Promise<void> {
       getAccountInfo: (address) => accountProvider.getAccountInfo(address, NETWORK),
       verifyAgentIdentity,
       permissions,
+      a2aTasks,
       walletManager,
       vault,
       skills,
@@ -406,6 +418,7 @@ async function main(): Promise<void> {
     // Lock first: wipe the passphrase and every decrypted seed before
     // the process exits. Then close the durable stores.
     try { vault.lock(); } catch { /* best effort: the process is exiting */ }
+    try { a2aTasks.close(); } catch { /* best effort */ }
     try { stores.close(); } catch { /* best effort */ }
     server.close(() => process.exit(0));
   };

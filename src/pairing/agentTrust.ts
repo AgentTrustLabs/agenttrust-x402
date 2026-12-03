@@ -11,7 +11,7 @@
  * transactions.
  */
 
-import { verifyAgent, type TrustResult, type VerifyInputs } from '../verify/crossAgent.js';
+import { verifyAgent, parseDiscoveryResponse, type TrustResult, type VerifyInputs } from '../verify/crossAgent.js';
 import type { AgentIdentityVerification } from './pairing.js';
 
 /** The CIS-8004 / CIS-8 contract references a verifier must see on Testnet. */
@@ -81,5 +81,61 @@ export function createAgentIdentityVerifier(opts: AgentIdentityVerifierOptions) 
       return { trusted: true, verdict: 'TRUSTED' };
     }
     return { trusted: false, verdict: result.trust_decision, reason: reasonOf(result) };
+  };
+}
+
+/**
+ * Resolve the registry owner of one agent from verified agent identity.
+ *
+ * Reads the same `agent_of` record the identity verifier checks and
+ * returns its `owner_account`: the account the registry names as the
+ * token's owner. The owner is per token — it is not a constant. The
+ * provisioning authorizer for the token is this same account: the
+ * authorizer is the registry owner, resolved per token. A missing
+ * record, a record without an owner, or
+ * an unreachable registry resolves to a failure, never to a guessed
+ * address: the caller decides the fallback (explicit configuration)
+ * or refuses to start.
+ */
+export async function resolveRegistryOwner(
+  discoverAgent: AgentIdentityVerifierOptions['discoverAgent'],
+  agentId: string,
+  network: string,
+  timeoutMs = 10_000,
+): Promise<
+  | { ok: true; ownerAccount: string; agentWallet: string | null; status: string | null }
+  | { ok: false; reason: string }
+> {
+  const tokenId = Number(agentId);
+  if (!Number.isSafeInteger(tokenId) || tokenId < 1 || tokenId > 0xffffffff) {
+    return { ok: false, reason: 'agent_id is not a CIS-8004 token id' };
+  }
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let payload: unknown;
+  try {
+    payload = await Promise.race([
+      discoverAgent(network, tokenId),
+      new Promise((_, reject) => {
+        timer = setTimeout(() => reject(new Error('registry owner resolution timed out')), timeoutMs);
+      }),
+    ]);
+  } catch (e) {
+    return { ok: false, reason: (e as Error)?.message ?? 'registry lookup failed' };
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
+  const found = parseDiscoveryResponse(payload, { tokenId, owner: '' });
+  if (!found.found || found.record === null) {
+    return { ok: false, reason: found.reason };
+  }
+  const ownerAccount = found.record.owner_account;
+  if (typeof ownerAccount !== 'string' || ownerAccount.trim() === '') {
+    return { ok: false, reason: 'registry record names no owner' };
+  }
+  return {
+    ok: true,
+    ownerAccount,
+    agentWallet: typeof found.record.agent_wallet === 'string' ? found.record.agent_wallet : null,
+    status: typeof found.record.status === 'string' ? found.record.status : null,
   };
 }

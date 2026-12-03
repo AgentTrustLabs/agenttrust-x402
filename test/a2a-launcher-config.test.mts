@@ -1,0 +1,344 @@
+/**
+ * Launcher config tests — `scripts/a2a-server.mts` refuses bad config
+ * before it does anything (no signing, no DB creation, no network).
+ *
+ *   1. Missing --state-db/--wallet-db → non-zero exit, NO file created
+ *      in the working directory.
+ *   2. Missing --facilitator-url → non-zero exit.
+ *   3. Malformed --facilitator-url → non-zero exit (the process never
+ *      starts, so nothing is signed).
+ *   4. Missing environment + the production facilitator port (8787) →
+ *      non-zero exit at config resolution, before any connection (the
+ *      8787 string is a refusal assertion only — nothing connects).
+ *   5. Wrong owner (explicit --owner has no wallet row in the state DB)
+ *      → the server still starts, but paid skills stay DISABLED: the
+ *      card advertises only `echo`.
+ *
+ * All spawns use temp dirs and ephemeral ports only. The spawned env is
+ * stripped of every AGENTTRUST_* variable so no ambient config leaks in.
+ *
+ * Run: node node_modules/tsx/dist/cli.mjs test/a2a-launcher-config.test.mts
+ */
+
+import { createServer } from 'node:http';
+import { generateKeyPairSync, sign as edSign } from 'node:crypto';
+import { spawn, type ChildProcess } from 'node:child_process';
+import { mkdtempSync, readdirSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve, dirname } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { eq, ok, notOk } from './helpers.mjs';
+import { AccountAddress, signMessage } from '@concordium/web-sdk';
+import { makeFakeAccountInfo } from '../services/facilitator/src/senderVerifier.js';
+import { PairingStore } from '../src/pairing/pairing.js';
+import { WalletStore } from '../src/pairing/walletStore.js';
+import { InMemoryWalletKeyStore } from '../src/pairing/walletSigner.js';
+import { AgenticWalletManager, createWalletChallenge } from '../src/pairing/agenticWallet.js';
+
+const CAIP2 = 'ccd:4221332d34e1694168c2a0c0b3fd0f27';
+const GENESIS = '4221332d34e1694168c2a0c0b3fd0f273809612cb13d000d5c2e00e85f50f796';
+const OWNER = '4dWn8miA4PB7qE7mQpAPtG71JNWz5BBsNJPuq98znRF5evZg4d';
+const WRONG_OWNER = '4MyVHYbRkAU6fqQsoSDzni6mrVz1KEvhDJoMVmDmrCgPBD8b7S'; // valid address, no wallet row here
+const FEE_PAYER = '3xRV448QMiTDyeAdiS9FfzZLWFUnKqTJZ2bx2aNd44zksrSxUK';
+const PAY_TO = '4EfgogKPXiP1PZpEE4YVZkU4KYFMyvtRKCQ8JEJLdhtaPdQuT5';
+const PROVIDER_AGENT_ID = '1004';
+const REPO_ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
+const TSX = join(REPO_ROOT, 'node_modules/tsx/dist/cli.mjs');
+const LAUNCHER = join(REPO_ROOT, 'scripts/a2a-server.mts');
+
+const tests: Array<[string, () => Promise<void> | void]> = [];
+const test = (name: string, fn: () => Promise<void> | void) => tests.push([name, fn]);
+
+const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
+
+/** Spawn env with no ambient AGENTTRUST_* config leaking in. */
+function cleanEnv(): NodeJS.ProcessEnv {
+  const env = { ...process.env };
+  for (const key of Object.keys(env)) {
+    if (key.startsWith('AGENTTRUST_')) delete env[key];
+  }
+  return env;
+}
+
+/** Wait until `pred` returns true (polling), or throw with the captured output. */
+async function waitFor(pred: () => boolean, timeoutMs: number, label: string, dump: () => string): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    if (pred()) return;
+    if (Date.now() > deadline) throw new Error(`${label} (timeout ${timeoutMs}ms)\n${dump()}`);
+    await sleep(100);
+  }
+}
+
+async function stopChild(child: ChildProcess): Promise<void> {
+  if (child.exitCode !== null || child.signalCode !== null) return;
+  child.kill('SIGTERM');
+  const exited = await new Promise<boolean>((resolve) => {
+    const timer = setTimeout(() => resolve(false), 10_000);
+    child.once('exit', () => {
+      clearTimeout(timer);
+      resolve(true);
+    });
+  });
+  if (!exited) {
+    child.kill('SIGKILL');
+    await new Promise<void>((resolve) => child.once('exit', () => resolve()));
+  }
+}
+
+interface Spawned {
+  child: ChildProcess;
+  stdout: () => string;
+  stderr: () => string;
+  waitExit: (timeoutMs: number) => Promise<number | null>;
+}
+
+function spawnLauncher(args: string[], cwd: string): Spawned {
+  let out = '';
+  let err = '';
+  const child = spawn(process.execPath, [TSX, LAUNCHER, ...args], {
+    cwd,
+    env: cleanEnv(),
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  child.stdout?.on('data', (d) => { out += d.toString(); });
+  child.stderr?.on('data', (d) => { err += d.toString(); });
+  return {
+    child,
+    stdout: () => out,
+    stderr: () => err,
+    waitExit: (timeoutMs: number) =>
+      new Promise<number | null>((resolveExit) => {
+        if (child.exitCode !== null) {
+          resolveExit(child.exitCode);
+          return;
+        }
+        const timer = setTimeout(() => resolveExit(null), timeoutMs);
+        child.once('exit', (code) => {
+          clearTimeout(timer);
+          resolveExit(code);
+        });
+      }),
+  };
+}
+
+/** Minimal facilitator stub: only /supported, served on an ephemeral port. */
+async function startSupportedStub(): Promise<{ url: string; close: () => Promise<void> }> {
+  const server = createServer((_req, res) => {
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({ kinds: [{ x402Version: 2, scheme: 'exact', network: CAIP2, extra: { feePayer: FEE_PAYER } }] }));
+  });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
+  const addr = server.address() as { port: number };
+  return {
+    url: `http://127.0.0.1:${addr.port}`,
+    close: () => new Promise<void>((resolve) => server.close(() => resolve())),
+  };
+}
+
+function makeTestKey(address = OWNER) {
+  const { publicKey, privateKey } = generateKeyPairSync('ed25519');
+  const rawPub = publicKey.export({ type: 'spki', format: 'der' }).subarray(-32).toString('hex');
+  const signer = {
+    async sign(digest: ArrayBuffer) {
+      return { 0: { 0: edSign(null, Buffer.from(digest), privateKey).toString('hex') } };
+    },
+    getSignatureCount() { return 1n; },
+  };
+  return { signer, accountInfo: makeFakeAccountInfo({ address, verifyKey: rawPub }) };
+}
+
+async function seedPairing(store: PairingStore, walletAddress: string, agentId: string): Promise<void> {
+  const c = store.issueChallenge(agentId, CAIP2);
+  const { signer, accountInfo } = makeTestKey(walletAddress);
+  const sig = await signMessage(AccountAddress.fromBase58(walletAddress), c.message, signer as never);
+  const paired = await store.verifyAndPair({
+    agentId,
+    walletAddress,
+    challengeId: c.id,
+    signature: sig,
+    accountInfo: accountInfo as never,
+    network: CAIP2,
+    verifyAgentIdentity: async () => ({ trusted: true, verdict: 'TRUSTED' }),
+  });
+  ok(paired.ok, `seed pairing for ${agentId}`);
+}
+
+/** Seed a wallet row for OWNER (funded with PAY_TO) in a temp state DB. */
+async function seedOwnerWalletRow(stateDb: string): Promise<string> {
+  const now = () => Date.now();
+  const pairing = new PairingStore({ now });
+  await seedPairing(pairing, OWNER, PROVIDER_AGENT_ID);
+  const walletStore = new WalletStore({ path: stateDb });
+  const mgr = new AgenticWalletManager({
+    store: walletStore,
+    keyStore: new InMemoryWalletKeyStore(),
+    pairingStore: pairing,
+    now,
+  });
+  const { signer, accountInfo } = makeTestKey(OWNER);
+  const challenge = createWalletChallenge({ ownerWalletAddress: OWNER, agentId: PROVIDER_AGENT_ID, network: CAIP2, action: 'provision' });
+  const signature = await signMessage(AccountAddress.fromBase58(OWNER), challenge.message, signer as never);
+  const provider = await mgr.provision({
+    ownerWalletAddress: OWNER, agentId: PROVIDER_AGENT_ID, network: CAIP2, genesisHash: GENESIS, pairingId: 'p1',
+    challenge, signature, accountInfo: accountInfo as never,
+  });
+  ok(provider.ok, 'provision provider wallet (agent 1004)');
+  const providerWalletId = (provider as { wallet: { walletId: string } }).wallet.walletId;
+  mgr.recordFunding(providerWalletId, 1_000_000n, PAY_TO);
+  walletStore.close();
+  return providerWalletId;
+}
+
+// ── tests ───────────────────────────────────────────────────────────────────
+
+test('missing --state-db/--wallet-db refuses and creates NO file', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'a2a-launcher-nodb-'));
+  const stub = await startSupportedStub();
+  try {
+    const before = readdirSync(dir).sort();
+    const port = 46600 + Math.floor(Math.random() * 300);
+    const spawned = spawnLauncher([
+      '--port', String(port), '--agent-id', PROVIDER_AGENT_ID,
+      '--owner', OWNER, '--pay-to', PAY_TO, '--environment', 'local',
+      '--facilitator-url', stub.url,
+    ], dir);
+    const code = await spawned.waitExit(20_000);
+    notOk(code === null, 'the launcher exited (did not hang)');
+    notOk(code === 0, `the launcher refused (exit ${code})`);
+    const combined = spawned.stdout() + spawned.stderr();
+    ok(
+      combined.includes('state-db') || combined.includes('wallet-db'),
+      `the refusal names the missing DB flag (output: ${combined.slice(-500)})`,
+    );
+    const after = readdirSync(dir).sort();
+    eq(JSON.stringify(after), JSON.stringify(before), 'no file was created in the working directory');
+  } finally {
+    await stub.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('missing --facilitator-url refuses', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'a2a-launcher-nofac-'));
+  try {
+    const stateDb = join(dir, 'state.db');
+    const port = 46600 + Math.floor(Math.random() * 300);
+    const spawned = spawnLauncher([
+      '--port', String(port), '--agent-id', PROVIDER_AGENT_ID,
+      '--owner', OWNER, '--pay-to', PAY_TO, '--environment', 'local',
+      '--state-db', stateDb, '--wallet-db', stateDb,
+    ], dir);
+    const code = await spawned.waitExit(20_000);
+    notOk(code === null, 'the launcher exited (did not hang)');
+    notOk(code === 0, `the launcher refused (exit ${code})`);
+    const combined = spawned.stdout() + spawned.stderr();
+    ok(
+      combined.includes('facilitator'),
+      `the refusal names the facilitator URL (output: ${combined.slice(-500)})`,
+    );
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('NEGATIVE — malformed --facilitator-url refuses before startup (nothing signed)', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'a2a-launcher-badfac-'));
+  try {
+    const stateDb = join(dir, 'state.db');
+    const port = 46600 + Math.floor(Math.random() * 300);
+    const spawned = spawnLauncher([
+      '--port', String(port), '--agent-id', PROVIDER_AGENT_ID,
+      '--owner', OWNER, '--pay-to', PAY_TO, '--environment', 'local',
+      '--state-db', stateDb, '--wallet-db', stateDb,
+      '--facilitator-url', 'not-a-url',
+    ], dir);
+    const code = await spawned.waitExit(20_000);
+    notOk(code === null, 'the launcher exited (did not hang)');
+    notOk(code === 0, `the launcher refused a malformed facilitator URL (exit ${code})`);
+    notOk(spawned.stdout().includes('a2a server: ready'), 'the server never became ready — nothing started, nothing signed');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('NEGATIVE — missing env + production port 8787 refuses at config resolution, before any connection', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'a2a-launcher-noenv-'));
+  try {
+    const stateDb = join(dir, 'state.db');
+    const port = 46600 + Math.floor(Math.random() * 300);
+    // No --environment and no AGENTTRUST_ENV in the spawn env (cleanEnv
+    // strips it): the 8787 URL must be refused before any connection is
+    // attempted — there is nothing listening on 8787 in this test.
+    const spawned = spawnLauncher([
+      '--port', String(port), '--agent-id', PROVIDER_AGENT_ID,
+      '--owner', OWNER, '--pay-to', PAY_TO,
+      '--state-db', stateDb, '--wallet-db', stateDb,
+      '--facilitator-url', 'http://127.0.0.1:8787',
+    ], dir);
+    const code = await spawned.waitExit(20_000);
+    notOk(code === null, 'the launcher exited (did not hang)');
+    notOk(code === 0, `the launcher refused unset env + 8787 (exit ${code})`);
+    const combined = spawned.stdout() + spawned.stderr();
+    ok(combined.includes('8787'), `the refusal names the production port (output: ${combined.slice(-500)})`);
+    notOk(spawned.stdout().includes('a2a server: ready'), 'the server never became ready — nothing started, nothing signed');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('wrong owner (no wallet row for the resolved owner) keeps paid skills disabled', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'a2a-launcher-wrongowner-'));
+  const stub = await startSupportedStub();
+  let spawned: Spawned | null = null;
+  try {
+    // The DB holds a wallet row for OWNER (4dWn) — but the server is
+    // started with an explicit --owner that has NO row here.
+    const stateDb = join(dir, 'state.db');
+    await seedOwnerWalletRow(stateDb);
+    const port = 46600 + Math.floor(Math.random() * 300);
+    spawned = spawnLauncher([
+      '--port', String(port), '--agent-id', PROVIDER_AGENT_ID,
+      '--owner', WRONG_OWNER, '--pay-to', PAY_TO, '--environment', 'local',
+      '--state-db', stateDb, '--wallet-db', stateDb,
+      '--facilitator-url', stub.url,
+    ], dir);
+    await waitFor(
+      () => spawned?.stdout().includes('a2a server: ready') ?? false,
+      30_000,
+      'wrong-owner server did not become ready',
+      () => `stdout:\n${spawned?.stdout().slice(-2000)}\nstderr:\n${spawned?.stderr().slice(-2000)}`,
+    );
+    ok(spawned.stdout().includes('reverse_text — paid 1 µCCD — NOT advertised (no payTo)'), 'paid skill is NOT advertised for the wrong owner');
+    ok(spawned.stdout().includes('echo — free — advertised'), 'free skill is still advertised');
+    const listenMatch = spawned.stdout().match(/a2a server: listening on (http:\/\/127\.0\.0\.1:\d+)/);
+    ok(listenMatch !== null, 'server printed its listening origin');
+    const origin = listenMatch?.[1] as string;
+    const res = await fetch(`${origin}/a2a/agents/${PROVIDER_AGENT_ID}/.well-known/agent-card.json`);
+    eq(res.status, 200, 'card fetch succeeds');
+    const card = (await res.json()) as { skills?: Array<{ id: string }> };
+    const skillIds = (card.skills ?? []).map((s) => s.id);
+    eq(JSON.stringify(skillIds), JSON.stringify(['echo']), 'the card advertises only echo (paid skills disabled)');
+  } finally {
+    if (spawned) await stopChild(spawned.child);
+    await stub.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// ── runner ──────────────────────────────────────────────────────────────────
+
+let passed = 0;
+let failed = 0;
+for (const [name, fn] of tests) {
+  try {
+    await fn();
+    passed++;
+    console.log(`ok - ${name}`);
+  } catch (e) {
+    failed++;
+    console.error(`FAIL - ${name}\n  ${(e as Error).message}`);
+  }
+}
+console.log(`\na2a-launcher-config: ${passed} passed, ${failed} failed (${tests.length} total)`);
+process.exit(failed ? 1 : 0);
