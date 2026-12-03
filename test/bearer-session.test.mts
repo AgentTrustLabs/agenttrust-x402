@@ -166,7 +166,7 @@ async function buildServer(opts: { withSessions?: boolean; ttlSeconds?: number }
   };
   const facilitator = mockFacilitator('ok');
   const requirements = buildPaymentRequirements({
-    payTo: PAY_TO, amountMicroCcd: '500', resourceUrl: RESOURCE_URL, network: CAIP2,
+    payTo: PAY_TO, amountMicroCcd: '1', resourceUrl: RESOURCE_URL, network: CAIP2,
     maxTimeoutSeconds: 60, feePayer: FEE_PAYER,
   });
   const provider = createX402Provider(
