@@ -108,6 +108,7 @@ import { CCD_TESTNET_CAIP2 } from '../src/payments/x402.js';
 import { resolveRegistryOwner } from '../src/pairing/agentTrust.js';
 import { AgentRegistryMcp } from '../src/registry/mcpClient.js';
 import { A2A_SKILLS, isPaidSkill } from '../src/a2a/skills.js';
+import { assertAgreedPayTo } from '../src/core/walletRoles.js';
 
 const DEFAULT_PORT = 4020;
 
@@ -315,6 +316,7 @@ async function main(): Promise<void> {
         'but no payTo is configured (--pay-to / AGENTTRUST_X402_PAY_TO) — paid skills DISABLED; free skills still work.',
     );
   } else {
+    assertAgreedPayTo(configuredPayTo);
     payTo = configuredPayTo;
     console.log(
       `a2a server: provider wallet ${providerWallet.walletId} (status ${providerWallet.status}, funding ${providerWallet.fundingStatus}), payTo ${payTo} (explicit config)`,

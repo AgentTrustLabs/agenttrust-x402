@@ -13,6 +13,13 @@
  *   5. Wrong owner (explicit --owner has no wallet row in the state DB)
  *      → the server still starts, but paid skills stay DISABLED: the
  *      card advertises only `echo`.
+ *   6. Agreed provider recipient (4dWn…) → the server starts, the paid
+ *      skill is advertised, the free skill still runs end to end, and
+ *      the task records endpoint answers.
+ *   7. Any other --pay-to — a different recipient, the owner-primary
+ *      wallet (3o2g…), the sponsor (3xRV…), or the retired payTo
+ *      (3dX7…) — refuses at startup, before the server listens or
+ *      advertises anything (no paid skill is ever offered or run).
  *
  * All spawns use temp dirs and ephemeral ports only. The spawned env is
  * stripped of every AGENTTRUST_* variable so no ambient config leaks in.
@@ -34,6 +41,7 @@ import { PairingStore } from '../src/pairing/pairing.js';
 import { WalletStore } from '../src/pairing/walletStore.js';
 import { InMemoryWalletKeyStore } from '../src/pairing/walletSigner.js';
 import { AgenticWalletManager, createWalletChallenge } from '../src/pairing/agenticWallet.js';
+import { createA2AClient } from '../src/a2a/client.js';
 
 const CAIP2 = 'ccd:4221332d34e1694168c2a0c0b3fd0f27';
 const GENESIS = '4221332d34e1694168c2a0c0b3fd0f273809612cb13d000d5c2e00e85f50f796';
@@ -41,6 +49,9 @@ const OWNER = '4dWn8miA4PB7qE7mQpAPtG71JNWz5BBsNJPuq98znRF5evZg4d';
 const WRONG_OWNER = '4MyVHYbRkAU6fqQsoSDzni6mrVz1KEvhDJoMVmDmrCgPBD8b7S'; // valid address, no wallet row here
 const FEE_PAYER = '3xRV448QMiTDyeAdiS9FfzZLWFUnKqTJZ2bx2aNd44zksrSxUK';
 const PAY_TO = '4EfgogKPXiP1PZpEE4YVZkU4KYFMyvtRKCQ8JEJLdhtaPdQuT5';
+const AGREED_PAY_TO = '4dWn8miA4PB7qE7mQpAPtG71JNWz5BBsNJPuq98znRF5evZg4d'; // PROVIDER_PAY_TO — the single agreed provider recipient
+const OWNER_PRIMARY = '3o2gp4jwrDA7ctB2pwp4dqXVuxqboEYVPAuyn2RnQUuVi9y2Zf';
+const RETIRED_PAY_TO = '3dX7PEbUkmarXKhPo6HwRK6YWZtmAgJdDRt5UELd7k63AsUwUB';
 const PROVIDER_AGENT_ID = '1004';
 const REPO_ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 const TSX = join(REPO_ROOT, 'node_modules/tsx/dist/cli.mjs');
@@ -327,6 +338,105 @@ test('wrong owner (no wallet row for the resolved owner) keeps paid skills disab
 });
 
 // ── runner ──────────────────────────────────────────────────────────────────
+
+/** Spawn with a seeded owner wallet row and a --pay-to that must be refused. */
+async function expectPayToRefused(payTo: string, label: string): Promise<void> {
+  const dir = mkdtempSync(join(tmpdir(), 'a2a-launcher-badpayto-'));
+  const stub = await startSupportedStub();
+  try {
+    // The wallet row must exist: without it the launcher takes the
+    // no-wallet branch (paid disabled) and never reaches the guard, so a
+    // bad payTo would look "refused" for the wrong reason.
+    const stateDb = join(dir, 'state.db');
+    await seedOwnerWalletRow(stateDb);
+    const port = 46600 + Math.floor(Math.random() * 300);
+    const spawned = spawnLauncher([
+      '--port', String(port), '--agent-id', PROVIDER_AGENT_ID,
+      '--owner', OWNER, '--pay-to', payTo, '--environment', 'local',
+      '--state-db', stateDb, '--wallet-db', stateDb,
+      '--facilitator-url', stub.url,
+    ], dir);
+    const code = await spawned.waitExit(20_000);
+    notOk(code === null, `${label}: the launcher exited (did not hang)`);
+    notOk(code === 0, `${label}: the launcher refused (exit ${code})`);
+    const combined = spawned.stdout() + spawned.stderr();
+    ok(combined.includes('refusing to start'), `${label}: the refusal says it refuses to start (output: ${combined.slice(-500)})`);
+    notOk(spawned.stdout().includes('a2a server: ready'), `${label}: the server never became ready — no paid skill advertised, nothing served`);
+    notOk(spawned.stdout().includes('a2a server: listening on'), `${label}: the server never listened`);
+    notOk(spawned.stdout().includes('reverse_text — paid 1 µCCD — advertised'), `${label}: the paid skill was never advertised`);
+  } finally {
+    await stub.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+test('agreed provider recipient (4dWn…) starts and advertises the paid skill', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'a2a-launcher-agreedpayto-'));
+  const stub = await startSupportedStub();
+  let spawned: Spawned | null = null;
+  try {
+    const stateDb = join(dir, 'state.db');
+    await seedOwnerWalletRow(stateDb);
+    const port = 46600 + Math.floor(Math.random() * 300);
+    spawned = spawnLauncher([
+      '--port', String(port), '--agent-id', PROVIDER_AGENT_ID,
+      '--owner', OWNER, '--pay-to', AGREED_PAY_TO, '--environment', 'local',
+      '--state-db', stateDb, '--wallet-db', stateDb,
+      '--facilitator-url', stub.url,
+    ], dir);
+    await waitFor(
+      () => spawned?.stdout().includes('a2a server: ready') ?? false,
+      30_000,
+      'agreed-payTo server did not become ready',
+      () => `stdout:\n${spawned?.stdout().slice(-2000)}\nstderr:\n${spawned?.stderr().slice(-2000)}`,
+    );
+    ok(spawned.stdout().includes('reverse_text — paid 1 µCCD — advertised'), 'paid skill is advertised for the agreed recipient');
+    ok(spawned.stdout().includes('echo — free — advertised'), 'free skill is still advertised');
+    const listenMatch = spawned.stdout().match(/a2a server: listening on (http:\/\/127\.0\.0\.1:\d+)/);
+    ok(listenMatch !== null, 'server printed its listening origin');
+    const origin = listenMatch?.[1] as string;
+    const res = await fetch(`${origin}/a2a/agents/${PROVIDER_AGENT_ID}/.well-known/agent-card.json`);
+    eq(res.status, 200, 'card fetch succeeds');
+    const card = (await res.json()) as { skills?: Array<{ id: string }> };
+    const skillIds = (card.skills ?? []).map((s) => s.id);
+    eq(JSON.stringify(skillIds), JSON.stringify(['echo', 'reverse_text']), 'the card advertises echo + reverse_text');
+    // Free skill still runs end to end (no payment path involved).
+    const client = createA2AClient({ baseUrl: `${origin}/a2a/agents/${PROVIDER_AGENT_ID}` });
+    const free = await client.sendMessage({ text: 'hello world', skillId: 'echo' });
+    ok('task' in free, 'free skill returns a task');
+    const freeTask = free.task;
+    eq(freeTask.status.state, 'TASK_STATE_COMPLETED', 'echo completes immediately');
+    const artifactText = freeTask.artifacts?.[0]?.parts.find((p) => typeof p.text === 'string')?.text;
+    eq(artifactText, 'hello world', 'artifact text is the echoed input, verbatim');
+    // Paid skill is offered but waits for payment (never run for free).
+    const paid = await client.sendMessage({ text: 'abc', skillId: 'reverse_text' });
+    ok('task' in paid, 'paid skill returns a task');
+    eq(paid.task.status.state, 'TASK_STATE_INPUT_REQUIRED', 'paid skill waits for payment');
+    // Non-payment A2A function: the task records endpoint answers.
+    const tasksRes = await fetch(`${origin}/api/a2a/tasks`);
+    eq(tasksRes.status, 200, 'task records endpoint answers');
+  } finally {
+    if (spawned) await stopChild(spawned.child);
+    await stub.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('NEGATIVE — a different recipient (4Efgog…) is refused at startup', async () => {
+  await expectPayToRefused(PAY_TO, 'different recipient');
+});
+
+test('NEGATIVE — owner-primary wallet (3o2g…) as payTo is refused at startup', async () => {
+  await expectPayToRefused(OWNER_PRIMARY, 'owner primary');
+});
+
+test('NEGATIVE — sponsor fee payer (3xRV…) as payTo is refused at startup', async () => {
+  await expectPayToRefused(FEE_PAYER, 'sponsor');
+});
+
+test('NEGATIVE — retired historical payTo (3dX7…) is refused at startup', async () => {
+  await expectPayToRefused(RETIRED_PAY_TO, 'retired payTo');
+});
 
 let passed = 0;
 let failed = 0;
