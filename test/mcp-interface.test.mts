@@ -463,7 +463,7 @@ test('19. commerce.simulate grants access but never settles on chain', async () 
   const h = harness({ card: bytes });
   stubRegistry(registryRecord(bytes));
   try {
-    const r = await toolCommerceSimulate(h.cfg, { token_id: 1004, amount_micro_ccd: '250000' });
+    const r = await toolCommerceSimulate(h.cfg, { token_id: 1004, amount_micro_ccd: '1' });
     eq(r.stage, 'access_granted', `stage (reason: ${r.reason})`);
     eq(r.granted, true, 'access granted');
     eq(r.simulation.settled, false, 'settled is false');
@@ -858,7 +858,7 @@ test('37. audit events for a demo run are ordered and complete', async () => {
   stubRegistry(registryRecord(bytes));
   const root = h.cfg.auditRoot!;
   try {
-    const r = await toolCommerceSimulate(h.cfg, { token_id: 1004 });
+    const r = await toolCommerceSimulate(h.cfg, { token_id: 1004, amount_micro_ccd: '1' });
     const files = readdirSync(root).filter(f => f.endsWith('.jsonl'));
     eq(files.length, 1, 'one trail written');
 

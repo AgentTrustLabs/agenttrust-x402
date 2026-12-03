@@ -442,7 +442,7 @@ test('14. commerce run still produces a verifiable chained trail', async () => {
   const result = await runCommerce(
     { mcpBase: 'https://registry.invalid', network: 'testnet', caip2: CCD_TESTNET_CAIP2, cis8004: '12802.0', cis8: '12801.0' },
     { tokenId: 1004 },
-    { resourceUrl: 'https://provider.invalid/p', amountMicroCcd: '250000' },
+    { resourceUrl: 'https://provider.invalid/p', amountMicroCcd: '1' },
     {
       fetchImpl: (async () => ({
         ok: true, status: 200, headers: { get: () => 'application/json' },

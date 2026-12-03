@@ -498,7 +498,7 @@ test('cross-process: Agent A (driver process) â†” Agent B (a2a-server process) â
 
       const cancelRecord = taskStore.get(cancelTask['taskId'] as string);
       eq(cancelRecord?.taskState, 'TASK_STATE_CANCELED', 'durable: canceled task CANCELED');
-      eq(cancelRecord?.paymentStatus, 'required', 'durable: canceled task payment still required (never submitted)');
+      eq(cancelRecord?.paymentStatus, 'failed', 'durable: canceled task payment failed (never submitted)');
       eq(cancelRecord?.txHash, null, 'durable: canceled task has no tx hash');
 
       const all = taskStore.list({ providerAgentId: PROVIDER_AGENT_ID });
