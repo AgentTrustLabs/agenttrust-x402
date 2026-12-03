@@ -19,8 +19,15 @@
  * the message's text parts. The caller asserts its identity in
  * `message.metadata['agenttrust.callerAgentId']` /
  * `['agenttrust.callerWalletId']` — caller-asserted, recorded as such, and
- * cross-checked against the facilitator's settlement attribution at
- * payment verification time.
+ * after settlement cross-checked against the facilitator's own payment
+ * list (`GET /payments`, which carries the attribution recorded at settle
+ * time) when the facilitator serves one. When the list is unavailable, or
+ * carries no row for this payment under the asserted identity, the record
+ * is marked caller-asserted (unverified) — never verified. Payment
+ * security does not depend on this check: the chain gate verifies the
+ * sender, recipient, amount, and network independently. The facilitator
+ * detail endpoint (`GET /payment/:digest`) carries no attribution and is
+ * never a source of it.
  *
  * Paid skills (a2a-x402 v0.2 standalone flow, adapted to A2A v1.0 shapes):
  * the server answers with TASK_STATE_INPUT_REQUIRED + payment-required
@@ -54,7 +61,7 @@
  * word alone never releases a paid skill.
  */
 
-import { createHash, randomUUID } from 'node:crypto';
+import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { PaymentPayload, PaymentRequirements } from '@x402/core/types';
 import { buildPaymentRequirements, preflightPaymentPayload, type ConsumerFacilitator } from '../payments/x402.js';
@@ -124,6 +131,16 @@ export interface A2AServerOptions {
   now?: () => number;
   /** Seconds clock. Defaults to Math.floor(Date.now()/1000). */
   nowSeconds?: () => number;
+  /**
+   * Bearer token gating the task surfaces (JSON-RPC task methods +
+   * the durable-task read API). When set, every task request must
+   * carry `Authorization: Bearer <token>` (constant-time comparison);
+   * the AgentCard stays public. When unset, no gate is enforced and
+   * the loopback bind is the only boundary — the production launcher
+   * always sets one (generated per process when not configured).
+   * The token is never logged, in full or in part.
+   */
+  taskToken?: string;
 }
 
 const MAX_JSON_BODY_BYTES = 1024 * 1024;
@@ -184,6 +201,48 @@ function sendJson(res: ServerResponse, status: number, body: unknown, headers: R
 }
 
 /**
+ * Constant-time bearer comparison. The presented value is hashed before
+ * comparing, so the comparison leaks neither the token nor its length;
+ * a missing or malformed header is simply not a match. The presented
+ * token is never logged.
+ */
+function bearerMatchesToken(req: IncomingMessage, token: string): boolean {
+  const header = req.headers.authorization;
+  if (typeof header !== 'string') return false;
+  const match = /^Bearer\s+(.+)$/i.exec(header.trim());
+  if (!match) return false;
+  const presented = (match[1] as string).trim();
+  if (presented.length === 0) return false;
+  const a = createHash('sha256').update(token).digest();
+  const b = createHash('sha256').update(presented).digest();
+  return timingSafeEqual(a, b);
+}
+
+/** Options for the durable-task read handler. */
+export interface A2ATasksHandlerOptions {
+  /**
+   * Provider whose tasks are listed by default. A caller that passes no
+   * provider filter gets only this provider's rows, never another
+   * provider's. An explicit filter for a different provider is honored
+   * only on an authenticated request (valid bearer token, or the
+   * `authorize` predicate); otherwise it is refused.
+   */
+  providerAgentId?: string;
+  /**
+   * When set, every read requires `Authorization: Bearer <token>`.
+   * Unset = no token gate (the `authorize` predicate, or no gate at all).
+   */
+  taskToken?: string;
+  /**
+   * Request predicate used instead of a token gate (the pairing-server
+   * mount passes "the request carries a live pairing session"). When
+   * set, every read requires it to return true. Ignored when a token
+   * is set.
+   */
+  authorize?: (req: IncomingMessage) => boolean;
+}
+
+/**
  * Narrow tasks-only handler for the durable task read API.
  *
  * Mounted into the pairing server (which owns the same state DB file) so
@@ -193,19 +252,52 @@ function sendJson(res: ServerResponse, status: number, body: unknown, headers: R
  * standalone server can never drift apart. Returns true when the request
  * was a tasks read and was answered; false otherwise (not a tasks route).
  * Read-only: it never creates, updates, or settles a task.
+ *
+ * Access: a caller with no provider filter sees only the configured
+ * provider's tasks. A single-task read for another provider's task is
+ * answered 404 (existence is not leaked across providers). When a token
+ * (or an `authorize` predicate) is configured, every read requires it.
  */
-export function createA2ATasksHandler(taskStore: A2ATaskStore): (req: IncomingMessage, res: ServerResponse) => boolean {
+export function createA2ATasksHandler(
+  taskStore: A2ATaskStore,
+  opts: A2ATasksHandlerOptions = {},
+): (req: IncomingMessage, res: ServerResponse) => boolean {
+  /** True when this request is authenticated under the configured gate. */
+  const isAuthenticated = (req: IncomingMessage): boolean => {
+    if (opts.taskToken !== undefined) return bearerMatchesToken(req, opts.taskToken);
+    if (opts.authorize !== undefined) return opts.authorize(req);
+    return false;
+  };
+  /** True when any gate is configured at all. */
+  const gateConfigured = (): boolean => opts.taskToken !== undefined || opts.authorize !== undefined;
   return (req, res) => {
     const url = new URL(req.url ?? '/', 'http://127.0.0.1');
     const path = url.pathname;
     if (req.method === 'GET' && path === '/api/a2a/tasks') {
+      if (gateConfigured() && !isAuthenticated(req)) {
+        sendJson(res, 401, { ok: false, error: 'unauthorized' });
+        return true;
+      }
+      const requestedProvider = url.searchParams.get('providerAgentId') ?? undefined;
+      let providerFilter = opts.providerAgentId;
+      if (requestedProvider !== undefined) {
+        if (
+          opts.providerAgentId !== undefined &&
+          requestedProvider !== opts.providerAgentId &&
+          !isAuthenticated(req)
+        ) {
+          sendJson(res, 403, { ok: false, error: 'cross_provider_forbidden' });
+          return true;
+        }
+        providerFilter = requestedProvider;
+      }
       const state = url.searchParams.get('state') ?? undefined;
       const paymentStatus = url.searchParams.get('paymentStatus') ?? undefined;
       const limit = Number.parseInt(url.searchParams.get('limit') ?? '50', 10);
       const offset = Number.parseInt(url.searchParams.get('offset') ?? '0', 10);
       const { records, total } = taskStore.list({
         callerAgentId: url.searchParams.get('callerAgentId') ?? undefined,
-        providerAgentId: url.searchParams.get('providerAgentId') ?? undefined,
+        providerAgentId: providerFilter,
         taskState: state as TaskState | undefined,
         paymentStatus: paymentStatus as A2APaymentStatus | undefined,
         limit: Number.isSafeInteger(limit) ? limit : 50,
@@ -224,8 +316,12 @@ export function createA2ATasksHandler(taskStore: A2ATaskStore): (req: IncomingMe
     }
     const taskDetailMatch = path.match(/^\/api\/a2a\/tasks\/([^/]+)$/);
     if (req.method === 'GET' && taskDetailMatch) {
+      if (gateConfigured() && !isAuthenticated(req)) {
+        sendJson(res, 401, { ok: false, error: 'unauthorized' });
+        return true;
+      }
       const record = taskStore.get(decodeURIComponent(taskDetailMatch[1] as string));
-      if (!record) {
+      if (!record || (opts.providerAgentId !== undefined && record.providerAgentId !== opts.providerAgentId)) {
         sendJson(res, 404, { ok: false, error: 'task_not_found' });
         return true;
       }
@@ -256,6 +352,20 @@ export class A2AServer {
   private readonly nowSeconds: () => number;
   private readonly cardJson: string;
   private readonly cardEtag: string;
+  /** Bearer token gating the task surfaces (null = no gate; loopback-only boundary). */
+  private readonly taskToken: string | null;
+  /**
+   * Per-task promise chains serializing payment submissions for one task
+   * inside this process: a second submission waits for the first to
+   * finish, then re-reads the record — so exactly one submission
+   * proceeds to settle/execute and a later one finds the task terminal
+   * (or still awaiting payment, as a sequential retry). Cancellation is
+   * deliberately NOT serialized behind this lock: a cancel arriving
+   * mid-verification must land at once, and the payment flow observes it
+   * through the pre-execution re-read + the conditional completion write.
+   * Cross-process serialization relies on the store's conditional update.
+   */
+  private readonly taskLocks = new Map<string, Promise<void>>();
   /** Shared tasks read handler (also exported for the pairing-server mount). */
   private readonly tasksHandler: (req: IncomingMessage, res: ServerResponse) => boolean;
 
@@ -264,7 +374,10 @@ export class A2AServer {
     this.agentCard = opts.agentCard;
     this.basePath = opts.basePath.replace(/\/+$/, '');
     this.taskStore = opts.taskStore;
-    this.tasksHandler = createA2ATasksHandler(opts.taskStore);
+    this.tasksHandler = createA2ATasksHandler(opts.taskStore, {
+      providerAgentId: opts.agentId,
+      ...(opts.taskToken !== undefined ? { taskToken: opts.taskToken } : {}),
+    });
     this.facilitator = opts.facilitator;
     this.payTo = opts.payTo;
     this.feePayer = opts.feePayer;
@@ -272,8 +385,31 @@ export class A2AServer {
     this.chainVerifier = opts.chainVerifier ?? null;
     this.now = opts.now ?? (() => Date.now());
     this.nowSeconds = opts.nowSeconds ?? (() => Math.floor(Date.now() / 1000));
+    this.taskToken = opts.taskToken ?? null;
     this.cardJson = JSON.stringify(this.agentCard);
     this.cardEtag = `"${createHash('sha256').update(this.cardJson).digest('hex').slice(0, 32)}"`;
+  }
+
+  /**
+   * Run `fn` holding this task's submission lock. Concurrent callers for
+   * the same task queue behind the first; callers for other tasks proceed.
+   * The lock is released even when `fn` throws.
+   */
+  private async withTaskLock<T>(taskId: string, fn: () => Promise<T>): Promise<T> {
+    const prev = this.taskLocks.get(taskId) ?? Promise.resolve();
+    let release!: () => void;
+    const mine = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const chain = prev.then(() => mine);
+    this.taskLocks.set(taskId, chain);
+    await prev;
+    try {
+      return await fn();
+    } finally {
+      release();
+      if (this.taskLocks.get(taskId) === chain) this.taskLocks.delete(taskId);
+    }
   }
 
   get card(): AgentCard {
@@ -330,6 +466,12 @@ export class A2AServer {
     return { task: completed, events };
   }
 
+  /**
+   * Fail a task, durably. The write is conditional on the task still
+   * being in the state the caller saw: a task that left that state
+   * concurrently (e.g. canceled while verification was in flight) is
+   * never overwritten with FAILED — the stored task is returned as-is.
+   */
   private failTask(
     task: Task,
     reason: string,
@@ -344,12 +486,27 @@ export class A2AServer {
         timestamp: a2aTimestamp(this.now()),
       },
     };
-    this.taskStore.update(task.id, {
-      task: failed,
-      taskState: 'TASK_STATE_FAILED',
-      ...(paymentStatus ? { paymentStatus } : {}),
-      detail,
-    });
+    const written = this.taskStore.updateIf(
+      task.id,
+      {
+        task: failed,
+        taskState: 'TASK_STATE_FAILED',
+        ...(paymentStatus ? { paymentStatus } : {}),
+        detail,
+      },
+      { taskState: task.status.state },
+    );
+    if (written === null) {
+      // The task moved under us (canceled, completed, or failed by a
+      // concurrent path). Report the stored state, never overwrite it.
+      const stored = this.taskStore.get(task.id);
+      const storedTask = stored ? this.taskStore.taskOf(stored) : null;
+      const current = storedTask ?? task;
+      return {
+        task: current,
+        events: [{ statusUpdate: { taskId: task.id, contextId: task.contextId, status: current.status } }],
+      };
+    }
     return {
       task: failed,
       events: [{ statusUpdate: { taskId: task.id, contextId: task.contextId, status: failed.status } }],
@@ -583,6 +740,41 @@ export class A2AServer {
   }
 
   /**
+   * Cross-check caller-asserted attribution against the facilitator's
+   * own payment list (`GET /payments`), which carries the agent/wallet
+   * recorded at settle time. A row matches when it carries this
+   * payment's digest under the asserted agent/wallet with the same
+   * settlement transaction. Any other outcome — no list endpoint, a
+   * failed or malformed read, no matching row — leaves the attribution
+   * caller-asserted (unverified); the payment itself is unaffected.
+   */
+  private async checkAttributionAgainstList(
+    digest: string,
+    txHash: string,
+    attribution: { agentId: string; walletId: string },
+  ): Promise<'verified' | 'caller-asserted'> {
+    const list = this.facilitator.listPayments;
+    if (typeof list !== 'function') return 'caller-asserted';
+    try {
+      const res = await list.call(this.facilitator, 100, { agentId: attribution.agentId, walletId: attribution.walletId });
+      if (res.status !== 200 || !isRecord(res.body)) return 'caller-asserted';
+      const payments = (res.body as Record<string, unknown>)['payments'];
+      if (!Array.isArray(payments)) return 'caller-asserted';
+      const match = payments.some(
+        (row) =>
+          isRecord(row) &&
+          row['paymentDigest'] === digest &&
+          row['agentId'] === attribution.agentId &&
+          row['walletId'] === attribution.walletId &&
+          (typeof row['transactionHash'] !== 'string' || row['transactionHash'] === txHash),
+      );
+      return match ? 'verified' : 'caller-asserted';
+    } catch {
+      return 'caller-asserted';
+    }
+  }
+
+  /**
    * Verify a submitted payment and, on success, execute the skill.
    * Returns the final task + the stream events. A settle THROW is ambiguous:
    * the task stays INPUT_REQUIRED (paymentStatus 'submitted') so the client
@@ -656,6 +848,44 @@ export class A2AServer {
       requirements,
       expectedSender,
     });
+    // Recovery of a settled-but-incomplete task: the durable record
+    // already says this payment settled and was chain-verified once.
+    // When the chain cannot re-confirm it now, the task stays settled
+    // + INPUT_REQUIRED with a clear reason — it is NEVER settled a
+    // second time for a payment already recorded settled.
+    if (record?.paymentStatus === 'settled' && !alreadySettled.settled) {
+      const waiting: Task = {
+        ...task,
+        status: {
+          state: 'TASK_STATE_INPUT_REQUIRED',
+          message: this.newMessage(
+            'ROLE_AGENT',
+            'Payment settled, but the settlement could not be re-confirmed on chain yet. Resubmit the same signed payload to verify again; the payment will not settle a second time.',
+          ),
+          timestamp: a2aTimestamp(this.now()),
+        },
+      };
+      // Conditional write: a cancel that landed during the chain
+      // re-confirmation above must win — never overwrite it with a
+      // stale awaiting-payment record.
+      const written = this.taskStore.updateIf(
+        task.id,
+        {
+          task: waiting,
+          taskState: 'TASK_STATE_INPUT_REQUIRED',
+          paymentStatus: 'settled',
+          detail: `settlement re-confirmation unavailable for tx=${record?.txHash ?? 'unknown'} (outcome unknown, no second settle attempted)`,
+        },
+        { taskState: 'TASK_STATE_INPUT_REQUIRED' },
+      );
+      if (written === null) {
+        const stored = this.taskStore.get(task.id);
+        const storedTask = stored ? this.taskStore.taskOf(stored) : null;
+        const current = storedTask ?? task;
+        return { task: current, events: [{ task: current }], ambiguous: false };
+      }
+      return { task: waiting, events: [{ task: waiting }], ambiguous: true };
+    }
     let settle: Awaited<ReturnType<ConsumerFacilitator['settle']>>;
     if (alreadySettled.settled) {
       settle = {
@@ -674,13 +904,25 @@ export class A2AServer {
         // waiting. Leave the task INPUT_REQUIRED so the client can resubmit the
         // same payload; the resubmission re-checks the chain for a finalized
         // settlement before settling again, so it never pays twice.
-        this.taskStore.update(task.id, {
-          task,
-          taskState: 'TASK_STATE_INPUT_REQUIRED',
-          paymentStatus: 'submitted',
-          paymentDigest: digest,
-          detail: `settle threw (ambiguous, resubmission allowed): ${(e as Error).message}`,
-        });
+        // Conditional write: a cancel that landed while the settle was
+        // in flight must win over this stale awaiting-payment record.
+        const written = this.taskStore.updateIf(
+          task.id,
+          {
+            task,
+            taskState: 'TASK_STATE_INPUT_REQUIRED',
+            paymentStatus: 'submitted',
+            paymentDigest: digest,
+            detail: `settle threw (ambiguous, resubmission allowed): ${(e as Error).message}`,
+          },
+          { taskState: 'TASK_STATE_INPUT_REQUIRED' },
+        );
+        if (written === null) {
+          const stored = this.taskStore.get(task.id);
+          const storedTask = stored ? this.taskStore.taskOf(stored) : null;
+          const current = storedTask ?? task;
+          return { task: current, events: [{ task: current }], ambiguous: false };
+        }
         const waiting: Task = {
           ...task,
           status: {
@@ -715,15 +957,43 @@ export class A2AServer {
     // restart between settle and completion does not lose the knowledge
     // that a settle was attempted — a resubmission re-derives it from
     // the chain instead of settling again.
-    this.taskStore.update(task.id, {
-      task,
-      taskState: 'TASK_STATE_INPUT_REQUIRED',
-      paymentStatus: 'submitted',
-      paymentDigest: digest,
-      txHash: settle.transaction,
-      facilitatorRecordRef: digest,
-      detail: `settle issued tx=${settle.transaction} (awaiting chain confirmation)`,
-    });
+    // Conditional write: a cancel that landed during the settle call
+    // must win — never overwrite it with the stale in-memory task.
+    const attemptWritten = this.taskStore.updateIf(
+      task.id,
+      {
+        task,
+        taskState: 'TASK_STATE_INPUT_REQUIRED',
+        paymentStatus: 'submitted',
+        paymentDigest: digest,
+        txHash: settle.transaction,
+        facilitatorRecordRef: digest,
+        detail: `settle issued tx=${settle.transaction} (awaiting chain confirmation)`,
+      },
+      { taskState: 'TASK_STATE_INPUT_REQUIRED' },
+    );
+    if (attemptWritten === null) {
+      // The task was canceled while the settle was in flight. The
+      // settlement evidence is still recorded — payment fields only,
+      // so the canceled state and task are never touched. When the
+      // chain already confirmed this settlement, the record says
+      // settled; a fresh facilitator settle that never reached the
+      // chain gate stays submitted with its transaction hash.
+      this.taskStore.recordPayment(task.id, {
+        paymentStatus: alreadySettled.settled ? 'settled' : 'submitted',
+        paymentDigest: digest,
+        txHash: settle.transaction,
+        facilitatorRecordRef: digest,
+        detail:
+          alreadySettled.settled
+            ? `settled tx=${settle.transaction} (task canceled during verification; skill not executed)`
+            : `settle issued tx=${settle.transaction} (task canceled during verification; chain confirmation not recorded)`,
+      });
+      const stored = this.taskStore.get(task.id);
+      const storedTask = stored ? this.taskStore.taskOf(stored) : null;
+      const current = storedTask ?? task;
+      return { task: current, events: [{ task: current }], ambiguous: false };
+    }
 
     const settledAt = a2aTimestamp(this.now());
     // Resolve the block from the facilitator's stored record when available.
@@ -757,6 +1027,21 @@ export class A2AServer {
       block = null;
     }
 
+    // Attribution cross-check against the facilitator's own payment
+    // list, which DOES carry the attribution recorded at settle time
+    // (the detail endpoint does not). A matching row — same digest,
+    // same asserted agent/wallet, same settlement transaction —
+    // verifies the attribution; anything else leaves it
+    // caller-asserted (unverified), recorded as such. The check never
+    // fails the payment: the chain gate below is the independent
+    // settlement proof.
+    let attributionStatus: 'verified' | 'caller-asserted' | null = null;
+    if (attribution) {
+      attributionStatus = attributionChecked
+        ? 'verified'
+        : await this.checkAttributionAgainstList(digest, settle.transaction, attribution);
+    }
+
     // INDEPENDENT on-chain verification: the facilitator's settle
     // response is never sufficient on its own. The exact transaction is
     // read back from Concordium Testnet and checked against the demanded
@@ -787,16 +1072,28 @@ export class A2AServer {
             timestamp: a2aTimestamp(this.now()),
           },
         };
-        this.taskStore.update(task.id, {
-          task: waiting,
-          taskState: 'TASK_STATE_INPUT_REQUIRED',
-          paymentStatus: 'submitted',
-          paymentDigest: digest,
-          txHash: settle.transaction,
-          block,
-          facilitatorRecordRef: digest,
-          detail: `chain verification ambiguous (outcome_unknown): ${chainGate.detail}`,
-        });
+        // Conditional write: a cancel that landed during the chain gate
+        // must win over this stale awaiting-payment record.
+        const ambiguousWritten = this.taskStore.updateIf(
+          task.id,
+          {
+            task: waiting,
+            taskState: 'TASK_STATE_INPUT_REQUIRED',
+            paymentStatus: 'submitted',
+            paymentDigest: digest,
+            txHash: settle.transaction,
+            block,
+            facilitatorRecordRef: digest,
+            detail: `chain verification ambiguous (outcome_unknown): ${chainGate.detail}`,
+          },
+          { taskState: 'TASK_STATE_INPUT_REQUIRED' },
+        );
+        if (ambiguousWritten === null) {
+          const stored = this.taskStore.get(task.id);
+          const storedTask = stored ? this.taskStore.taskOf(stored) : null;
+          const current = storedTask ?? task;
+          return { task: current, events: [{ task: current }], ambiguous: false };
+        }
         return { task: waiting, events: [{ task: waiting }], ambiguous: true };
       }
       // Definitive disagreement: the chain evidence exists but is not the
@@ -839,16 +1136,74 @@ export class A2AServer {
       txHash: settle.transaction,
       block,
       facilitatorRecordRef: digest,
-      detail: `settled tx=${settle.transaction}${attributionChecked ? ' (attribution cross-checked)' : ' (attribution check skipped: detail unavailable)'} — ${chainEvidence}`,
+      attributionStatus,
+      detail: `settled tx=${settle.transaction}${
+        attributionStatus === 'verified'
+          ? ' (attribution verified against the facilitator list)'
+          : attributionStatus === 'caller-asserted'
+            ? ' (attribution caller-asserted, not verified against the facilitator list)'
+            : ' (no attribution asserted)'
+      } — ${chainEvidence}`,
     });
 
-    const skillId = this.taskStore.get(task.id)?.skillId ?? 'echo';
+    // Re-read before executing: a cancel that landed during the
+    // verification I/O above must win over completion. The payment
+    // stays recorded settled (it did settle); the skill simply does not
+    // run for a task that is no longer awaiting it.
+    const fresh = this.taskStore.get(task.id);
+    if (!fresh || fresh.taskState !== 'TASK_STATE_INPUT_REQUIRED') {
+      const stored = fresh ? this.taskStore.taskOf(fresh) : null;
+      const current = stored ?? task;
+      return { task: current, events: [{ task: current }], ambiguous: false };
+    }
+    const skillId = fresh.skillId;
     // The skill input is the FIRST user message (the one that created the
     // task) — not the payment-submitted resubmission, whose text is only a
     // payment acknowledgement and must not pollute the input.
     const firstUser = (task.history ?? []).find((m) => m.role === 'ROLE_USER');
     const inputText = firstUser ? partText(firstUser.parts) : '';
-    const { task: completed, events } = this.executeSkill(task, skillId, inputText);
+    let completed: Task;
+    let events: StreamEvent[];
+    try {
+      ({ task: completed, events } = this.executeSkill(task, skillId, inputText));
+    } catch (e) {
+      // The skill threw AFTER the payment settled: the durable record
+      // already says settled + INPUT_REQUIRED, which is exactly the
+      // recoverable state — a resubmission re-verifies the chain
+      // evidence and completes from it without settling again. Leave
+      // the task there with a clear reason instead of failing it.
+      const waiting: Task = {
+        ...task,
+        status: {
+          state: 'TASK_STATE_INPUT_REQUIRED',
+          message: this.newMessage(
+            'ROLE_AGENT',
+            `Payment settled (tx=${settle.transaction}) but the skill could not run (${(e as Error).message}). Resubmit the same signed payload to recover the task; the payment will not settle a second time.`,
+          ),
+          timestamp: a2aTimestamp(this.now()),
+        },
+      };
+      // Conditional write: a cancel that landed while the skill ran
+      // must win — the recoverable record is only written while the
+      // task still awaits payment.
+      const waitingWritten = this.taskStore.updateIf(
+        task.id,
+        {
+          task: waiting,
+          taskState: 'TASK_STATE_INPUT_REQUIRED',
+          paymentStatus: 'settled',
+          detail: `skill execution failed after settlement: ${(e as Error).message} — settled+INPUT_REQUIRED, resubmission allowed, no second settle`,
+        },
+        { taskState: 'TASK_STATE_INPUT_REQUIRED' },
+      );
+      if (waitingWritten === null) {
+        const stored = this.taskStore.get(task.id);
+        const storedTask = stored ? this.taskStore.taskOf(stored) : null;
+        const current = storedTask ?? task;
+        return { task: current, events: [{ task: current }], ambiguous: false };
+      }
+      return { task: waiting, events: [{ task: waiting }], ambiguous: true };
+    }
     // The receipts ride on the final task's status message metadata (a2a-x402 §5.2 step 6).
     const withReceipts: Task = {
       ...completed,
@@ -860,13 +1215,111 @@ export class A2AServer {
         }),
       },
     };
-    this.taskStore.update(task.id, {
-      task: withReceipts,
-      taskState: 'TASK_STATE_COMPLETED',
-      paymentStatus: 'settled',
-      detail: `skill ${skillId} completed after settlement tx=${settle.transaction} (${chainEvidence})`,
-    });
+    // Conditional completion: only the writer that still finds the task
+    // awaiting payment wins. A cancel that landed between the re-read
+    // above and this write loses nothing — the payment stays recorded
+    // settled and the task stays canceled.
+    const written = this.taskStore.updateIf(
+      task.id,
+      {
+        task: withReceipts,
+        taskState: 'TASK_STATE_COMPLETED',
+        paymentStatus: 'settled',
+        detail: `skill ${skillId} completed after settlement tx=${settle.transaction} (${chainEvidence})`,
+      },
+      { taskState: 'TASK_STATE_INPUT_REQUIRED', paymentStatus: 'settled' },
+    );
+    if (written === null) {
+      const stored = this.taskStore.get(task.id);
+      const storedTask = stored ? this.taskStore.taskOf(stored) : null;
+      const current = storedTask ?? task;
+      return { task: current, events: [{ task: current }], ambiguous: false };
+    }
     return { task: withReceipts, events, ambiguous: false };
+  }
+
+  /**
+   * Handle a payment submission for an existing task, holding that
+   * task's submission lock. The record is re-read inside the lock, so
+   * a concurrent submission that waited here sees the first one's
+   * outcome: a task that completed meanwhile is terminal and the
+   * submission is refused; a task still awaiting payment proceeds as a
+   * sequential retry. The claim from "awaiting payment" forward is a
+   * conditional store update — only the writer whose read is still
+   * current wins, which also serializes writers from other processes
+   * sharing the state DB.
+   */
+  private async processPaymentSubmission(
+    message: A2AMessage,
+    payload: PaymentPayload,
+    callerAgentId: string,
+    callerWalletId: string | null,
+  ): Promise<{ task: Task; events: StreamEvent[] }> {
+    const taskId = message.taskId as string;
+    const record = this.taskStore.get(taskId);
+    if (!record || record.providerAgentId !== this.agentId) {
+      throw Object.assign(new Error(`task not found: ${taskId}`), { code: A2A_ERRORS.TASK_NOT_FOUND });
+    }
+    const task = this.taskStore.taskOf(record);
+    if (!task) throw new Error(`stored task ${taskId} is corrupt`);
+    if (isTerminalTaskState(task.status.state)) {
+      throw Object.assign(new Error(`task ${taskId} is in terminal state ${task.status.state} and cannot accept further messages`), {
+        code: A2A_ERRORS.INVALID_PARAMS,
+      });
+    }
+    const withHistory: Task = { ...task, history: [...(task.history ?? []), message] };
+    // A payment submission is accepted while the task awaits payment.
+    // paymentStatus 'required' = never submitted; 'submitted' = a
+    // previous submission ended ambiguously (settle threw, or the
+    // chain evidence was missing / not yet finalized) and the client
+    // is resubmitting the same payload so the server can verify it
+    // again. A resubmission re-checks the chain for a finalized
+    // settlement before settling again, so it never pays twice.
+    // paymentStatus 'settled' = the payment settled and was
+    // chain-verified, but the skill never ran (execution threw, or the
+    // process stopped between settlement and completion): the same
+    // payload may be resubmitted to recover the task from the chain
+    // evidence — never settled a second time. A settled task
+    // resubmitted with a DIFFERENT payload is refused: the recorded
+    // settlement belongs to the original digest.
+    if (
+      task.status.state !== 'TASK_STATE_INPUT_REQUIRED' ||
+      (record.paymentStatus !== 'required' && record.paymentStatus !== 'submitted' && record.paymentStatus !== 'settled')
+    ) {
+      throw Object.assign(new Error(`task ${taskId} is not awaiting payment (state ${task.status.state}, payment ${record.paymentStatus})`), {
+        code: A2A_ERRORS.INVALID_PARAMS,
+      });
+    }
+    if (record.paymentStatus === 'settled') {
+      if (!record.paymentDigest || a2aPaymentDigest(payload) !== record.paymentDigest) {
+        throw Object.assign(new Error(`task ${taskId} is already settled for a different payment — resubmit the original signed payload to recover it`), {
+          code: A2A_ERRORS.INVALID_PARAMS,
+        });
+      }
+    }
+    // Conditional claim: only the writer that still sees the exact
+    // payment status it read may move the task forward. A settled task
+    // keeps its 'settled' marker through recovery — flipping it to
+    // 'submitted' would lose the knowledge that the payment already
+    // settled if the process stopped mid-recovery.
+    const claimed = this.taskStore.updateIf(
+      taskId,
+      {
+        task: withHistory,
+        detail: 'payment payload submitted by the caller',
+        paymentStatus: record.paymentStatus === 'required' ? 'submitted' : record.paymentStatus,
+      },
+      { taskState: 'TASK_STATE_INPUT_REQUIRED', paymentStatus: record.paymentStatus },
+    );
+    if (claimed === null) {
+      const fresh = this.taskStore.get(taskId);
+      throw Object.assign(
+        new Error(`task ${taskId} is not awaiting payment (state ${fresh?.taskState ?? 'unknown'}, payment ${fresh?.paymentStatus ?? 'unknown'} — a concurrent submission moved it)`),
+        { code: A2A_ERRORS.INVALID_PARAMS },
+      );
+    }
+    const verified = await this.verifyPaymentAndExecute(withHistory, payload, callerAgentId, callerWalletId);
+    return { task: verified.task, events: verified.events };
   }
 
   // ── SendMessage ───────────────────────────────────────────────────────────
@@ -885,7 +1338,7 @@ export class A2AServer {
     // Continuation of an existing task.
     if (typeof message.taskId === 'string' && message.taskId.length > 0) {
       const record = this.taskStore.get(message.taskId);
-      if (!record) throw Object.assign(new Error(`task not found: ${message.taskId}`), { code: A2A_ERRORS.TASK_NOT_FOUND });
+      if (!record || record.providerAgentId !== this.agentId) throw Object.assign(new Error(`task not found: ${message.taskId}`), { code: A2A_ERRORS.TASK_NOT_FOUND });
       const task = this.taskStore.taskOf(record);
       if (!task) throw new Error(`stored task ${message.taskId} is corrupt`);
       if (isTerminalTaskState(task.status.state)) {
@@ -909,25 +1362,12 @@ export class A2AServer {
 
       const submitted = parsePaymentSubmitted(metadata);
       if (submitted) {
-        // A payment submission is accepted while the task awaits payment.
-        // paymentStatus 'required' = never submitted; 'submitted' = a
-        // previous submission ended ambiguously (settle threw, or the
-        // chain evidence was missing / not yet finalized) and the client
-        // is resubmitting the same payload so the server can verify it
-        // again. A resubmission re-checks the chain for a finalized
-        // settlement before settling again, so it never pays twice.
-        // (Before the chain gate, this guard only accepted 'required',
-        // which rejected exactly the resubmissions the ambiguity
-        // handling promises — the gate exposed that the resubmission
-        // contract was unenforceable.)
-        if (task.status.state !== 'TASK_STATE_INPUT_REQUIRED' || (record.paymentStatus !== 'required' && record.paymentStatus !== 'submitted')) {
-          throw Object.assign(new Error(`task ${message.taskId} is not awaiting payment (state ${task.status.state}, payment ${record.paymentStatus})`), {
-            code: A2A_ERRORS.INVALID_PARAMS,
-          });
-        }
-        this.taskStore.update(task.id, { task: withHistory, detail: 'payment payload submitted by the caller', paymentStatus: 'submitted' });
-        const verified = await this.verifyPaymentAndExecute(withHistory, submitted.payload, callerAgentId, callerWalletId);
-        return { task: verified.task, events: verified.events };
+        // Payment submissions for one task are serialized: a second
+        // submission waits for the first to finish, then re-reads the
+        // record inside the lock.
+        return this.withTaskLock(message.taskId, () =>
+          this.processPaymentSubmission(message, submitted.payload, callerAgentId, callerWalletId),
+        );
       }
 
       // Any other message on an interrupted task: record it, stay interrupted.
@@ -1056,7 +1496,7 @@ export class A2AServer {
 
   // ── JSON-RPC dispatch ─────────────────────────────────────────────────────
 
-  private async dispatch(req: JsonRpcRequest): Promise<JsonRpcResponse> {
+  private async dispatch(req: JsonRpcRequest, rpcCtx: { authenticated: boolean } = { authenticated: false }): Promise<JsonRpcResponse> {
     const id = req.id ?? null;
     try {
       switch (req.method) {
@@ -1072,7 +1512,7 @@ export class A2AServer {
             return rpcError(id, A2A_ERRORS.INVALID_PARAMS, 'GetTask requires params.id');
           }
           const record = this.taskStore.get(params.id);
-          if (!record) {
+          if (!record || record.providerAgentId !== this.agentId) {
             return rpcError(id, A2A_ERRORS.TASK_NOT_FOUND, `task not found: ${params.id}`, errorInfo('TASK_NOT_FOUND'));
           }
           const task = this.taskStore.taskOf(record);
@@ -1080,10 +1520,17 @@ export class A2AServer {
           return rpcResult(id, task);
         }
         case 'ListTasks': {
-          const params = (req.params ?? {}) as { contextId?: string; status?: TaskState; pageSize?: number; pageToken?: string };
+          const params = (req.params ?? {}) as { contextId?: string; status?: TaskState; pageSize?: number; pageToken?: string; providerAgentId?: string };
           const pageSize = Math.min(Math.max(typeof params.pageSize === 'number' ? params.pageSize : 50, 1), 200);
           const offset = params.pageToken ? Number.parseInt(params.pageToken, 10) : 0;
           const safeOffset = Number.isSafeInteger(offset) && offset >= 0 ? offset : 0;
+          // Provider scoping: a caller with no provider filter sees
+          // only this provider's tasks. An explicit filter for another
+          // provider is honored only on an authenticated request.
+          const requestedProvider = typeof params.providerAgentId === 'string' ? params.providerAgentId : undefined;
+          if (requestedProvider !== undefined && requestedProvider !== this.agentId && !rpcCtx.authenticated) {
+            return rpcError(id, A2A_ERRORS.UNAUTHORIZED, 'cross-provider listing requires an authenticated request', errorInfo('UNAUTHORIZED'));
+          }
           // The official @a2a-js/sdk serialises an unset status filter as
           // "UNRECOGNIZED" (and the proto zero value is TASK_STATE_UNSPECIFIED).
           // Both mean "no filter" — filtering literally on them would return
@@ -1095,6 +1542,7 @@ export class A2AServer {
               : params.status;
           const { records, total } = this.taskStore.list({
             contextId: params.contextId,
+            providerAgentId: requestedProvider ?? this.agentId,
             taskState: statusFilter,
             limit: pageSize,
             offset: safeOffset,
@@ -1118,7 +1566,7 @@ export class A2AServer {
             return rpcError(id, A2A_ERRORS.INVALID_PARAMS, 'CancelTask requires params.id');
           }
           const record = this.taskStore.get(params.id);
-          if (!record) {
+          if (!record || record.providerAgentId !== this.agentId) {
             return rpcError(id, A2A_ERRORS.TASK_NOT_FOUND, `task not found: ${params.id}`, errorInfo('TASK_NOT_FOUND'));
           }
           const task = this.taskStore.taskOf(record);
@@ -1134,11 +1582,25 @@ export class A2AServer {
               timestamp: a2aTimestamp(this.now()),
             },
           };
-          this.taskStore.update(params.id, {
-            task: canceled,
-            taskState: 'TASK_STATE_CANCELED',
-            detail: 'canceled by the client (a settled payment, if any, remains recorded with the facilitator)',
-          });
+          // Conditional cancel: only the writer that still finds the
+          // task non-terminal wins. A completion that landed between
+          // the read above and this write is never overwritten — the
+          // cancel loses and the winning state is reported instead.
+          const written = this.taskStore.updateIf(
+            params.id,
+            {
+              task: canceled,
+              taskState: 'TASK_STATE_CANCELED',
+              detail: 'canceled by the client (a settled payment, if any, remains recorded with the facilitator)',
+            },
+            { taskState: ['TASK_STATE_SUBMITTED', 'TASK_STATE_WORKING', 'TASK_STATE_INPUT_REQUIRED', 'TASK_STATE_AUTH_REQUIRED'] },
+          );
+          if (written === null) {
+            const fresh = this.taskStore.get(params.id);
+            const freshTask = fresh ? this.taskStore.taskOf(fresh) : null;
+            if (freshTask && freshTask.status.state === 'TASK_STATE_CANCELED') return rpcResult(id, freshTask);
+            return rpcError(id, A2A_ERRORS.TASK_NOT_CANCELABLE, `task ${params.id} is already ${fresh?.taskState ?? 'terminal'}`, errorInfo('TASK_NOT_CANCELABLE'));
+          }
           return rpcResult(id, canceled);
         }
         case 'GetExtendedAgentCard':
@@ -1171,7 +1633,7 @@ export class A2AServer {
         return rpcError(req.id ?? null, A2A_ERRORS.INVALID_PARAMS, 'SubscribeToTask requires params.id');
       }
       const record = this.taskStore.get(params.id);
-      if (!record) {
+      if (!record || record.providerAgentId !== this.agentId) {
         return rpcError(req.id ?? null, A2A_ERRORS.TASK_NOT_FOUND, `task not found: ${params.id}`, errorInfo('TASK_NOT_FOUND'));
       }
       const task = this.taskStore.taskOf(record);
@@ -1298,9 +1760,19 @@ export class A2AServer {
         return;
       }
       const rpcReq = body as unknown as JsonRpcRequest;
+      // Task-API gate: when a token is configured, every JSON-RPC call
+      // on this endpoint must carry it (constant-time comparison). The
+      // AgentCard stays public — it is served by a separate branch
+      // above, never here. The presented token is never logged.
+      const authenticated = this.taskToken !== null && bearerMatchesToken(req, this.taskToken);
+      if (this.taskToken !== null && !authenticated) {
+        this.sendJson(res, 401, rpcError(rpcReq.id ?? null, A2A_ERRORS.UNAUTHORIZED, 'task API requires a valid bearer token'));
+        return;
+      }
+      const rpcCtx = { authenticated };
       const isStreaming = rpcReq.method === 'SendStreamingMessage' || rpcReq.method === 'SubscribeToTask';
       if (!isStreaming) {
-        const response = await this.dispatch(rpcReq);
+        const response = await this.dispatch(rpcReq, rpcCtx);
         this.sendJson(res, 200, response);
         return;
       }

@@ -48,7 +48,7 @@
  * Run: node node_modules/tsx/dist/cli.mjs test/a2a-cross-process.test.mts
  */
 
-import { createHash } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { generateKeyPairSync, sign as edSign } from 'node:crypto';
 import { spawn, type ChildProcess } from 'node:child_process';
@@ -337,6 +337,11 @@ test('cross-process: Agent A (driver process) â†” Agent B (a2a-server process) â
     }
 
     // 1. Agent B: a REAL a2a-server process (own temp state DB).
+    // The task-API bearer token is generated here (test-only) and
+    // given to BOTH processes: the server enforces it (--task-token)
+    // and the driver presents it ($AGENTTRUST_A2A_TASK_TOKEN). This
+    // exercises the authenticated task path end to end.
+    const taskToken = randomBytes(32).toString('hex');
     const port = 46400 + Math.floor(Math.random() * 500);
     let serverStdout = '';
     let serverStderr = '';
@@ -344,6 +349,7 @@ test('cross-process: Agent A (driver process) â†” Agent B (a2a-server process) â
       '--port', String(port), '--agent-id', PROVIDER_AGENT_ID,
       '--owner', OWNER, '--pay-to', PAY_TO, '--environment', 'local',
       '--state-db', bStateDb, '--wallet-db', bStateDb, '--facilitator-url', facUrl,
+      '--task-token', taskToken,
     ], { cwd: REPO_ROOT, env: { ...process.env }, stdio: ['ignore', 'pipe', 'pipe'] });
     serverChild.stdout?.on('data', (d) => {
       serverStdout += d.toString();
@@ -375,7 +381,7 @@ test('cross-process: Agent A (driver process) â†” Agent B (a2a-server process) â
       '--facilitator-url', facUrl,
       '--owner', OWNER,
       '--out', outFile,
-    ], { cwd: REPO_ROOT, env: { ...process.env }, stdio: ['ignore', 'pipe', 'pipe'] });
+    ], { cwd: REPO_ROOT, env: { ...process.env, AGENTTRUST_A2A_TASK_TOKEN: taskToken }, stdio: ['ignore', 'pipe', 'pipe'] });
     driver.stderr?.on('data', (d) => {
       driverStderr += d.toString();
     });
@@ -429,7 +435,7 @@ test('cross-process: Agent A (driver process) â†” Agent B (a2a-server process) â
     eq(paidTask['recordsDelta'], 1, 'paid task: exactly one new facilitator payment record (the facilitator DID settle)');
     eq(paidTask['verifyDelta'], 2, 'paid task: verify called twice (driver executor + B server)');
     eq(paidTask['settleDelta'], 2, 'paid task: settle called twice (driver executor + B idempotent replay)');
-    eq(paidTask['detailDelta'], 1, 'paid task: B read the facilitator record once (attribution cross-check)');
+    eq(paidTask['detailDelta'], 2, 'paid task: B read the facilitator record twice (pre-settle confirmation + post-settle attribution cross-check)');
 
     const notReadyTask = result['notReadyTask'] as Record<string, unknown>;
     eq(notReadyTask['state'], 'TASK_STATE_FAILED', 'not-ready task FAILED');
@@ -452,7 +458,7 @@ test('cross-process: Agent A (driver process) â†” Agent B (a2a-server process) â
     eq(facRecord.walletId, callerWalletId, 'facilitator recorded the calling wallet');
     eq(facilitator.verifyCalls, 2, 'total facilitator verify calls is 2');
     eq(facilitator.settleCalls, 2, 'total facilitator settle calls is 2 (executor + idempotent replay)');
-    eq(facilitator.detailCalls, 1, 'total facilitator detail reads is 1');
+    eq(facilitator.detailCalls, 2, 'total facilitator detail reads is 2 (pre-settle confirmation + post-settle attribution cross-check)');
     eq(facilitator.supportedCalls, 1, 'total facilitator /supported calls is 1 (B startup)');
 
     // 5. Durable state in B's own state DB (read after stopping B).

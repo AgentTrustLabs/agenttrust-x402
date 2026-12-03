@@ -11,11 +11,16 @@
  * The facilitator detail record (`GET /payment/:digest`) does NOT return
  * agent/wallet attribution on the detail endpoint (the running service's
  * record carries only digest, transaction hash, requirements, state, and
- * transitions). Attribution is therefore NEVER read from the facilitator.
- * It is read from the durable A2A task record instead
- * (`GET /api/a2a/tasks/:id` → `callerAgentId` + `walletId`), which is the
- * record the provider itself wrote when the caller submitted the payment.
- * A task record with missing attribution fails closed — it is never skipped.
+ * transitions). Attribution is therefore NEVER read from the detail
+ * endpoint. The A2A server cross-checks it against the facilitator's
+ * payment LIST (`GET /payments`), which does carry the agent/wallet
+ * recorded at settle time, and records the outcome on the durable task
+ * record (`attributionStatus`: 'verified' when the list carries this
+ * payment under the asserted agent/wallet, 'caller-asserted' otherwise).
+ * The durable A2A task record (`GET /api/a2a/tasks/:id` →
+ * `callerAgentId` + `walletId`, plus `attributionStatus`) remains the
+ * attribution source this module reads. A task record with missing
+ * attribution fails closed — it is never skipped.
  *
  * This module is pure: it takes the four evidence inputs and the demand and
  * throws `SettlementEvidenceMismatch` on the first disagreement, with a
@@ -51,6 +56,9 @@ export interface SettlementReceipt {
  * The facilitator detail record (`GET /payment/:digest`). Carries the
  * transaction hash, the requirements, and the settlement state. It does
  * NOT carry AgentTrust agent/wallet attribution — see the module doc.
+ * (Attribution IS cross-checked by the server against the facilitator's
+ * payment list, which does carry it; the outcome is recorded on the
+ * task record as `attributionStatus`.)
  */
 export interface FacilitatorDetailRecord {
   transactionHash?: unknown;
@@ -62,7 +70,10 @@ export interface FacilitatorDetailRecord {
 /**
  * The durable A2A task record (`GET /api/a2a/tasks/:id`). This is the
  * attribution source: `callerAgentId` + `walletId` bind the payment digest
- * to the agent + wallet that submitted it.
+ * to the agent + wallet that submitted it, and `attributionStatus` records
+ * whether the server verified that binding against the facilitator's own
+ * payment list ('verified') or only has the caller's word for it
+ * ('caller-asserted').
  */
 export interface TaskRecordEvidence {
   paymentStatus?: unknown;
@@ -70,6 +81,7 @@ export interface TaskRecordEvidence {
   paymentDigest?: unknown;
   callerAgentId?: unknown;
   walletId?: unknown;
+  attributionStatus?: unknown;
   [key: string]: unknown;
 }
 
@@ -157,8 +169,12 @@ export function verifySettlementEvidence(input: {
   }
 
   // 3. Durable A2A task record: settled, same tx + digest, and the
-  //    attribution (caller agent + wallet) that the facilitator cannot give.
-  //    Missing attribution fails closed — it is never skipped.
+  //    attribution (caller agent + wallet) that the detail endpoint
+  //    cannot give. The server records whether that binding was
+  //    verified against the facilitator's payment list
+  //    (`attributionStatus`); this check binds the payment to the
+  //    demanded payer regardless. Missing attribution fails closed —
+  //    it is never skipped.
   if (taskRecord.paymentStatus !== 'settled') {
     mismatch(`task record paymentStatus=${String(taskRecord.paymentStatus)} (expected settled).`);
   }

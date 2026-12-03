@@ -41,7 +41,7 @@
  */
 
 import { createServer } from 'node:http';
-import { generateKeyPairSync, sign as edSign } from 'node:crypto';
+import { generateKeyPairSync, randomBytes, sign as edSign } from 'node:crypto';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { mkdtempSync, readdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -446,11 +446,15 @@ test('agreed provider recipient (4dWn…) starts and advertises the paid skill',
     const stateDb = join(dir, 'state.db');
     await seedOwnerWalletRow(stateDb);
     const port = 46600 + Math.floor(Math.random() * 300);
+    // The launcher gates the task API on a bearer <redacted> The test
+    // supplies an explicit one to the launcher and presents the same
+    // token from its client, exercising the authenticated path.
+    const taskToken = randomBytes(32).toString('hex');
     spawned = spawnLauncher([
       '--port', String(port), '--agent-id', PROVIDER_AGENT_ID,
       '--owner', OWNER, '--pay-to', AGREED_PAY_TO, '--environment', 'local',
       '--state-db', stateDb, '--wallet-db', stateDb,
-      '--facilitator-url', stub.url,
+      '--facilitator-url', stub.url, '--task-token', taskToken,
     ], dir, { AGENTTRUST_REGISTRY_URL: registry.url });
     await waitFor(
       () => spawned?.stdout().includes('a2a server: ready') ?? false,
@@ -469,7 +473,7 @@ test('agreed provider recipient (4dWn…) starts and advertises the paid skill',
     const skillIds = (card.skills ?? []).map((s) => s.id);
     eq(JSON.stringify(skillIds), JSON.stringify(['echo', 'reverse_text']), 'the card advertises echo + reverse_text');
     // Free skill still runs end to end (no payment path involved).
-    const client = createA2AClient({ baseUrl: `${origin}/a2a/agents/${PROVIDER_AGENT_ID}` });
+    const client = createA2AClient({ baseUrl: `${origin}/a2a/agents/${PROVIDER_AGENT_ID}`, taskToken });
     const free = await client.sendMessage({ text: 'hello world', skillId: 'echo' });
     ok('task' in free, 'free skill returns a task');
     const freeTask = free.task;
@@ -481,7 +485,9 @@ test('agreed provider recipient (4dWn…) starts and advertises the paid skill',
     ok('task' in paid, 'paid skill returns a task');
     eq(paid.task.status.state, 'TASK_STATE_INPUT_REQUIRED', 'paid skill waits for payment');
     // Non-payment A2A function: the task records endpoint answers.
-    const tasksRes = await fetch(`${origin}/api/a2a/tasks`);
+    const tasksRes = await fetch(`${origin}/api/a2a/tasks`, {
+      headers: { Authorization: `Bearer ${taskToken}` },
+    });
     eq(tasksRes.status, 200, 'task records endpoint answers');
   } finally {
     if (spawned) await stopChild(spawned.child);

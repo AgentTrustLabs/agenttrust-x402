@@ -443,6 +443,7 @@ async function runPaid(w: ServerWorld) {
     agent: { agentId: AGENT_A_ID, ownerWalletAddress: OWNER, network: CAIP2 },
     walletId: w.walletAId,
     payment: w.executor,
+    expectedPayTo: PAY_TO,
   });
 }
 

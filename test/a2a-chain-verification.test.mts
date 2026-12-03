@@ -288,6 +288,7 @@ async function runPaid(w: World) {
     agent: { agentId: CALLER_AGENT_ID, ownerWalletAddress: OWNER, network: CAIP2 },
     walletId: w.callerWalletId,
     payment: w.executor,
+    expectedPayTo: PAY_TO,
   });
 }
 

@@ -34,6 +34,12 @@
  *     --owner <token 1004 owner account> \
  *     --out <result JSON path>
  *
+ * Task API authentication: the driver presents the bearer token from
+ * $AGENTTRUST_A2A_TASK_TOKEN (the same value the server was started
+ * with) on every task call. Paid calls also pass the provider account
+ * learned at discovery as the expected recipient, so the client
+ * validates the provider's payment demand before paying.
+ *
  * The result JSON is written to --out (never to stdout — stdout stays
  * clean for the parent's spawn plumbing). Progress goes to stderr.
  * Exit 0 when every step passed; exit 1 with {ok:false, error, step}
@@ -232,7 +238,12 @@ async function main(): Promise<Record<string, unknown>> {
     facilitator: createHttpFacilitator({ url: facilitatorUrl }),
     createPaymentPayload: factory,
   });
-  const client = createA2AClient({ baseUrl: serverBaseUrl });
+  const client = createA2AClient({
+    baseUrl: serverBaseUrl,
+    ...(process.env.AGENTTRUST_A2A_TASK_TOKEN
+      ? { taskToken: process.env.AGENTTRUST_A2A_TASK_TOKEN }
+      : {}),
+  });
   const result: Record<string, unknown> = {
     callerWalletId,
     notReadyWalletId,
@@ -352,6 +363,7 @@ async function main(): Promise<Record<string, unknown>> {
     agent: { agentId: CALLER_AGENT_ID, ownerWalletAddress: owner, network: CAIP2 },
     walletId: callerWalletId,
     payment: executor,
+    expectedPayTo: providerAccount,
   });
   eq(paid.paid, false, 'paid task reports paid:false — the test-double settlement is not a chain settlement');
   eq(paid.task.status.state, 'TASK_STATE_INPUT_REQUIRED', 'paid task stays INPUT_REQUIRED (chain evidence unavailable, outcome unknown)');
@@ -366,11 +378,13 @@ async function main(): Promise<Record<string, unknown>> {
   assert(!paidFetched.artifacts || paidFetched.artifacts.length === 0, 'GetTask shows no artifact for the unverified paid task');
   const countsAfterPaid = await facilitatorCounts(facilitatorUrl);
   // The facilitator DID settle (the gate runs AFTER settle): verify +2,
-  // settle +2 (executor + B idempotent replay), detail +1, records +1.
+  // settle +2 (executor + B idempotent replay), detail +2 (one
+  // pre-settle confirmation read + one post-settle attribution
+  // cross-check read), records +1.
   // The gate, not the facilitator, is what refused the skill.
   eq(countsAfterPaid.verifyCalls - countsBeforePaid.verifyCalls, 2, 'paid task: verify called twice (driver executor + B server)');
   eq(countsAfterPaid.settleCalls - countsBeforePaid.settleCalls, 2, 'paid task: settle called twice (driver executor + B idempotent replay)');
-  eq(countsAfterPaid.detailCalls - countsBeforePaid.detailCalls, 1, 'paid task: B read the facilitator record once (attribution cross-check)');
+  eq(countsAfterPaid.detailCalls - countsBeforePaid.detailCalls, 2, 'paid task: B read the facilitator record twice (pre-settle confirmation + post-settle attribution cross-check)');
   eq(countsAfterPaid.records - countsBeforePaid.records, 1, 'paid task: exactly one new facilitator payment record');
   result['paidTask'] = {
     taskId: paid.task.id,
@@ -398,6 +412,7 @@ async function main(): Promise<Record<string, unknown>> {
     agent: { agentId: NOT_READY_AGENT_ID, ownerWalletAddress: owner, network: CAIP2 },
     walletId: notReadyWalletId,
     payment: executor,
+    expectedPayTo: providerAccount,
   });
   eq(notReadyResult.paid, false, 'not-ready payment is not paid');
   eq(notReadyResult.task.status.state, 'TASK_STATE_FAILED', 'not-ready task is FAILED');

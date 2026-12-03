@@ -38,6 +38,8 @@ export const A2A_ERRORS = {
   PUSH_NOTIFICATION_NOT_SUPPORTED: -32003,
   UNSUPPORTED_OPERATION: -32004,
   EXTENSION_SUPPORT_REQUIRED: -32008,
+  /** Task API calls without (or with a wrong) bearer token. */
+  UNAUTHORIZED: -32005,
 } as const;
 
 /** Task lifecycle states, A2A v1.0 §4.1.3 (SCREAMING_SNAKE). */

@@ -465,6 +465,7 @@ test('mount: discovery — AgentCard served through the pairing server', async (
       agent: { agentId: CALLER_AGENT_ID, ownerWalletAddress: OWNER, network: CAIP2 },
       walletId: w.callerWalletId,
       payment: w.executor,
+      expectedPayTo: PAY_TO,
     });
     eq(result.paid, true, 'paid task completes after settlement');
     eq(result.task.status.state, 'TASK_STATE_COMPLETED', 'paid task is COMPLETED');
@@ -511,6 +512,7 @@ test('mount: discovery — AgentCard served through the pairing server', async (
       agent: { agentId: NOT_READY_AGENT_ID, ownerWalletAddress: OWNER, network: CAIP2 },
       walletId: w.notReadyWalletId,
       payment: w.executor,
+      expectedPayTo: PAY_TO,
     });
     eq(result.paid, false, 'not-ready payment is not paid');
     eq(result.task.status.state, 'TASK_STATE_FAILED', 'refused payment fails the task');
@@ -536,6 +538,7 @@ test('mount: discovery — AgentCard served through the pairing server', async (
       agent: { agentId: ALLOWLIST_AGENT_ID, ownerWalletAddress: OWNER, network: CAIP2 },
       walletId: w.allowlistWalletId,
       payment: w.executor,
+      expectedPayTo: PAY_TO,
     });
     eq(result.paid, false, 'payment to a non-allowlisted recipient is not paid');
     eq(result.task.status.state, 'TASK_STATE_FAILED', 'refused payment fails the task');

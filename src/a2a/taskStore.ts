@@ -41,6 +41,15 @@ export interface A2ATaskRecord {
   block: number | null;
   facilitatorRecordRef: string | null;
   taskState: TaskState;
+  /**
+   * How the settled payment's caller-asserted attribution was checked:
+   * 'verified' = the facilitator's own payment list carries this payment
+   * under the asserted agent/wallet (or its detail record matched);
+   * 'caller-asserted' = no such confirmation exists (list unavailable,
+   * or no matching row) — the attribution is what the caller claimed,
+   * never verified. Null = no attribution was asserted or no settlement.
+   */
+  attributionStatus: 'verified' | 'caller-asserted' | null;
   /** Offered PaymentRequirements JSON (paid tasks only) — needed to verify the settlement. */
   requirementsJson: string | null;
   /** Full serialized A2A Task JSON. */
@@ -78,6 +87,7 @@ CREATE TABLE IF NOT EXISTS a2a_tasks (
   block                  INTEGER,
   facilitator_record_ref TEXT,
   task_state             TEXT NOT NULL,
+  attribution_status     TEXT,
   requirements_json      TEXT,
   task_json              TEXT NOT NULL,
   created_at             TEXT NOT NULL,
@@ -115,6 +125,7 @@ function rowToRecord(row: Record<string, unknown>): A2ATaskRecord {
     block: (row['block'] as number | null) ?? null,
     facilitatorRecordRef: (row['facilitator_record_ref'] as string | null) ?? null,
     taskState: row['task_state'] as TaskState,
+    attributionStatus: (row['attribution_status'] as 'verified' | 'caller-asserted' | null) ?? null,
     requirementsJson: (row['requirements_json'] as string | null) ?? null,
     taskJson: String(row['task_json']),
     createdAt: String(row['created_at']),
@@ -138,6 +149,15 @@ export class A2ATaskStore {
     this.db.exec('PRAGMA synchronous = FULL');
     this.db.exec('PRAGMA busy_timeout = 5000');
     this.db.exec(SCHEMA);
+    // Additive column for databases created before it existed in the
+    // schema (CREATE TABLE IF NOT EXISTS never alters an existing
+    // table). A duplicate-column failure means the column is already
+    // there; any other failure is real and must surface.
+    try {
+      this.db.exec('ALTER TABLE a2a_tasks ADD COLUMN attribution_status TEXT');
+    } catch (e) {
+      if (!/duplicate column/i.test((e as Error).message)) throw e;
+    }
   }
 
   close(): void {
@@ -189,6 +209,7 @@ export class A2ATaskStore {
       block: null,
       facilitatorRecordRef: null,
       taskState: input.task.status.state,
+      attributionStatus: null,
       requirementsJson: input.requirementsJson ?? null,
       taskJson: JSON.stringify(input.task),
       createdAt: now,
@@ -238,6 +259,10 @@ export class A2ATaskStore {
    * Update a task row (state and/or payment evidence) + append a transition
    * event, atomically. `task` replaces the stored full Task JSON when given.
    * Returns the updated record, or null when the task does not exist.
+   *
+   * Unconditional: the caller is responsible for having checked the state
+   * first. State transitions that must not lose a race (completion,
+   * cancellation, the payment-submission claim) use {@link updateIf}.
    */
   update(
     taskId: string,
@@ -250,6 +275,7 @@ export class A2ATaskStore {
       block?: number | null;
       facilitatorRecordRef?: string | null;
       walletId?: string | null;
+      attributionStatus?: 'verified' | 'caller-asserted' | null;
       requirementsJson?: string | null;
       detail: string;
       now?: string;
@@ -258,6 +284,70 @@ export class A2ATaskStore {
     const current = this.get(taskId);
     if (!current) return null;
     const now = patch.now ?? new Date().toISOString();
+    return this.runInTx(() => this.writeUpdate(current, patch, now));
+  }
+
+  /**
+   * Conditional update (compare-and-swap): apply `patch` only when the
+   * stored row still matches every `expected` predicate. The read and the
+   * write run inside one BEGIN IMMEDIATE transaction, so two writers
+   * serialize — the second sees the first's committed state and its
+   * predicate fails instead of overwriting it. Returns the updated record,
+   * or null when the task does not exist or an expectation failed (the
+   * caller then re-reads the record to learn the winning state). The
+   * transition event is appended only when the update applied.
+   */
+  updateIf(
+    taskId: string,
+    patch: {
+      task?: Task;
+      taskState?: TaskState;
+      paymentStatus?: A2APaymentStatus;
+      paymentDigest?: string | null;
+      txHash?: string | null;
+      block?: number | null;
+      facilitatorRecordRef?: string | null;
+      walletId?: string | null;
+      attributionStatus?: 'verified' | 'caller-asserted' | null;
+      requirementsJson?: string | null;
+      detail: string;
+      now?: string;
+    },
+    expected: {
+      taskState?: TaskState | TaskState[];
+      paymentStatus?: A2APaymentStatus | A2APaymentStatus[];
+    },
+  ): A2ATaskRecord | null {
+    const now = patch.now ?? new Date().toISOString();
+    return this.runInTx(() => {
+      const current = this.get(taskId);
+      if (!current) return null;
+      const matches = <T>(value: T, want: T | T[] | undefined): boolean =>
+        want === undefined || (Array.isArray(want) ? want.includes(value) : want === value);
+      if (!matches(current.taskState, expected.taskState)) return null;
+      if (!matches(current.paymentStatus, expected.paymentStatus)) return null;
+      return this.writeUpdate(current, patch, now);
+    });
+  }
+
+  /** Build the next record from a patch and write it + the event. Caller holds the transaction. */
+  private writeUpdate(
+    current: A2ATaskRecord,
+    patch: {
+      task?: Task;
+      taskState?: TaskState;
+      paymentStatus?: A2APaymentStatus;
+      paymentDigest?: string | null;
+      txHash?: string | null;
+      block?: number | null;
+      facilitatorRecordRef?: string | null;
+      walletId?: string | null;
+      attributionStatus?: 'verified' | 'caller-asserted' | null;
+      requirementsJson?: string | null;
+      detail: string;
+    },
+    now: string,
+  ): A2ATaskRecord {
     const next: A2ATaskRecord = {
       ...current,
       taskState: patch.taskState ?? current.taskState,
@@ -268,6 +358,8 @@ export class A2ATaskStore {
       facilitatorRecordRef:
         patch.facilitatorRecordRef !== undefined ? patch.facilitatorRecordRef : current.facilitatorRecordRef,
       walletId: patch.walletId !== undefined ? patch.walletId : current.walletId,
+      attributionStatus:
+        patch.attributionStatus !== undefined ? patch.attributionStatus : current.attributionStatus,
       requirementsJson: patch.requirementsJson !== undefined ? patch.requirementsJson : current.requirementsJson,
       taskJson: patch.task !== undefined ? JSON.stringify(patch.task) : current.taskJson,
       updatedAt: now,
@@ -275,20 +367,18 @@ export class A2ATaskStore {
     const upd = this.db.prepare(
       `UPDATE a2a_tasks SET task_state = ?, payment_status = ?, payment_digest = ?,
          tx_hash = ?, block = ?, facilitator_record_ref = ?, wallet_id = ?,
-         requirements_json = ?, task_json = ?, updated_at = ? WHERE task_id = ?`,
+         attribution_status = ?, requirements_json = ?, task_json = ?, updated_at = ? WHERE task_id = ?`,
     );
     const event = this.db.prepare(
       `INSERT INTO a2a_task_events (task_id, from_state, to_state, payment_status, detail, created_at)
        VALUES (?, ?, ?, ?, ?, ?)`,
     );
-    this.runInTx(() => {
-      upd.run(
-        next.taskState, next.paymentStatus, next.paymentDigest, next.txHash, next.block,
-        next.facilitatorRecordRef, next.walletId, next.requirementsJson, next.taskJson,
-        next.updatedAt, taskId,
-      );
-      event.run(taskId, current.taskState, next.taskState, next.paymentStatus, patch.detail, now);
-    });
+    upd.run(
+      next.taskState, next.paymentStatus, next.paymentDigest, next.txHash, next.block,
+      next.facilitatorRecordRef, next.walletId, next.attributionStatus, next.requirementsJson, next.taskJson,
+      next.updatedAt, current.taskId,
+    );
+    event.run(current.taskId, current.taskState, next.taskState, next.paymentStatus, patch.detail, now);
     return next;
   }
 
@@ -301,6 +391,7 @@ export class A2ATaskStore {
       txHash?: string | null;
       block?: number | null;
       facilitatorRecordRef?: string | null;
+      attributionStatus?: 'verified' | 'caller-asserted' | null;
       detail: string;
       now?: string;
     },
@@ -311,6 +402,7 @@ export class A2ATaskStore {
       txHash: payment.txHash,
       block: payment.block,
       facilitatorRecordRef: payment.facilitatorRecordRef,
+      attributionStatus: payment.attributionStatus,
       detail: payment.detail,
       now: payment.now,
     });

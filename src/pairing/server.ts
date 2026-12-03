@@ -92,7 +92,9 @@ export interface PairingServerDeps {
    * state DB path and closes it on shutdown. Read-only from this server:
    * the pairing server never creates, updates, or settles a task through
    * this store handle — task writes happen only inside the mounted A2A
-   * server.
+   * server. Reads through the mount are scoped to this server's default
+   * provider and require a live pairing bearer session whenever a
+   * session manager is wired.
    */
   a2aTasks?: import('../a2a/taskStore.js').A2ATaskStore;
   /**
@@ -102,10 +104,14 @@ export interface PairingServerDeps {
    * answers). When present, requests matching the server's own surface
    * (its `handlesRequest` predicate: per-agent card, per-agent
    * JSON-RPC, /api/a2a/tasks) are delegated to it untouched — the
-   * pairing server adds no auth, no rewriting, and no second payment
-   * path; the ported server keeps its own readiness, reservation,
-   * attribution, and chain-verification gates. The mounted server
-   * never reads or modifies owner authorizations.
+   * pairing server adds no rewriting and no second payment path; the
+   * mounted server enforces its own task token on the task surfaces
+   * and keeps its own readiness, reservation, attribution, and
+   * chain-verification gates. The mounted server never reads or
+   * modifies owner authorizations. When absent, the read-only tasks
+   * mount below serves the same records from the shared store, scoped
+   * to this server's default provider and gated on a live pairing
+   * bearer session whenever a session manager is wired.
    */
   a2aServer?: import('../a2a/server.js').A2AServer;
   /**
@@ -287,8 +293,33 @@ function createApiHandler(deps: PairingServerDeps) {
   // A2A durable-task read API, mounted on the same store the A2A server
   // writes to. Built once here; the mount below delegates to it when no
   // full A2A server is mounted (the mounted server serves the same
-  // records from its own store handle).
-  const a2aTasksHandler = deps.a2aTasks ? createA2ATasksHandler(deps.a2aTasks) : null;
+  // records from its own store handle). The mount is scoped to this
+  // server's default provider, and — when a session manager is wired —
+  // every read requires a live pairing bearer session (the same
+  // credential the dashboard holds after pairing). With no session
+  // manager wired there is no gate, as before; the production launcher
+  // always wires one.
+  const a2aTasksHandler = deps.a2aTasks
+    ? createA2ATasksHandler(deps.a2aTasks, {
+        providerAgentId: config.defaultAgentId,
+        ...(deps.sessions
+          ? { authorize: (req) => hasValidBearerSession(req, deps.sessions as SessionManager) }
+          : {}),
+      })
+    : null;
+
+  /**
+   * Pure session check for the mounted tasks read API: true only when
+   * the request carries a live pairing bearer session. Answers nothing
+   * itself (the handler answers 401); a missing manager means no
+   * session can be valid.
+   */
+  function hasValidBearerSession(req: IncomingMessage, sessions: SessionManager | undefined): boolean {
+    if (!sessions) return false;
+    const token = bearerToken(req);
+    if (token === null) return false;
+    return sessions.resolveSession(token).ok;
+  }
 
   /**
    * Resolve the bearer session for this request. Returns the record, or

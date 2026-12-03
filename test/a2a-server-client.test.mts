@@ -367,6 +367,7 @@ test('e2e: paid skill — payment-required → real payment → resubmit → COM
       agent: { agentId: CALLER_AGENT_ID, ownerWalletAddress: OWNER, network: CAIP2 },
       walletId: w.callerWalletId,
       payment: w.executor,
+      expectedPayTo: PAY_TO,
     });
     ok(result.paid, 'paid task reports paid:true');
     eq(result.task.status.state, 'TASK_STATE_COMPLETED', 'paid task completes');
@@ -447,6 +448,7 @@ test('e2e: a not-ready calling wallet is refused honestly (wallet_not_payment_re
       agent: { agentId: NOT_READY_AGENT_ID, ownerWalletAddress: OWNER, network: CAIP2 },
       walletId: w.notReadyWalletId,
       payment: w.executor,
+      expectedPayTo: PAY_TO,
     });
     notOk(result.paid, 'not-ready payment is not paid');
     eq(result.task.status.state, 'TASK_STATE_FAILED', 'not-ready task is FAILED');

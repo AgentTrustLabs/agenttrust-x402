@@ -82,6 +82,18 @@
  *                     the settle carries agentId/walletId attribution.
  *                     Without it, payments still settle but stay
  *                     unattributed. Never logged.
+ *   --task-token <t>  bearer token gating the task API (JSON-RPC task
+ *                     methods + GET /api/a2a/tasks*). Else
+ *                     $AGENTTRUST_A2A_TASK_TOKEN. When neither is set, a
+ *                     random token is generated for this process and the
+ *                     task API accepts no client until the server is
+ *                     restarted with an explicit token — the generated
+ *                     token is never printed in full (only an 8-character
+ *                     fingerprint is logged). Operator impact: set the
+ *                     same value on the server and on every task client
+ *                     (A2AClient `taskToken`, or $AGENTTRUST_A2A_TASK_TOKEN
+ *                     for the e2e driver); the AgentCard stays public.
+ *                     Never logged in full, never defaulted.
  *   AGENTTRUST_NODE_HOST  default grpc.testnet.concordium.com (Testnet node host)
  *   AGENTTRUST_NODE_PORT  default 20000 (Testnet node port)
  *   --host            default 127.0.0.1 (loopback only; a non-loopback host is refused)
@@ -97,6 +109,7 @@
  */
 
 import { createServer } from 'node:http';
+import { randomBytes } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { WalletStore } from '../src/pairing/walletStore.js';
 import { A2ATaskStore } from '../src/a2a/taskStore.js';
@@ -127,6 +140,7 @@ function usage(): string {
     '  --facilitator-url <url>  facilitator URL (REQUIRED: --facilitator-url, else $AGENTTRUST_FACILITATOR_URL; no default)',
     '  --environment <env>      deployment environment (local|staging|production; else $AGENTTRUST_ENV)',
     '  --attribution-token <t>  dedicated facilitator attribution token (else $AGENTTRUST_ATTRIBUTION_TOKEN)',
+    '  --task-token <t>         bearer token gating the task API (else $AGENTTRUST_A2A_TASK_TOKEN; generated per process when unset)',
     '  --fee-payer <address>    override the sponsor address (default: read from facilitator /supported)',
     '  --pay-to <address>       explicit paid-skill recipient (else $AGENTTRUST_X402_PAY_TO; no default)',
     '  --network <caip2>        CAIP-2 network (default Testnet; anything else refuses to start)',
@@ -423,6 +437,19 @@ async function main(): Promise<void> {
     network,
     useTls: nodeHostRaw.startsWith('https'),
   });
+  // Task-API bearer token: explicit (--task-token /
+  // $AGENTTRUST_A2A_TASK_TOKEN) or a random token generated for this
+  // process. A generated token is never printed in full — only its
+  // fingerprint is logged — so a client that needs the task API must
+  // be given the same explicit token; until then the task API accepts
+  // no caller. The AgentCard stays public either way.
+  const taskTokenFlag = (args['task-token'] ?? '').trim();
+  const taskTokenEnv = (process.env.AGENTTRUST_A2A_TASK_TOKEN ?? '').trim();
+  const taskTokenExplicit = taskTokenFlag !== '' ? taskTokenFlag : taskTokenEnv !== '' ? taskTokenEnv : undefined;
+  const taskToken = taskTokenExplicit ?? randomBytes(32).toString('hex');
+  console.log(
+    `a2a server: task token ${taskTokenExplicit ? 'configured' : 'generated for this process'} (fingerprint ${taskToken.slice(0, 8)}…) — task API requests must carry Authorization: Bearer <token>${taskTokenExplicit ? '' : '; set AGENTTRUST_A2A_TASK_TOKEN / --task-token to the same value on the server and on every task client'}`,
+  );
   const a2a = new A2AServer({
     agentId,
     agentCard,
@@ -433,6 +460,7 @@ async function main(): Promise<void> {
     feePayer,
     network,
     chainVerifier,
+    taskToken,
   });
   httpServer.on('request', a2a.requestListener);
 
