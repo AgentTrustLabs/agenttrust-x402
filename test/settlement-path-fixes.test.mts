@@ -35,7 +35,7 @@ import { makeTestOwnerKey, issueTestCertificate } from './owner-authz-helper.mjs
 const CAIP2 = 'ccd:4221332d34e1694168c2a0c0b3fd0f27';
 const PAY_TO = '4dWn8miA4PB7qE7mQpAPtG71JNWz5BBsNJPuq98znRF5evZg4d';
 const SENDER = '3whdieGHx43KKRwQYbC5pAUdmWZ61B7yreNRU9i36MtdCvajR8';
-const MOCK_SPONSOR = '3mockSponsorPlaceholderNotARealAccountAddress0000';
+const MOCK_SPONSOR = '4Ju56oebykdFXWwxmQfzUeEdHu9hJdYb4NJUX6tRRQCPybaitZ';
 const NOW = 1_800_000_000; // fixed clock, seconds
 
 const REAL_NOW = Math.floor(Date.now() / 1000);

@@ -21,6 +21,10 @@ import {
   verifyAgent,
   BADGE_EXTENSION_URI,
 } from '../src/verify/crossAgent.js';
+import {
+  resolveRegistryOwner,
+  verifyRegistryOwner,
+} from '../src/pairing/agentTrust.js';
 import { eq, ok, notOk, throws } from './helpers.mjs';
 
 const FIX = new URL('./fixtures/discovery/', import.meta.url).pathname;
@@ -486,6 +490,85 @@ test('badge checker reporting false is recorded but does not override local proo
   eq(r.badge_valid, 'FAIL', 'recorded');
   eq(r.trust_decision, 'TRUSTED', 'local bytes still authoritative');
   ok(r.evidence.badge.raw, 'disagreement preserved in evidence');
+});
+
+// ─── registry owner resolution ───────────────────────────────────────────
+
+const registryRecord = (over: Record<string, unknown> = {}): unknown => ({
+  agents: [{
+    token_id: 1004,
+    owner_account: EXPECT.ownerAccount,
+    agent_wallet: EXPECT.ownerAccount,
+    status: 'Active',
+    ...over,
+  }],
+});
+
+test('registry owner resolution accepts an Active record and returns its owner', async () => {
+  const r = await resolveRegistryOwner(async () => registryRecord(), '1004', 'testnet');
+  eq(r.ok, true, 'Active record resolves');
+  if (r.ok) {
+    eq(r.ownerAccount, EXPECT.ownerAccount, 'owner is the record owner');
+    eq(r.agentWallet, EXPECT.ownerAccount, 'agent wallet is the record wallet');
+    eq(r.status, 'Active', 'status is carried through');
+  }
+});
+
+test('registry owner resolution refuses a revoked record', async () => {
+  const r = await resolveRegistryOwner(async () => registryRecord({ status: 'Revoked' }), '1004', 'testnet');
+  eq(r.ok, false, 'revoked record refuses');
+  if (!r.ok) ok(r.reason.includes('not active'), `reason names the inactive status: ${r.reason}`);
+});
+
+test('registry owner resolution refuses a malformed owner account', async () => {
+  const r = await resolveRegistryOwner(async () => registryRecord({ owner_account: 'not-an-address' }), '1004', 'testnet');
+  eq(r.ok, false, 'malformed owner refuses');
+  if (!r.ok) ok(r.reason.includes('malformed'), `reason names the malformed owner: ${r.reason}`);
+});
+
+test('registry owner resolution accepts a record without a status', async () => {
+  const payload = {
+    agents: [{
+      token_id: 1004,
+      owner_account: EXPECT.ownerAccount,
+      agent_wallet: EXPECT.ownerAccount,
+    }],
+  };
+  const r = await resolveRegistryOwner(async () => payload, '1004', 'testnet');
+  eq(r.ok, true, 'status-less record resolves (no evidence either way)');
+});
+
+test('registry owner resolution accepts a lowercase active status', async () => {
+  const r = await resolveRegistryOwner(async () => registryRecord({ status: 'active' }), '1004', 'testnet');
+  eq(r.ok, true, 'lowercase active resolves');
+});
+
+test('registry owner resolution fails closed when the registry cannot be reached', async () => {
+  const r = await resolveRegistryOwner(async () => {
+    throw new Error('ECONNREFUSED');
+  }, '1004', 'testnet');
+  eq(r.ok, false, 'unreachable registry refuses');
+});
+
+test('explicit-owner check agrees with the registry owner and reports mismatch and unreachability', async () => {
+  const match = await verifyRegistryOwner(async () => registryRecord(), '1004', 'testnet', EXPECT.ownerAccount);
+  eq(match.ok, true, 'matching owner agrees');
+  const mismatch = await verifyRegistryOwner(
+    async () => registryRecord(),
+    '1004',
+    'testnet',
+    '4MyVHYbRkAU6fqQsoSDzni6mrVz1KEvhDJoMVmDmrCgPBD8b7S',
+  );
+  eq(mismatch.ok, false, 'different owner disagrees');
+  if (!mismatch.ok) {
+    eq(mismatch.registryUnreachable, false, 'a reachable registry answering a different owner is a mismatch, not unreachability');
+    ok(mismatch.reason.includes('is 4dWn'), `reason names the registry owner: ${mismatch.reason}`);
+  }
+  const down = await verifyRegistryOwner(async () => {
+    throw new Error('ECONNREFUSED');
+  }, '1004', 'testnet', EXPECT.ownerAccount);
+  eq(down.ok, false, 'unreachable registry fails the check');
+  if (!down.ok) eq(down.registryUnreachable, true, 'unreachability is reported as such');
 });
 
 // ─── runner ──────────────────────────────────────────────────────────────

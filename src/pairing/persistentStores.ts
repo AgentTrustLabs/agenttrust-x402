@@ -32,7 +32,7 @@ import { PairingStore } from './pairing.js';
 import { PermissionManager, type PermissionManagerOptions } from './permissions.js';
 import { SqlitePairingBackend } from './pairingSqlite.js';
 import { SqlitePermissionBackend } from './permissionsSqlite.js';
-import { SessionManager } from './sessions.js';
+import { SessionManager, validateSessionTtl, MIN_SESSION_TTL_SECONDS, MAX_SESSION_TTL_SECONDS } from './sessions.js';
 import { SqliteSessionBackend } from './sessionsSqlite.js';
 import { OwnerAuthorizationStore } from './ownerAuthorization.js';
 import type { WalletRecord } from './walletStore.js';
@@ -78,15 +78,18 @@ export interface PersistentStores {
  * Source of truth for wallet verification at grant time.
  *
  * Satisfied by `AgenticWalletManager` (`src/pairing/agenticWallet.ts`): the
- * wallet record comes from the durable `WalletStore` (`listByOwner`) and the
- * readiness evidence comes from `getPaymentReadiness`, which is computed at
- * read time from the record + signing-service probes + the permission store.
- * The interface is structural so this module does not import the manager
- * (the manager imports `permissions.ts`, and an import the other way would
- * be a cycle).
+ * wallet record comes from the durable `WalletStore` (`findByAgent`, keyed
+ * by agent id) and the readiness evidence comes from `getPaymentReadiness`,
+ * which is computed at read time from the record + signing-service probes +
+ * the permission store. The interface is structural so this module does not
+ * import the manager (the manager imports `permissions.ts`, and an import
+ * the other way would be a cycle).
  */
 export interface WalletVerificationSource {
-  listByOwner(ownerWalletAddress: string): WalletRecord[];
+  findByAgent(
+    agentId: string,
+    network: string,
+  ): { ok: true; wallet: WalletRecord } | { ok: false; reason: 'wallet_not_found' | 'ambiguous_wallet' };
   getPaymentReadiness(walletId: string): { ready: boolean; missing: string[] };
 }
 
@@ -141,12 +144,12 @@ export function createWalletVerificationHook(
     try {
       const source = getSource();
       if (source === null) return { ok: false, reason: 'wallet_verification_unavailable' };
-      const wallet = source
-        .listByOwner(walletAddress)
-        .find((w) => w.agentId === agentId && w.network === network);
-      if (!wallet) return { ok: false, reason: 'wallet_not_found' };
-      // Defensive: `listByOwner` is keyed on the owner, so a record whose
-      // owner differs means the store's owner index is inconsistent.
+      // Wallet resolved by agent id; the grant-time address must then
+      // equal the resolved wallet's owner (the provisioning authorizer).
+      // A grantor who is not the authorizer never verifies a wallet.
+      const found = source.findByAgent(agentId, network);
+      if (!found.ok) return { ok: false, reason: found.reason };
+      const wallet = found.wallet;
       if (wallet.ownerWalletAddress !== walletAddress) return { ok: false, reason: 'owner_mismatch' };
       // Record status first: it is the precise refusal (a revoked wallet's
       // readiness would also report a signing-binding mismatch, which is
@@ -188,6 +191,26 @@ export interface PersistentStoresOptions {
 }
 
 /**
+ * Resolve the session TTL in seconds: an explicit option wins, else
+ * AGENTTRUST_SESSION_TTL, else undefined (the manager's 3600s default).
+ * An invalid value throws — fail fast at startup, consistent with the
+ * payTo guard posture. The launcher passes no option, so the environment
+ * drives the production TTL.
+ */
+export function resolveSessionTtlSeconds(opts: PersistentStoresOptions = {}): number | undefined {
+  if (opts.sessionTtlSeconds !== undefined) return validateSessionTtl(opts.sessionTtlSeconds);
+  const raw = process.env[SESSION_TTL_ENV];
+  if (raw === undefined || raw.trim() === '') return undefined;
+  try {
+    return validateSessionTtl(Number(raw.trim()));
+  } catch {
+    throw new Error(
+      `${SESSION_TTL_ENV} must be an integer number of seconds between ${MIN_SESSION_TTL_SECONDS} and ${MAX_SESSION_TTL_SECONDS} (got '${raw.trim()}')`,
+    );
+  }
+}
+
+/**
  * Open the state database and construct the SQLite-backed stores that share
  * it. Throws when the database cannot be opened or migrated, or when the
  * session TTL is invalid — there is no in-memory fallback. If a later
@@ -218,7 +241,7 @@ export function createPersistentStores(stateDir: string, opts: PersistentStoresO
   try {
     // Validates the TTL (throws on an invalid value) and binds the manager
     // to the durable backend.
-    sessions = new SessionManager({ ttlSeconds: opts.sessionTtlSeconds, backend: sessionBackend });
+    sessions = new SessionManager({ ttlSeconds: resolveSessionTtlSeconds(opts), backend: sessionBackend });
   } catch (e) {
     sessionBackend.close();
     permissionBackend.close();

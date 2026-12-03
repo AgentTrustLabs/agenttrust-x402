@@ -41,7 +41,7 @@ an agent can discover, price, and pay for — before it pays.
 > defaults.** The example below uses CIS-8004 token ID `1004`, owner
 > `4dWn8miA4PB7qE7mQpAPtG71JNWz5BBsNJPuq98znRF5evZg4d`, Agent URI
 > `https://api.sabokun.my.id/agenttrust/.well-known/agent-card.json`,
-> and payment recipient `3dX7PEbUkmarXKhPo6HwRK6YWZtmAgJdDRt5UELd7k63AsUwUB`
+> and payment recipient `4dWn8miA4PB7qE7mQpAPtG71JNWz5BBsNJPuq98znRF5evZg4d`
 > because it registers AgentTrust's own provider. **Do not copy them
 > verbatim for your own provider.** An independent operator must replace
 > all four with their own token ID, owner address, Agent URI, and payment
@@ -67,7 +67,7 @@ const result = registry.register({
   pricing: {
     amountMicroCcd: '10',
     asset: 'CCD',
-    payTo: '3dX7PEbUkmarXKhPo6HwRK6YWZtmAgJdDRt5UELd7k63AsUwUB',
+    payTo: '4dWn8miA4PB7qE7mQpAPtG71JNWz5BBsNJPuq98znRF5evZg4d',
     maxTimeoutSeconds: 300,
     description: 'Per price-tick request',
   },
@@ -211,7 +211,7 @@ Example response:
       "pricing": {
         "amountMicroCcd": "10",
         "asset": "CCD",
-        "payTo": "3dX7PEbUkmarXKhPo6HwRK6YWZtmAgJdDRt5UELd7k63AsUwUB",
+        "payTo": "4dWn8miA4PB7qE7mQpAPtG71JNWz5BBsNJPuq98znRF5evZg4d",
         "maxTimeoutSeconds": 300,
         "description": "Per price-tick request"
       },
@@ -229,7 +229,7 @@ Example response:
         "network": "ccd:4221332d34e1694168c2a0c0b3fd0f27",
         "asset": "CCD",
         "amount": "10",
-        "payTo": "3dX7PEbUkmarXKhPo6HwRK6YWZtmAgJdDRt5UELd7k63AsUwUB",
+        "payTo": "4dWn8miA4PB7qE7mQpAPtG71JNWz5BBsNJPuq98znRF5evZg4d",
         "maxTimeoutSeconds": 300,
         "extra": {}
       }

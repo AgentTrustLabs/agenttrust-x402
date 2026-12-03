@@ -35,11 +35,11 @@ function fixture() {
   return {
     x402Version: 2,
     resource: { url: 'agenttrust://resource/1004' },
-    accepted: { scheme: 'exact', network: CAIP2, asset: 'CCD', amount: '250000', payTo: PAY_TO, maxTimeoutSeconds: 300, extra: { feePayer: '3mockSponsorPlaceholderNotARealAccountAddress0000' } },
+    accepted: { scheme: 'exact', network: CAIP2, asset: 'CCD', amount: '250000', payTo: PAY_TO, maxTimeoutSeconds: 300, extra: { feePayer: '4Ju56oebykdFXWwxmQfzUeEdHu9hJdYb4NJUX6tRRQCPybaitZ' } },
     payload: {
       signedTransaction: {
         version: 1,
-        header: { sender: SENDER, nonce: 7, expiry: NOW + 200, numSignatures: 1, sponsor: { address: '3mockSponsorPlaceholderNotARealAccountAddress0000', numSignatures: 0 } },
+        header: { sender: SENDER, nonce: 7, expiry: NOW + 200, numSignatures: 1, sponsor: { address: '4Ju56oebykdFXWwxmQfzUeEdHu9hJdYb4NJUX6tRRQCPybaitZ', numSignatures: 0 } },
         payload: { type: 'transfer', toAddress: PAY_TO, amount: '250000' },
         signatures: { sender: { 0: { 0: 'aa'.repeat(32) + '00'.repeat(32) } }, sponsor: {} },
       },

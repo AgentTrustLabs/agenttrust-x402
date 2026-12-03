@@ -1,0 +1,423 @@
+/**
+ * Agent-wallet signing routes tests (`src/pairing/server.ts`).
+ *
+ * Exercises the embedded-wallet approval page's HTTP surface over a real
+ * loopback socket: `POST /api/agent-wallet/request` (validates and mints
+ * a single-use approval token) and `POST /api/agent-wallet/decision`
+ * (explicit approval signs through the manager boundary; rejection and
+ * token replay are refused). Also proves the approval page itself is
+ * served, and that the routes fail closed when no signing context is
+ * wired.
+ *
+ * No network beyond loopback, no chain, no broadcast. Keys are generated
+ * in-test.
+ *
+ * Run: node node_modules/tsx/dist/cli.mjs test/embedded-wallet-server.test.mts
+ */
+
+import { eq, ok, notOk } from './helpers.mjs';
+import { generateKeyPairSync, sign as edSign } from 'node:crypto';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { AccountAddress, signMessage, Transaction } from '@concordium/web-sdk';
+import { makeFakeAccountInfo } from '../services/facilitator/src/senderVerifier.js';
+import { PairingStore } from '../src/pairing/pairing.js';
+import { PermissionManager } from '../src/pairing/permissions.js';
+import { WalletStore } from '../src/pairing/walletStore.js';
+import { InMemoryWalletKeyStore } from '../src/pairing/walletSigner.js';
+import { VaultKeyStore } from '../src/pairing/embeddedVault.js';
+import { OWNER_PRIMARY_WALLET } from '../src/core/walletRoles.js';
+import { AgenticWalletManager, createWalletChallenge } from '../src/pairing/agenticWallet.js';
+import { WalletSession } from '../src/pairing/walletSession.js';
+import { createPairingHandler } from '../src/pairing/server.js';
+import { createEmbeddedWalletContext, managerSignerPort } from '../src/pairing/embeddedWalletContext.js';
+
+const tests: Array<[string, () => Promise<void> | void]> = [];
+const test = (name: string, fn: () => Promise<void> | void) => tests.push([name, fn]);
+
+const CAIP2 = 'ccd:4221332d34e1694168c2a0c0b3fd0f27';
+const GENESIS = '4221332d34e1694168c2a0c0b3fd0f273809612cb13d000d5c2e00e85f50f796';
+const NOW_MS = 1_000_000_000_000;
+const OWNER = '4dWn8miA4PB7qE7mQpAPtG71JNWz5BBsNJPuq98znRF5evZg4d';
+const AGENT_ACCOUNT = '3whdieGHx43KKRwQYbC5pAUdmWZ61B7yreNRU9i36MtdCvajR8';
+const FEE_PAYER = '3xRV448QMiTDyeAdiS9FfzZLWFUnKqTJZ2bx2aNd44zksrSxUK';
+const PAY_TO = '4EfgogKPXiP1PZpEE4YVZkU4KYFMyvtRKCQ8JEJLdhtaPdQuT5';
+const ORIGIN = 'http://127.0.0.1:4518';
+const SESSION = 'server-test-session';
+
+function makeTestKey(address = OWNER) {
+  const { publicKey, privateKey } = generateKeyPairSync('ed25519');
+  const rawPub = publicKey.export({ type: 'spki', format: 'der' }).subarray(-32).toString('hex');
+  const signer = {
+    async sign(digest: ArrayBuffer) {
+      return { 0: { 0: edSign(null, Buffer.from(digest), privateKey).toString('hex') } };
+    },
+    getSignatureCount() { return 1n; },
+  };
+  return { signer, accountInfo: makeFakeAccountInfo({ address, verifyKey: rawPub }) };
+}
+
+function validTx() {
+  return {
+    version: 1,
+    header: {
+      sender: AGENT_ACCOUNT, nonce: 7, expiry: 1_000_000_000 + 300,
+      executionEnergyAmount: 300, numSignatures: 1,
+      sponsor: { account: FEE_PAYER, numSignatures: 1 },
+    },
+    payload: { type: 'transfer', toAddress: PAY_TO, amount: '500' },
+    signatures: { sender: {}, sponsor: {} },
+  };
+}
+
+interface ServerHandle {
+  port: number;
+  close: () => Promise<void>;
+}
+
+async function startServer(deps: Parameters<typeof createPairingHandler>[0]): Promise<ServerHandle> {
+  const server = createServer(createPairingHandler(deps, {
+    staticHandler: (req, res) => {
+      if (req.method === 'GET' && req.url === '/agent-wallet.html') {
+        res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+        res.end(readFileSync(new URL('../signing-site/agent-wallet.html', import.meta.url)));
+        return true;
+      }
+      return false;
+    },
+  }));
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
+  const port = (server.address() as AddressInfo).port;
+  return { port, close: () => new Promise<void>((r) => server.close(() => r())) };
+}
+
+async function api(port: number, path: string, body?: unknown): Promise<{ status: number; json: any }> {
+  const res = await fetch(`http://127.0.0.1:${port}${path}`, {
+    method: body === undefined ? 'GET' : 'POST',
+    headers: body === undefined ? undefined : { 'content-type': 'application/json' },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  const text = await res.text();
+  let json: any = null;
+  try {
+    json = JSON.parse(text);
+  } catch {
+    json = { raw: text };
+  }
+  return { status: res.status, json };
+}
+
+async function buildManager() {
+  const pairing = new PairingStore({ now: () => NOW_MS });
+  const c = pairing.issueChallenge('agent-1', CAIP2);
+  const { signer, accountInfo } = makeTestKey(OWNER);
+  const sig = await signMessage(AccountAddress.fromBase58(OWNER), c.message, signer as never);
+  await pairing.verifyAndPair({
+    agentId: 'agent-1', walletAddress: OWNER, challengeId: c.id, signature: sig,
+    accountInfo: accountInfo as never, network: CAIP2,
+    verifyAgentIdentity: async () => ({ trusted: true, verdict: 'TRUSTED' }),
+  });
+  const permissions = new PermissionManager({ now: () => NOW_MS });
+  const mgr = new AgenticWalletManager({
+    store: new WalletStore({ path: ':memory:' }), keyStore: new InMemoryWalletKeyStore(),
+    permissions, pairingStore: pairing, now: () => NOW_MS,
+  });
+  const challenge = createWalletChallenge({ ownerWalletAddress: OWNER, agentId: 'agent-1', network: CAIP2, action: 'provision' });
+  const signature = await signMessage(AccountAddress.fromBase58(OWNER), challenge.message, signer as never);
+  const p = await mgr.provision({
+    ownerWalletAddress: OWNER, agentId: 'agent-1', network: CAIP2, genesisHash: GENESIS, pairingId: 'p1',
+    challenge, signature, accountInfo: accountInfo as never,
+  });
+  if (!p.ok) throw new Error(`provision failed: ${(p as { reason?: string }).reason ?? 'unknown'}`);
+  const wallet = (p as { wallet: { walletId: string; signingPublicKeyHex: string } }).wallet;
+  mgr.recordFunding(wallet.walletId, 1_000_000n, AGENT_ACCOUNT);
+  const grantChallenge = permissions.issueChallenge({ walletAddress: OWNER, agentId: 'agent-1', network: CAIP2, action: 'grant' });
+  const grantSig = await signMessage(AccountAddress.fromBase58(OWNER), grantChallenge.message, signer as never);
+  await permissions.grantPermission({
+    walletAddress: OWNER, agentId: 'agent-1', network: CAIP2, pairingId: 'p1',
+    limits: { perTxMicroCcd: null, dailyMicroCcd: null, periodMicroCcd: null, periodSeconds: null },
+    recipientAllowlist: null, policy: 'bounded_auto',
+    challenge: grantChallenge, signature: grantSig, accountInfo: accountInfo as never,
+  });
+  return { mgr, wallet, signingPublicKeyHex: wallet.signingPublicKeyHex };
+}
+
+async function buildServer() {
+  const { mgr, wallet, signingPublicKeyHex } = await buildManager();
+  const ctx = createEmbeddedWalletContext({
+    allowedOrigins: [ORIGIN],
+    sessionId: SESSION,
+    walletId: wallet.walletId,
+    expectedSender: AGENT_ACCOUNT,
+    signer: managerSignerPort(mgr, {
+      walletId: wallet.walletId, agentId: 'agent-1', ownerWalletAddress: OWNER, network: CAIP2,
+    }),
+    now: () => NOW_MS,
+  });
+  const session = new WalletSession();
+  const store = new PairingStore({ now: () => NOW_MS });
+  const h = await startServer({
+    store,
+    session,
+    config: { network: CAIP2, defaultAgentId: '1004' },
+    getAccountInfo: async () => null,
+    verifyAgentIdentity: async () => ({ trusted: true, verdict: 'TRUSTED' }),
+    agentWallet: { context: ctx },
+  });
+  return { h, mgr, wallet, signingPublicKeyHex };
+}
+
+test('01. request → approve → signed transaction, verified against the wallet key', async () => {
+  const { h, mgr, wallet, signingPublicKeyHex } = await buildServer();
+  try {
+    const req = await api(h.port, '/api/agent-wallet/request', {
+      origin: ORIGIN, requestId: 'req-1', sessionId: SESSION, nonce: 'nonce-1', txJson: validTx(),
+    });
+    eq(req.status, 200, 'request status');
+    eq(req.json.ok, true, 'request ok');
+    eq(req.json.approvalRequired, true, 'approval required');
+    eq(req.json.summary.energy, 635, 'summary energy');
+    ok(typeof req.json.approvalToken === 'string', 'token minted');
+    const dec = await api(h.port, '/api/agent-wallet/decision', {
+      approvalToken: req.json.approvalToken, decision: 'approve',
+    });
+    eq(dec.status, 200, 'decision status');
+    eq(dec.json.ok, true, 'decision ok');
+    eq(dec.json.response.approved, true, 'approved');
+    const tx = dec.json.response.signedTransaction as Record<string, unknown>;
+    const signable = Transaction.signableFromJSON(tx as never);
+    const info = makeFakeAccountInfo({ address: AGENT_ACCOUNT, verifyKey: signingPublicKeyHex });
+    const valid = await Transaction.verifySignature(
+      signable,
+      (tx['signatures'] as Record<string, unknown>)['sender'],
+      {
+        accountThreshold: info.accountThreshold,
+        accountCredentials: info.accountCredentials,
+        accountAddress: info.accountAddress,
+      },
+    );
+    eq(valid, true, 'signed transaction verifies');
+    eq(mgr.events(wallet.walletId).filter((e) => e.event === 'wallet_signed').length, 1, 'one signing event');
+  } finally {
+    await h.close();
+  }
+});
+
+test('02. rejection signs nothing; the token cannot be reused', async () => {
+  const { h, mgr, wallet } = await buildServer();
+  try {
+    const req = await api(h.port, '/api/agent-wallet/request', {
+      origin: ORIGIN, requestId: 'req-1', sessionId: SESSION, nonce: 'nonce-1', txJson: validTx(),
+    });
+    eq(req.status, 200, 'request ok');
+    const dec = await api(h.port, '/api/agent-wallet/decision', {
+      approvalToken: req.json.approvalToken, decision: 'reject',
+    });
+    eq(dec.status, 200, 'decision status');
+    eq(dec.json.response.approved, false, 'rejected');
+    eq(dec.json.response.reason, 'user_rejected', 'reason');
+    eq(mgr.events(wallet.walletId).filter((e) => e.event === 'wallet_signed').length, 0, 'nothing signed');
+    const replay = await api(h.port, '/api/agent-wallet/decision', {
+      approvalToken: req.json.approvalToken, decision: 'approve',
+    });
+    eq(replay.status, 422, 'replayed token refused');
+    eq(replay.json.error, 'unknown_approval_token', 'reason');
+  } finally {
+    await h.close();
+  }
+});
+
+test('03. wrong origin, wrong session, and replayed nonce are refused', async () => {
+  const { h } = await buildServer();
+  try {
+    const badOrigin = await api(h.port, '/api/agent-wallet/request', {
+      origin: 'https://example.com', requestId: 'req-1', sessionId: SESSION, nonce: 'nonce-1', txJson: validTx(),
+    });
+    eq(badOrigin.status, 422, 'bad origin status');
+    eq(badOrigin.json.error, 'origin_not_allowed', 'reason');
+    const badSession = await api(h.port, '/api/agent-wallet/request', {
+      origin: ORIGIN, requestId: 'req-1', sessionId: 'session-2', nonce: 'nonce-1', txJson: validTx(),
+    });
+    eq(badSession.json.error, 'session_mismatch', 'session reason');
+    const first = await api(h.port, '/api/agent-wallet/request', {
+      origin: ORIGIN, requestId: 'req-1', sessionId: SESSION, nonce: 'nonce-1', txJson: validTx(),
+    });
+    eq(first.status, 200, 'first request ok');
+    const replay = await api(h.port, '/api/agent-wallet/request', {
+      origin: ORIGIN, requestId: 'req-2', sessionId: SESSION, nonce: 'nonce-1', txJson: validTx(),
+    });
+    eq(replay.status, 422, 'replayed nonce status');
+    eq(replay.json.error, 'nonce_replayed', 'replay reason');
+  } finally {
+    await h.close();
+  }
+});
+
+test('04. routes fail closed when no signing context is wired', async () => {
+  const session = new WalletSession();
+  const store = new PairingStore({ now: () => NOW_MS });
+  const h = await startServer({
+    store,
+    session,
+    config: { network: CAIP2, defaultAgentId: '1004' },
+    getAccountInfo: async () => null,
+    verifyAgentIdentity: async () => ({ trusted: true, verdict: 'TRUSTED' }),
+  });
+  try {
+    const req = await api(h.port, '/api/agent-wallet/request', {
+      origin: ORIGIN, requestId: 'req-1', sessionId: SESSION, nonce: 'nonce-1', txJson: validTx(),
+    });
+    eq(req.status, 503, 'request fails closed');
+    eq(req.json.error, 'agent_wallet_unavailable', 'reason');
+    const dec = await api(h.port, '/api/agent-wallet/decision', {
+      approvalToken: '00'.repeat(32), decision: 'approve',
+    });
+    eq(dec.status, 503, 'decision fails closed');
+  } finally {
+    await h.close();
+  }
+});
+
+test('05. the approval page is served', async () => {
+  const { h } = await buildServer();
+  try {
+    const res = await fetch(`http://127.0.0.1:${h.port}/agent-wallet.html`);
+    eq(res.status, 200, 'page status');
+    const text = await res.text();
+    ok(text.includes('Agent Wallet Approval'), 'page title');
+    ok(text.includes('agent-wallet-context.js'), 'page loads the context script');
+    notOk(/privateKey|mnemonic|seed phrase/i.test(text), 'page contains no key material references');
+  } finally {
+    await h.close();
+  }
+});
+
+test('06. /api/config carries the owner primary account (default + override)', async () => {
+  const { h } = await buildServer();
+  try {
+    const cfg = await api(h.port, '/api/config');
+    eq(cfg.status, 200, 'config status');
+    eq(cfg.json.ok, true, 'config ok');
+    eq(cfg.json.network, CAIP2, 'network');
+    eq(cfg.json.defaultAgentId, '1004', 'default agent id');
+    eq(cfg.json.ownerPrimaryAccount, OWNER_PRIMARY_WALLET, 'owner primary account defaults to the server constant');
+    // A config override wins over the default.
+    const session = new WalletSession();
+    const store = new PairingStore({ now: () => NOW_MS });
+    const h2 = await startServer({
+      store,
+      session,
+      config: { network: CAIP2, defaultAgentId: '1500', ownerPrimaryAccount: OWNER },
+      getAccountInfo: async () => null,
+      verifyAgentIdentity: async () => ({ trusted: true, verdict: 'TRUSTED' }),
+    });
+    try {
+      const cfg2 = await api(h2.port, '/api/config');
+      eq(cfg2.json.defaultAgentId, '1500', 'override default agent id');
+      eq(cfg2.json.ownerPrimaryAccount, OWNER, 'override owner primary account');
+    } finally {
+      await h2.close();
+    }
+  } finally {
+    await h.close();
+  }
+});
+
+test('07. vault routes: status, unlock, lock — and fail closed without a vault', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'vault-server-test-'));
+  try {
+    const vault = new VaultKeyStore(root);
+    const session = new WalletSession();
+    const store = new PairingStore({ now: () => NOW_MS });
+    const h = await startServer({
+      store,
+      session,
+      config: { network: CAIP2, defaultAgentId: '1004' },
+      getAccountInfo: async () => null,
+      verifyAgentIdentity: async () => ({ trusted: true, verdict: 'TRUSTED' }),
+      vault,
+    });
+    try {
+      const before = await api(h.port, '/api/vault/status');
+      eq(before.status, 200, 'status ok');
+      eq(before.json.locked, true, 'starts locked');
+      const empty = await api(h.port, '/api/vault/unlock', { passphrase: '' });
+      eq(empty.status, 400, 'empty passphrase refused');
+      const unlocked = await api(h.port, '/api/vault/unlock', { passphrase: 'vault-test-passphrase' });
+      eq(unlocked.status, 200, 'unlock ok');
+      eq(unlocked.json.locked, false, 'unlocked');
+      const after = await api(h.port, '/api/vault/status');
+      eq(after.json.locked, false, 'status unlocked');
+      const locked = await api(h.port, '/api/vault/lock', {});
+      eq(locked.status, 200, 'lock ok');
+      eq(locked.json.locked, true, 'locked again');
+    } finally {
+      await h.close();
+    }
+    // No vault wired: the routes fail closed with vault_unavailable.
+    const session2 = new WalletSession();
+    const store2 = new PairingStore({ now: () => NOW_MS });
+    const h2 = await startServer({
+      store: store2,
+      session: session2,
+      config: { network: CAIP2, defaultAgentId: '1004' },
+      getAccountInfo: async () => null,
+      verifyAgentIdentity: async () => ({ trusted: true, verdict: 'TRUSTED' }),
+    });
+    try {
+      const s = await api(h2.port, '/api/vault/status');
+      eq(s.status, 503, 'status fails closed');
+      eq(s.json.error, 'vault_unavailable', 'reason');
+      const u = await api(h2.port, '/api/vault/unlock', { passphrase: 'x' });
+      eq(u.status, 503, 'unlock fails closed');
+      const l = await api(h2.port, '/api/vault/lock', {});
+      eq(l.status, 503, 'lock fails closed');
+    } finally {
+      await h2.close();
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('08. vault status answers the lock boolean only', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'vault-server-test-'));
+  try {
+    const vault = new VaultKeyStore(root);
+    const session = new WalletSession();
+    const store = new PairingStore({ now: () => NOW_MS });
+    const h = await startServer({
+      store,
+      session,
+      config: { network: CAIP2, defaultAgentId: '1004' },
+      getAccountInfo: async () => null,
+      verifyAgentIdentity: async () => ({ trusted: true, verdict: 'TRUSTED' }),
+      vault,
+    });
+    try {
+      const s = await api(h.port, '/api/vault/status');
+      eq(Object.keys(s.json).sort().join(','), 'locked,ok', 'status carries only ok + locked');
+      notOk(JSON.stringify(s.json).includes(root), 'status leaks no vault path');
+    } finally {
+      await h.close();
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+let failed = 0;
+for (const [name, fn] of tests) {
+  try {
+    await fn();
+    console.log(`ok   ${name}`);
+  } catch (e) {
+    failed++;
+    console.log(`FAIL ${name} — ${(e as Error).message}`);
+  }
+}
+console.log(`\nembedded-wallet-server: ${tests.length - failed}/${tests.length} passed, ${failed} failed`);
+process.exit(failed ? 1 : 0);

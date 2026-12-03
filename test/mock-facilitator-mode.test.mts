@@ -52,12 +52,13 @@ import {
   createMockChainVerifier,
 } from '../src/x402/resourceServer.js';
 import { mockFacilitator } from '../src/commerce/simulation.js';
+import { PROVIDER_PAY_TO } from '../src/core/walletRoles.js';
 import { createServiceRegistry } from '../src/discovery/registry.js';
 
 const CAIP2 = 'ccd:4221332d34e1694168c2a0c0b3fd0f27';
 const SENDER = '4dWn8miA4PB7qE7mQpAPtG71JNWz5BBsNJPuq98znRF5evZg4d';
 const SPONSOR = '3xRV448QMiTDyeAdiS9FfzZLWFUnKqTJZ2bx2aNd44zksrSxUK';
-const RECIPIENT = '3dX7PEbUkmarXKhPo6HwRK6YWZtmAgJdDRt5UELd7k63AsUwUB';
+const RECIPIENT = PROVIDER_PAY_TO;
 const HASH = 'ab'.repeat(32);
 const RESOURCE_PATH = '/protected';
 const PUBLIC_URL = 'https://api.sabokun.my.id/agenttrust/protected';

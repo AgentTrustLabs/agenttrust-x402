@@ -15,7 +15,11 @@
  *
  * No skill signs, settles, or touches a private key. `wallet_request_payment` is a
  * *request*: it routes through the existing pipeline and returns an explicit
- * `approval_required` / `denied` / `wallet_not_funded` / `executed` state.
+ * `approval_required` / `denied` / `wallet_not_funded` / `executed` /
+ * `settled_unverified` / `simulated` state. Only `executed` means the
+ * payment was confirmed on chain; the other success states mean the
+ * facilitator settle succeeded but finality was not confirmed (see
+ * `PaymentFinality`).
  */
 
 import { AgenticWalletManager } from './agenticWallet.js';
@@ -55,7 +59,7 @@ export const WALLET_SKILLS_MANIFEST = {
     {
       name: 'wallet_request_payment',
       description:
-        'Request a payment from the agent wallet. Validates the agent-wallet association, permissions, and funding, then routes through the existing payment pipeline. Returns approval_required / denied / wallet_not_funded / executed.',
+        'Request a payment from the agent wallet. Validates the agent-wallet association, permissions, and funding, then routes through the existing payment pipeline. Returns approval_required / denied / wallet_not_funded / executed / settled_unverified / simulated. Only executed means the payment was confirmed finalized on chain.',
       inputSchema: {
         type: 'object',
         properties: {
@@ -108,10 +112,37 @@ export interface SkillContext {
   network: string;
 }
 
+/**
+ * Chain finality of a payment the executor settled, as reported by
+ * the executor. This is separate from `ok` (the settle step ran and
+ * the facilitator accepted it) because a facilitator settle alone
+ * proves nothing about the chain: a simulated facilitator derives
+ * its hash locally and never submits, and a live settle can still
+ * be pending or unconfirmed when read back.
+ *
+ * - `finalized` — an independent chain read returned a finalized
+ *   transfer whose recipient, amount, and network match the
+ *   payment. The only finality that may be reported as `executed`.
+ * - `settled_unverified` — the facilitator settle succeeded but no
+ *   finalized matching chain read confirms it yet: no chain reader
+ *   was supplied, the read returned pending/unavailable, or the
+ *   read failed. The payment may still confirm later; it must not
+ *   be presented as paid.
+ * - `simulated` — the facilitator declares itself simulated, so no
+ *   chain transaction exists for the receipt hash. The reservation
+ *   is retained and no spending is recorded.
+ *
+ * An executor that returns `ok: true` without a `finality` is
+ * treated as `settled_unverified`: settle-only success is never
+ * enough to claim execution.
+ */
+export type PaymentFinality = 'finalized' | 'settled_unverified' | 'simulated';
+
 export interface PaymentExecutorResult {
   ok: boolean;
   reason?: string;
   receipt?: unknown;
+  finality?: PaymentFinality;
 }
 
 export interface PaymentExecutor {
@@ -167,16 +198,27 @@ export class WalletSkills {
 
   /**
    * Resolve the assigned wallet for the context. The caller cannot choose a wallet:
-   * the (owner, agent, network) tuple from the trusted context is the only lookup key.
+   * the wallet is resolved by (agent, network) alone, and the context's
+   * presented account must then equal the resolved wallet's owner
+   * (the provisioning authorizer). The pairing's challenge signer and
+   * the authorizer are different roles and are never equated here.
+   * A missing wallet is `no_wallet`; an ambiguous agent mapping or a
+   * presenter who is not the authorizer fails closed, never silently
+   * resolving another agent's wallet.
    */
   private resolveWallet(ctx: SkillContext): { ok: true; wallet: WalletRecord } | { ok: false; error: string; code: string } {
     if (!ctx || typeof ctx.agentId !== 'string' || typeof ctx.ownerWalletAddress !== 'string' || typeof ctx.network !== 'string') {
       return { ok: false, error: 'invalid_context', code: 'invalid_context' };
     }
-    const wallet = this.wallets.listByOwner(ctx.ownerWalletAddress).find(
-      (w) => w.agentId === ctx.agentId && w.network === ctx.network,
-    );
-    if (!wallet) return { ok: false, error: 'no_wallet', code: 'no_wallet' };
+    const found = this.wallets.findByAgent(ctx.agentId, ctx.network);
+    if (!found.ok) {
+      const reason = found.reason === 'ambiguous_wallet' ? 'ambiguous_wallet' : 'no_wallet';
+      return { ok: false, error: reason, code: reason };
+    }
+    const wallet = found.wallet;
+    if (wallet.ownerWalletAddress !== ctx.ownerWalletAddress) {
+      return { ok: false, error: 'owner_mismatch', code: 'owner_mismatch' };
+    }
     return { ok: true, wallet };
   }
 
@@ -197,7 +239,7 @@ export class WalletSkills {
       const r = this.resolveWallet(ctx);
       if (!r.ok) return { ok: false, skill: name, error: r.error, code: r.code };
       if (!this.permissions) return { ok: false, skill: name, error: 'permission_service_unavailable', code: 'service_unavailable' };
-      const p = this.permissions.getPermission(ctx.ownerWalletAddress, ctx.agentId, ctx.network);
+      const p = this.permissions.getPermission(r.wallet.ownerWalletAddress, ctx.agentId, ctx.network);
       return { ok: true, skill: name, data: serialisePermissions(p, ctx, this.permissions) };
     }
 
@@ -250,8 +292,10 @@ export class WalletSkills {
     if (!this.payments) return { ok: false, skill: name, error: 'payment_service_unavailable', code: 'service_unavailable' };
 
     // Route through the existing pipeline (permission gate + x402 authorizePayment).
+    // The gate is keyed by the resolved wallet's owner (the canonical
+    // authorizer), never by the raw presented account.
     const result = await this.payments.execute({
-      ownerWalletAddress: ctx.ownerWalletAddress,
+      ownerWalletAddress: r.wallet.ownerWalletAddress,
       agentId: ctx.agentId,
       network: ctx.network,
       recipient,
@@ -263,7 +307,19 @@ export class WalletSkills {
       const reason = (result.reason ?? 'payment_failed').replace(/^permission:\s*/, '');
       return { ok: false, skill: name, error: reason, code: reason };
     }
-    return { ok: true, skill: name, data: { state: 'executed', receipt: result.receipt ?? null } };
+    // The payment state is the finality, not the settle outcome: the
+    // executor reports `executed` only for a chain-finalized matching
+    // transfer. A simulated receipt is `simulated` even if the
+    // executor omitted `finality`, and a settle with no finality at
+    // all is `settled_unverified` — never `executed`.
+    const receipt = (result.receipt ?? null) as { simulated?: boolean } | null;
+    const simulated = receipt?.simulated === true || result.finality === 'simulated';
+    const state: 'executed' | 'settled_unverified' | 'simulated' = simulated
+      ? 'simulated'
+      : result.finality === 'finalized'
+        ? 'executed'
+        : 'settled_unverified';
+    return { ok: true, skill: name, data: { state, receipt } };
   }
 
   private requestApproval(ctx: SkillContext, name: string, a: Record<string, unknown>): Promise<SkillResult> {
@@ -282,7 +338,7 @@ export class WalletSkills {
     }
 
     const approval = this.permissions.requestApproval({
-      walletAddress: ctx.ownerWalletAddress,
+      walletAddress: r.wallet.ownerWalletAddress,
       agentId: ctx.agentId,
       network: ctx.network,
       recipient,

@@ -25,7 +25,7 @@ import { ConcordiumTransactionSubmitter } from '../services/facilitator/src/conc
 import type { SponsorSigner } from '../services/facilitator/src/signer.js';
 
 const CAIP2 = 'ccd:4221332d34e1694168c2a0c0b3fd0f27';
-const SPONSOR = '3mockSponsorPlaceholderNotARealAccountAddress0000';
+const SPONSOR = '4Ju56oebykdFXWwxmQfzUeEdHu9hJdYb4NJUX6tRRQCPybaitZ';
 const PAY_TO = '3whdieGHx43KKRwQYbC5pAUdmWZ61B7yreNRU9i36MtdCvajR8';
 const NOW = 1_800_000_000;
 

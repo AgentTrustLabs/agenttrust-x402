@@ -30,8 +30,8 @@ This document covers configuration and environment variables for AgentTrust.
 | `AGENTTRUST_NODE_PORT` | `20000` | Concordium gRPC port. |
 | `AGENTTRUST_REGISTRY_URL` | `https://agent-registry-mcp.concordium.com/mcp` | Registry MCP URL. |
 | `AGENTTRUST_WALLET_DB` | `wallets.db` (next to static root) | SQLite path for the agentic wallet store. |
-| `AGENTTRUST_X402_PAY_TO` | `3whdieGHx43KKRwQYbC5pAUdmWZ61B7yreNRU9i36MtdCvajR8` | Recipient account for x402 payment (pairing-server default). |
-| `AGENTTRUST_X402_AMOUNT` | `500` | Payment amount in microCCD (pairing-server default). |
+| `AGENTTRUST_X402_PAY_TO` | required — no default | Agreed provider recipient for x402 payment. Startup refuses without this set to the agreed recipient (`4dWn8miA4PB7qE7mQpAPtG71JNWz5BBsNJPuq98znRF5evZg4d`); there is no silent default. |
+| `AGENTTRUST_X402_AMOUNT` | `500` | Payment amount in microCCD (pairing-server default). Note: the payment path enforces a 1 microCCD single-payment ceiling, so a challenge at the 500 default is refused until the ceiling is raised or the amount lowered (operator decision). |
 | `AGENTTRUST_X402_RESOURCE` | `https://example.com/protected` | Protected resource URL. |
 | `AGENTTRUST_X402_MOCK_CHAIN` | unset | Set to `1` to use a mock chain verifier (testing only). |
 
@@ -39,13 +39,15 @@ This document covers configuration and environment variables for AgentTrust.
 
 > `AGENTTRUST_X402_PAY_TO` and `AGENTTRUST_X402_AMOUNT` are read by
 > BOTH this script and `scripts/pairing-server.mts`, with DIFFERENT
-> defaults. The values below are the resource-server defaults. Do not
-> use the pairing-server defaults (`3whdieGH…`, `500`) for the resource
-> server: `3whdieGHx43KKRwQYbC5pAUdmWZ61B7yreNRU9i36MtdCvajR8` is the
-> sponsor account used by the authz scripts, while
-> `3dX7PEbUkmarXKhPo6HwRK6YWZtmAgJdDRt5UELd7k63AsUwUB` is the x402
-> payment recipient (the verified test recipient). The sponsor address
-> is not the recipient address.
+> defaults. The values below are the resource-server defaults. The
+> agreed provider recipient is `4dWn8miA4PB7qE7mQpAPtG71JNWz5BBsNJPuq98znRF5evZg4d`;
+> the sponsor / fee payer account is `3xRV448QMiTDyeAdiS9FfzZLWFUnKqTJZ2bx2aNd44zksrSxUK`.
+> `3dX7PEbUkmarXKhPo6HwRK6YWZtmAgJdDRt5UELd7k63AsUwUB` is a retired
+> recipient and must not be used. The pairing server has no payTo
+> default: startup refuses without `AGENTTRUST_X402_PAY_TO` set to the
+> agreed recipient. The resource server guards the effective
+> requirement in real mode (startup refuses an unagreed recipient) and
+> names the agreed recipient in its test-only mock-mode 402 challenge.
 
 | Variable | Default | Description |
 |---|---|---|
@@ -53,7 +55,7 @@ This document covers configuration and environment variables for AgentTrust.
 | `AGENTTRUST_X402_PORT` | `4590` | Bind port. |
 | `AGENTTRUST_FACILITATOR_URL` | `http://127.0.0.1:8787` | Facilitator URL (real mode only). Note: there is no `X402` in this name. |
 | `AGENTTRUST_FACILITATOR_SETTLE_TOKEN` | unset | Required in real mode: the shared-secret bearer token the facilitator gates POST `/verify` and POST `/settle` behind. Sourced from `process.env` only (delivered via the service's systemd `EnvironmentFile`, `resource.env`); no env file is read and there is no `*_FILE` override. Unset (including empty/whitespace-only) or malformed fails startup before any probe or network I/O. Malformed = not matching the facilitator token shape (16–512 chars, letters/digits and `. _ ~ + / = -` only, no surrounding whitespace — a whitespace-padded value is rejected, not trimmed). Ignored in mock mode (no facilitator is contacted). The value is never logged. A well-formed token the facilitator rejects fails startup after the probe, before any payment is attempted (the launcher verifies the token is accepted with an empty-body POST `/verify` — see `src/x402/settleToken.ts`). The code cannot verify `resource.env` is mode 0600 / owned by the service UID — that stays a deployment-time preflight check. |
-| `AGENTTRUST_X402_PAY_TO` | `3dX7PEbUkmarXKhPo6HwRK6YWZtmAgJdDRt5UELd7k63AsUwUB` | Recipient account for x402 payment (the verified test recipient). |
+| `AGENTTRUST_X402_PAY_TO` | required in real mode — no default; `4dWn8miA4PB7qE7mQpAPtG71JNWz5BBsNJPuq98znRF5evZg4d` in mock mode | Agreed provider recipient for x402 payment. Real mode refuses startup unless the effective recipient is the agreed recipient; mock mode names the agreed recipient in its test-only 402 challenge. |
 | `AGENTTRUST_X402_AMOUNT` | `1` | Payment amount in microCCD. Amounts are always microCCD (1 microCCD = 10^-6 CCD); the resource-server default is 1 microCCD per access. |
 | `AGENTTRUST_X402_RESOURCE_PATH` | `/protected` | Protected resource route served by this server. |
 | `AGENTTRUST_X402_PUBLIC_URL` | unset | Optional public URL of this resource (absolute `https:`, e.g. `https://api.example.com/agenttrust/protected`). When set, the 402 challenge and the payment binding use it; the server still binds loopback. Never derived from request headers. |

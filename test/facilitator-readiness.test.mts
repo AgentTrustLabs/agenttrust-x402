@@ -65,7 +65,7 @@ function requirement(over: Record<string, unknown> = {}) {
     ...buildPaymentRequirements({
       network: CCD_TESTNET_CAIP2,
       payTo: SPONSOR,
-      amountMicroCcd: '10000',
+      amountMicroCcd: '1',
       aiAgent: false,
       resource: 'https://api.example.test/agenttrust/report',
       description: 'report',
@@ -293,7 +293,7 @@ test('13. authorization term drift blocks signing', () => {
     sender: PAYER,
   };
   const cases: [string, OperatorAuthorization][] = [
-    ['amount', authorization({ terms: { ...authorization().terms, amount: '1' } })],
+    ['amount', authorization({ terms: { ...authorization().terms, amount: '2' } })],
     ['payTo', authorization({ terms: { ...authorization().terms, payTo: PAYER } })],
     ['feePayer', authorization({ terms: { ...authorization().terms, feePayer: PAYER } })],
     ['network', authorization({ terms: { ...authorization().terms, network: 'eip155:84532' } })],
@@ -309,7 +309,7 @@ test('13. authorization term drift blocks signing', () => {
 
 test('14. authorization ceiling and expiry are enforced', () => {
   const req = requirement();
-  const over = authorization({ maxAmountMicroCcd: '9999' });
+  const over = authorization({ maxAmountMicroCcd: '0' });
   const r1 = checkAuthorization(over, req);
   notOk(r1.ok, 'amount above ceiling refused');
   if (!r1.ok) eq(r1.violation.code, 'AMOUNT_EXCEEDS_AUTHORIZATION', 'ceiling code');
@@ -382,7 +382,7 @@ test('18. expired, wrong-sponsor, wrong-amount, wrong-recipient payloads are rej
   const cases: [string, unknown][] = [
     ['expired', signedPayload({ expiry: now - 1 })],
     ['sponsor', signedPayload({ sponsor: PAYER })],
-    ['amount', signedPayload({ amount: '1' })],
+    ['amount', signedPayload({ amount: '2' })],
     ['recipient', signedPayload({ to: PAYER })],
   ];
   for (const [label, p] of cases) {

@@ -1,0 +1,458 @@
+/**
+ * Embedded wallet context — the iframe side of the parent/context bridge.
+ *
+ * Runs server-side, next to the vault: the iframe document served by the
+ * signing-page service is a thin UI over this context (it forwards the
+ * parent's postMessage as a same-origin fetch, renders the approval page,
+ * and posts the context's answer back to the parent origin). No key
+ * material ever reaches the iframe document or the parent window.
+ *
+ * Flow:
+ *   1. `handleRequest` — validates the incoming request (origin
+ *      allow-list, session binding, single-use nonce, expiry, transaction
+ *      validation in the same order as the local sender signer). A valid
+ *      request becomes a pending approval and mints a single-use
+ *      approval token. The token is returned to the CALLER (the
+ *      same-origin approval page) — it is never sent to the parent
+ *      window, so the parent cannot approve its own request.
+ *   2. `decideApproval` — consumes the token for an explicit user
+ *      decision. `reject` ends the request with no signature.
+ *      `approve` re-validates the transaction, recomputes the digest and
+ *      total energy with the same SDK calls the local sender signer uses,
+ *      and signs the digest through the injected signer port (the agent
+ *      wallet manager's `signDigest` boundary, with its wallet/agent/
+ *      owner/network, status, permission-gate, custody-state, and
+ *      signing-binding checks). Only the signed transaction JSON leaves.
+ *
+ * Protections (mirroring the parent client — neither side trusts the
+ * other):
+ *   - explicit approval: no request is ever signed without a consumed
+ *     approval token and an `approve` decision. There is no auto-sign.
+ *   - origin validation: requests from origins outside the allow-list
+ *     are refused.
+ *   - replay protection: a nonce is accepted once; a second request
+ *     with the same nonce is refused.
+ *   - timeout: a request (and its approval token) expires
+ *     `requestTimeoutMs` after receipt; a late decision is refused.
+ *   - session isolation: the context is bound to one session id and one
+ *     wallet at creation; a request or decision for another session or
+ *     wallet is refused.
+ */
+
+import { AccountTransactionV1, Transaction } from '@concordium/web-sdk';
+import { randomHex } from './hdDerivation.js';
+import {
+  validateSenderTransaction,
+  SIMPLE_TRANSFER_BASE_COST,
+  DEFAULT_MAX_TOTAL_ENERGY,
+} from '../x402/localSenderSigning.js';
+import type { AgenticWalletManager } from './agenticWallet.js';
+import {
+  EMBEDDED_WALLET_APPROVAL_REQUIRED_TYPE,
+  EMBEDDED_WALLET_RESPONSE_TYPE,
+  DEFAULT_SIGNING_REQUEST_TIMEOUT_MS,
+  type EmbeddedWalletSignResponse,
+} from './embeddedWalletClient.js';
+
+export interface ContextSignerPort {
+  /** Sign one digest. Mirrors the manager `signDigest` result shape. */
+  signDigest(args: {
+    digest: Uint8Array;
+    params: { recipient?: string; amountMicroCcd?: string; context?: string };
+    /**
+     * Reservation already made for this payment (a prepared checkout
+     * reserves capacity before signing). Passed to the manager so the
+     * signing-time capacity re-check does not count this payment's own
+     * capacity twice. Absent when the signer is called without a prior
+     * reservation (direct parent-client signing).
+     */
+    reservationId?: string;
+  }): { ok: true; signature: { 0: { 0: string } }; publicKeyHex: string } | { ok: false; reason: string };
+}
+
+/** Adapt an `AgenticWalletManager` to the context signer port (binding checks included). */
+export function managerSignerPort(
+  manager: AgenticWalletManager,
+  identity: { walletId: string; agentId: string; ownerWalletAddress: string; network: string },
+): ContextSignerPort {
+  return {
+    signDigest(args) {
+      return manager.signDigest({
+        walletId: identity.walletId,
+        agentId: identity.agentId,
+        ownerWalletAddress: identity.ownerWalletAddress,
+        network: identity.network,
+        digest: args.digest,
+        ...(args.reservationId ? { reservationId: args.reservationId } : {}),
+        params: args.params,
+      });
+    },
+  };
+}
+
+export interface EmbeddedWalletContextOptions {
+  /** Origins allowed to ask this context to sign. Exact strings, no wildcard. */
+  allowedOrigins: string[];
+  /** The session this context is bound to. */
+  sessionId: string;
+  /** The wallet this context may sign for. */
+  walletId: string;
+  /** Expected sender address (the wallet's on-chain account). */
+  expectedSender: string;
+  /** Digest signer (the manager boundary). */
+  signer: ContextSignerPort;
+  /** Clock in milliseconds. Defaults to `Date.now`. Injected for tests. */
+  now?: () => number;
+  /** Request/approval-token lifetime (ms). Defaults to 120_000. */
+  requestTimeoutMs?: number;
+  /** Cap on the SDK-recomputed total energy (NRG). Defaults to 100_000. */
+  maxTotalEnergy?: bigint;
+  /**
+   * Resolve the capacity reservation for a prepared checkout by its
+   * signing digest, when one exists. The context passes the resolved
+   * reservation id to the signer so the signing-time capacity re-check
+   * does not count the payment's own reserved capacity twice. When no
+   * reservation resolves (direct signing, no prepared checkout), the
+   * signer is called without one and the full capacity check applies.
+   */
+  resolveReservationId?: (digestHex: string) => string | undefined;
+}
+
+export interface SigningRequestSummary {
+  sender: string;
+  recipient: string;
+  amountMicroCcd: string;
+  sponsor: string;
+  expiry: number;
+  /** SDK-recomputed total energy (NRG) of the unsigned transaction. */
+  energy: number;
+}
+
+export type HandleRequestResult =
+  | {
+      ok: true;
+      approvalRequired: true;
+      requestId: string;
+      sessionId: string;
+      nonce: string;
+      /** Single-use approval token. Same-origin page only — never post to the parent. */
+      approvalToken: string;
+      summary: SigningRequestSummary;
+    }
+  | { ok: false; reason: string };
+
+export type DecideApprovalResult =
+  | { ok: true; response: EmbeddedWalletSignResponse }
+  | { ok: false; reason: string };
+
+interface PendingRequest {
+  requestId: string;
+  sessionId: string;
+  nonce: string;
+  origin: string;
+  txJson: Record<string, unknown>;
+  approvalToken: string;
+  expiresAt: number;
+  summary: SigningRequestSummary;
+}
+
+function isPlainObject(v: unknown): v is Record<string, unknown> {
+  return typeof v === 'object' && v !== null && !Array.isArray(v);
+}
+
+function energyToBigint(value: unknown): bigint | null {
+  if (typeof value === 'bigint') return value;
+  if (typeof value === 'number') {
+    try {
+      return BigInt(value);
+    } catch {
+      return null;
+    }
+  }
+  if (value && typeof value === 'object') {
+    const v = (value as { value?: unknown }).value;
+    if (typeof v === 'bigint') return v;
+    if (typeof v === 'string' || typeof v === 'number') {
+      try {
+        return BigInt(v);
+      } catch {
+        return null;
+      }
+    }
+  }
+  return null;
+}
+
+function txSummary(txJson: Record<string, unknown>): SigningRequestSummary | null {
+  const header = txJson['header'];
+  const payload = txJson['payload'];
+  if (!isPlainObject(header) || !isPlainObject(payload)) return null;
+  const sponsor = header['sponsor'];
+  const sponsorAccount = isPlainObject(sponsor)
+    ? (sponsor['account'] ?? sponsor['address'])
+    : undefined;
+  const energy = computeEnergy(txJson);
+  if (energy === null) return null;
+  return {
+    sender: String(header['sender'] ?? ''),
+    recipient: String(payload['toAddress'] ?? ''),
+    amountMicroCcd: String(payload['amount'] ?? ''),
+    sponsor: typeof sponsorAccount === 'string' ? sponsorAccount : '',
+    expiry: typeof header['expiry'] === 'number' ? header['expiry'] : 0,
+    energy: Number(energy),
+  };
+}
+
+/** SDK-recomputed total energy of the unsigned transaction, or null. */
+function computeEnergy(txJson: Record<string, unknown>): bigint | null {
+  try {
+    const signable = Transaction.signableFromJSON(txJson as never);
+    return energyToBigint(Transaction.getEnergyCost(signable as never));
+  } catch {
+    return null;
+  }
+}
+
+/** Hex signing digest of the unsigned transaction, or null. */
+function computeDigest(txJson: Record<string, unknown>): string | null {
+  try {
+    const signable = Transaction.signableFromJSON(txJson as never);
+    const unsigned = Transaction.preFinalized(signable as never);
+    return Buffer.from(AccountTransactionV1.signDigest(unsigned as never)).toString('hex');
+  } catch {
+    return null;
+  }
+}
+
+export interface EmbeddedWalletContext {
+  /** Validate an incoming signing request and mint its approval token. */
+  handleRequest(req: {
+    origin: string;
+    requestId: string;
+    sessionId: string;
+    nonce: string;
+    txJson: unknown;
+  }): HandleRequestResult;
+  /** Consume an approval token with an explicit user decision. */
+  decideApproval(args: { approvalToken: string; decision: 'approve' | 'reject' }): Promise<DecideApprovalResult>;
+  /** Pending (undecided, unexpired) request count. */
+  pendingCount(): number;
+}
+
+export function createEmbeddedWalletContext(opts: EmbeddedWalletContextOptions): EmbeddedWalletContext {
+  const now = opts.now ?? Date.now;
+  const requestTimeoutMs = opts.requestTimeoutMs ?? DEFAULT_SIGNING_REQUEST_TIMEOUT_MS;
+  const maxTotalEnergy = opts.maxTotalEnergy ?? DEFAULT_MAX_TOTAL_ENERGY;
+  const pending = new Map<string, PendingRequest>();
+  const byToken = new Map<string, string>();
+  const seenNonces = new Map<string, number>();
+
+  function prune(): void {
+    const t = now();
+    for (const [nonce, expiresAt] of seenNonces) {
+      if (expiresAt <= t) seenNonces.delete(nonce);
+    }
+    for (const [requestId, req] of pending) {
+      if (req.expiresAt <= t) {
+        pending.delete(requestId);
+        byToken.delete(req.approvalToken);
+      }
+    }
+  }
+
+  function refuse(requestId: string, sessionId: string, nonce: string, reason: string): EmbeddedWalletSignResponse {
+    return {
+      type: EMBEDDED_WALLET_RESPONSE_TYPE,
+      requestId,
+      sessionId,
+      nonce,
+      approved: false,
+      reason,
+    };
+  }
+
+  function handleRequest(req: {
+    origin: string;
+    requestId: string;
+    sessionId: string;
+    nonce: string;
+    txJson: unknown;
+  }): HandleRequestResult {
+    prune();
+    // Origin validation.
+    if (!opts.allowedOrigins.includes(req.origin)) {
+      return { ok: false, reason: 'origin_not_allowed' };
+    }
+    // Session isolation: this context serves exactly one session.
+    if (req.sessionId !== opts.sessionId) {
+      return { ok: false, reason: 'session_mismatch' };
+    }
+    if (typeof req.requestId !== 'string' || req.requestId.length === 0) {
+      return { ok: false, reason: 'invalid_request' };
+    }
+    if (typeof req.nonce !== 'string' || req.nonce.length === 0) {
+      return { ok: false, reason: 'invalid_request' };
+    }
+    // Replay protection: a nonce is accepted once.
+    if (seenNonces.has(req.nonce)) {
+      return { ok: false, reason: 'nonce_replayed' };
+    }
+    seenNonces.set(req.nonce, now() + requestTimeoutMs);
+    if (pending.has(req.requestId)) {
+      return { ok: false, reason: 'request_already_pending' };
+    }
+    // Transaction validation BEFORE anything is stored or signed: same
+    // checks, same order as the local sender signer.
+    const invalid = validateSenderTransaction(req.txJson, {
+      expectedSender: opts.expectedSender,
+      maxTotalEnergy,
+      now,
+    });
+    if (invalid !== null) {
+      return { ok: false, reason: `invalid_transaction: ${invalid}` };
+    }
+    const txJson = req.txJson as Record<string, unknown>;
+    const summary = txSummary(txJson);
+    if (summary === null) {
+      return { ok: false, reason: 'invalid_transaction: cannot summarize transaction' };
+    }
+    const approvalToken = randomHex(32);
+    const entry: PendingRequest = {
+      requestId: req.requestId,
+      sessionId: req.sessionId,
+      nonce: req.nonce,
+      origin: req.origin,
+      txJson,
+      approvalToken,
+      expiresAt: now() + requestTimeoutMs,
+      summary,
+    };
+    pending.set(req.requestId, entry);
+    byToken.set(approvalToken, req.requestId);
+    return {
+      ok: true,
+      approvalRequired: true,
+      requestId: req.requestId,
+      sessionId: req.sessionId,
+      nonce: req.nonce,
+      approvalToken,
+      summary,
+    };
+  }
+
+  async function decideApproval(args: {
+    approvalToken: string;
+    decision: 'approve' | 'reject';
+  }): Promise<DecideApprovalResult> {
+    // Look the token up BEFORE pruning: an expired-but-still-present
+    // request must report `signing_request_expired`, not "unknown token".
+    const requestId = byToken.get(args.approvalToken);
+    if (!requestId) {
+      prune();
+      return { ok: false, reason: 'unknown_approval_token' };
+    }
+    const entry = pending.get(requestId);
+    if (!entry) {
+      prune();
+      return { ok: false, reason: 'unknown_approval_token' };
+    }
+    // Single-use: consume the token before doing anything else.
+    pending.delete(requestId);
+    byToken.delete(args.approvalToken);
+    if (now() > entry.expiresAt) {
+      return { ok: false, reason: 'signing_request_expired' };
+    }
+    if (args.decision === 'reject') {
+      return {
+        ok: true,
+        response: refuse(entry.requestId, entry.sessionId, entry.nonce, 'user_rejected'),
+      };
+    }
+    // Re-validate at decision time: the transaction must still be valid.
+    const invalid = validateSenderTransaction(entry.txJson, {
+      expectedSender: opts.expectedSender,
+      maxTotalEnergy,
+      now,
+    });
+    if (invalid !== null) {
+      return {
+        ok: true,
+        response: refuse(entry.requestId, entry.sessionId, entry.nonce, `invalid_transaction: ${invalid}`),
+      };
+    }
+    const digestHex = computeDigest(entry.txJson);
+    const energy = computeEnergy(entry.txJson);
+    if (digestHex === null || energy === null) {
+      return {
+        ok: true,
+        response: refuse(entry.requestId, entry.sessionId, entry.nonce, 'invalid_transaction: cannot compute signing digest'),
+      };
+    }
+    if (energy <= 0n || energy > maxTotalEnergy) {
+      return {
+        ok: true,
+        response: refuse(entry.requestId, entry.sessionId, entry.nonce, 'invalid_transaction: recomputed energy out of range'),
+      };
+    }
+    // Sign the digest through the manager boundary (binding, permission,
+    // custody, and signing-binding checks run there). The digest commits
+    // to the pre-finalized transaction, exactly as the local sender
+    // signer computes it. When this digest belongs to a prepared
+    // checkout, its reservation id is passed so the signing-time
+    // capacity re-check excludes the capacity that checkout already
+    // reserved — without it, a daily/period limit below twice the
+    // amount would make every prepared checkout unsignable.
+    const reservationId = opts.resolveReservationId?.(digestHex);
+    let signed: ReturnType<ContextSignerPort['signDigest']>;
+    try {
+      signed = opts.signer.signDigest({
+        digest: Uint8Array.from(Buffer.from(digestHex, 'hex')),
+        params: {
+          recipient: entry.summary.recipient,
+          amountMicroCcd: entry.summary.amountMicroCcd,
+          context: 'embedded-wallet',
+        },
+        ...(reservationId ? { reservationId } : {}),
+      });
+    } catch (e) {
+      return {
+        ok: true,
+        response: refuse(entry.requestId, entry.sessionId, entry.nonce, `signing_failed: ${(e as Error)?.message ?? e}`),
+      };
+    }
+    if (!signed.ok) {
+      return {
+        ok: true,
+        response: refuse(entry.requestId, entry.sessionId, entry.nonce, signed.reason),
+      };
+    }
+    const signedTransaction: Record<string, unknown> = {
+      ...entry.txJson,
+      signatures: { sender: signed.signature, sponsor: {} },
+    };
+    return {
+      ok: true,
+      response: {
+        type: EMBEDDED_WALLET_RESPONSE_TYPE,
+        requestId: entry.requestId,
+        sessionId: entry.sessionId,
+        nonce: entry.nonce,
+        approved: true,
+        signedTransaction,
+        digest: digestHex,
+        energy: Number(energy),
+      },
+    };
+  }
+
+  return {
+    handleRequest,
+    decideApproval,
+    pendingCount: () => {
+      prune();
+      return pending.size;
+    },
+  };
+}
+
+export { EMBEDDED_WALLET_APPROVAL_REQUIRED_TYPE, SIMPLE_TRANSFER_BASE_COST };

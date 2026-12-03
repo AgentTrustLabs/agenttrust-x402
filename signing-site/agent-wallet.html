@@ -1,0 +1,41 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Agent Wallet Approval — AgentTrust</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+  body { font-family: system-ui, sans-serif; margin: 2rem auto; max-width: 560px; padding: 0 1rem; color: #111; }
+  h1 { font-size: 1.25rem; }
+  .card { border: 1px solid #ccc; border-radius: 8px; padding: 1rem; margin: 1rem 0; }
+  .row { display: flex; justify-content: space-between; gap: 1rem; padding: 0.25rem 0; }
+  .row b { font-weight: 600; }
+  .row span { word-break: break-all; text-align: right; }
+  button { font-size: 1rem; padding: 0.6rem 1.2rem; margin-right: 0.5rem; cursor: pointer; }
+  #status { color: #555; }
+  .warn { color: #7a3b00; }
+</style>
+</head>
+<body>
+<h1>Agent Wallet Approval</h1>
+<p id="status">Waiting for a signing request from the parent page&hellip;</p>
+<div class="card" id="details" hidden>
+  <div class="row"><b>Sender</b><span id="f-sender"></span></div>
+  <div class="row"><b>Recipient</b><span id="f-recipient"></span></div>
+  <div class="row"><b>Amount</b><span id="f-amount"></span></div>
+  <div class="row"><b>Sponsor (fee payer)</b><span id="f-sponsor"></span></div>
+  <div class="row"><b>Expires (unix)</b><span id="f-expiry"></span></div>
+  <div class="row"><b>Energy (NRG)</b><span id="f-energy"></span></div>
+  <div class="row"><b>Request</b><span id="f-request"></span></div>
+  <p class="warn">Approving signs this transaction with the agent wallet. Nothing is
+  broadcast from this page — the signed transaction goes back to the parent
+  page, which decides what to do with it.</p>
+  <button id="approve" type="button">Approve &amp; sign</button>
+  <button id="reject" type="button">Reject</button>
+</div>
+<p><small>No credentials, no keys — the wallet signs server-side, next to the
+encrypted vault, only after you approve here. This page never shows, logs, or
+sends any private key or recovery phrase.</small></p>
+<script src="./agent-wallet-context.js"></script>
+</body>
+</html>

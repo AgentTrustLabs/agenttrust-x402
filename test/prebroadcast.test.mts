@@ -44,7 +44,7 @@ const SENDER = '4dWn8miA4PB7qE7mQpAPtG71JNWz5BBsNJPuq98znRF5evZg4d';
 const PREBROADCAST_SPONSOR = '3xRV448QMiTDyeAdiS9FfzZLWFUnKqTJZ2bx2aNd44zksrSxUK';
 // The fixture's sponsor must match the mock signer's policy sponsor, or the wire
 // converter refuses with `wrong_sponsor` before the signer is ever reached.
-const SPONSOR = '3mockSponsorPlaceholderNotARealAccountAddress0000';
+const SPONSOR = '4Ju56oebykdFXWwxmQfzUeEdHu9hJdYb4NJUX6tRRQCPybaitZ';
 const SERVER = new URL('../services/facilitator/dist/server.js', import.meta.url).pathname;
 
 const NOW = Math.floor(Date.now() / 1000);
@@ -57,7 +57,7 @@ function ws() {
 function fixture(over: Record<string, unknown> = {}) {
   const reqs = {
     scheme: 'exact', network: CAIP2, asset: 'CCD', amount: '250000', payTo: PAY_TO,
-    maxTimeoutSeconds: 300, extra: { feePayer: '3mockSponsorPlaceholderNotARealAccountAddress0000' },
+    maxTimeoutSeconds: 300, extra: { feePayer: '4Ju56oebykdFXWwxmQfzUeEdHu9hJdYb4NJUX6tRRQCPybaitZ' },
     ...(over.requirements as object ?? {}),
   };
   return {

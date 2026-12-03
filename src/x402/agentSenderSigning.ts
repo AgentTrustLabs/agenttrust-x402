@@ -46,6 +46,10 @@ import { ConcordiumGRPCNodeClient, credentials } from '@concordium/web-sdk/nodej
 import type { PaymentRequirements } from '@x402/core/types';
 import { CCD_TESTNET_CAIP2, MAX_EXPIRY_OFFSET_SECONDS } from '../payments/x402.js';
 import {
+  exceedsSinglePaymentCeiling,
+  resolveMaxSinglePaymentMicroCcd,
+} from '../payments/paymentLimits.js';
+import {
   validateSenderTransaction,
   SIMPLE_TRANSFER_BASE_COST,
   DEFAULT_MAX_TOTAL_ENERGY,
@@ -121,9 +125,24 @@ export function paymentReadinessReason(missing: string[]): string {
  * `AgenticWalletManager` (see `agentWalletsPort`); the builder never touches a
  * key store, a database, or a key file itself.
  */
+/**
+ * Agent-keyed wallet lookup result. Fails closed on 0 rows
+ * (`wallet_not_found`) and on >1 row (`ambiguous_wallet`): two wallets
+ * for one agent are schema-legal, so the lookup must never silently
+ * pick the first/oldest row.
+ */
+export type AgentWalletLookup =
+  | { ok: true; wallet: AgentWalletRecord }
+  | { ok: false; reason: 'wallet_not_found' | 'ambiguous_wallet' };
+
 export interface AgentWalletSignerPort {
-  /** Resolve the agent wallet for (owner, agent, network). Null when absent. */
-  findWallet(ownerWalletAddress: string, agentId: string, network: string): AgentWalletRecord | null;
+  /**
+   * Resolve the agent wallet for (agent, network) — keyed by the stable
+   * agent id, never by a presented account. The presented account is
+   * validated against the resolved wallet's owner by the caller
+   * (`owner_mismatch`), not by this lookup.
+   */
+  findWallet(agentId: string, network: string): AgentWalletLookup;
   /**
    * Payment readiness for the wallet. The builder
    * refuses a not-ready wallet before any nonce fetch or signing. Optional
@@ -154,11 +173,10 @@ export interface AgentWalletSignerPort {
 /** Adapt a real `AgenticWalletManager` to the port. Type-only dependency on the manager. */
 export function agentWalletsPort(manager: AgenticWalletManager): AgentWalletSignerPort {
   return {
-    findWallet(ownerWalletAddress, agentId, network) {
-      const w = manager
-        .listByOwner(ownerWalletAddress)
-        .find((r) => r.agentId === agentId && r.network === network);
-      return w ?? null;
+    findWallet(agentId, network) {
+      const found = manager.findByAgent(agentId, network);
+      if (!found.ok) return { ok: false as const, reason: found.reason };
+      return { ok: true as const, wallet: found.wallet };
     },
     getPaymentReadiness(walletId, opts) {
       // Delegates to `AgenticWalletManager.getPaymentReadiness`.
@@ -270,6 +288,13 @@ export function createGrpcNonceProvider(opts: GrpcNonceProviderOptions = {}): Ag
 
 export interface AgentPaymentIdentity {
   agentId: string;
+  /**
+   * The presented account: the caller claims to be the wallet's
+   * provisioning authorizer. It is NOT a lookup key — the wallet is
+   * resolved by agent id and this value must equal the resolved
+   * wallet's owner (`owner_mismatch` otherwise). It is also never the
+   * payment sender; the sender is the wallet's `accountAddress`.
+   */
   ownerWalletAddress: string;
   network: string;
   /** Request context bound into the audit trail (e.g. resource URL). */
@@ -309,6 +334,25 @@ export type AgentPaymentBuildResult =
     }
   | { ok: false; reason: string };
 
+/**
+ * Recognise the rich build result of the real agent payment factory
+ * (`{ ok, payload, walletId, sender }` / `{ ok: false, reason }`).
+ * Anything else is a plain inner payload, used as-is: one-argument
+ * factories (structural doubles) return the payload directly and carry
+ * no `ok` field. Both payment executors use this one recognition so a
+ * factory refusal is never mistaken for a signed payload.
+ */
+export function asAgentPaymentBuildResult(value: unknown): AgentPaymentBuildResult | null {
+  if (!value || typeof value !== 'object') return null;
+  const v = value as Record<string, unknown>;
+  if (typeof v['ok'] !== 'boolean') return null;
+  if (v['ok'] === false) {
+    return typeof v['reason'] === 'string' ? (v as unknown as AgentPaymentBuildResult) : null;
+  }
+  if (v['payload'] === undefined || typeof v['walletId'] !== 'string') return null;
+  return v as unknown as AgentPaymentBuildResult;
+}
+
 /** The agent payment builder: requirements + agent identity → signed payload (or a named refusal). */
 export interface AgentPaymentPayloadFactory {
   (requirements: PaymentRequirements, agent: AgentPaymentIdentity): Promise<AgentPaymentBuildResult>;
@@ -334,13 +378,18 @@ export function createAgentPaymentPayloadFactory(deps: AgentPaymentFactoryDeps):
   const factory = ((requirements: PaymentRequirements, agent: AgentPaymentIdentity) =>
     buildAgentPaymentPayload(requirements, agent, deps)) as AgentPaymentPayloadFactory;
   factory.getPaymentReadiness = async (agent, opts) => {
-    let wallet: AgentWalletRecord | null;
+    let found: AgentWalletLookup;
     try {
-      wallet = deps.wallets.findWallet(agent.ownerWalletAddress, agent.agentId, agent.network);
+      found = deps.wallets.findWallet(agent.agentId, agent.network);
     } catch {
       return notReadyReadiness(['readiness_unavailable'], null);
     }
-    if (!wallet) return null;
+    // No wallet → null (the caller reports `wallet_not_found`). An
+    // ambiguous mapping has no single wallet to assess → not ready.
+    if (!found.ok) {
+      return found.reason === 'ambiguous_wallet' ? notReadyReadiness(['readiness_unavailable'], null) : null;
+    }
+    const wallet = found.wallet;
     const portReadiness = deps.wallets.getPaymentReadiness;
     if (typeof portReadiness !== 'function') {
       return notReadyReadiness(['readiness_unavailable'], wallet.accountAddress);
@@ -418,10 +467,18 @@ function energyToBigint(value: unknown): bigint | null {
 /**
  * Validate an x402 requirement for an agent payment. Returns an error reason,
  * or null when the requirement may be built. Pure function — no signing, no I/O.
+ *
+ * Besides the structural checks, the single-payment ceiling applies: an
+ * amount above the ceiling is refused here, before any wallet lookup,
+ * nonce fetch, or signing. `ceiling` overrides the operator-configured
+ * value (tests pass it explicitly); otherwise the configured ceiling is
+ * resolved on every call. A malformed ceiling configuration refuses the
+ * payment instead of paying under a misread limit.
  */
 export function validateAgentRequirement(
   requirements: unknown,
   agentNetwork: string,
+  ceiling?: bigint,
 ): string | null {
   if (!isPlainObject(requirements)) return 'malformed_requirement';
   if (requirements['scheme'] !== 'exact') return 'wrong_scheme';
@@ -437,6 +494,13 @@ export function validateAgentRequirement(
   } catch {
     return 'invalid_amount';
   }
+  let effectiveCeiling: bigint;
+  try {
+    effectiveCeiling = ceiling ?? resolveMaxSinglePaymentMicroCcd();
+  } catch {
+    return 'amount_ceiling_misconfigured';
+  }
+  if (exceedsSinglePaymentCeiling(amount, effectiveCeiling)) return 'amount_ceiling_exceeded';
   if (!isValidAddress(requirements['payTo'])) return 'invalid_payto';
   const timeout = requirements['maxTimeoutSeconds'];
   if (typeof timeout !== 'number' || !Number.isSafeInteger(timeout) || timeout <= 0) {
@@ -451,17 +515,42 @@ export function validateAgentRequirement(
 
 // ─── the builder ───────────────────────────────────────────────────────────
 
+export interface UnsignedAgentPayment {
+  /** The unsigned V1 sponsored transaction JSON (sponsor slot empty, sender slot empty). */
+  txJson: Record<string, unknown>;
+  /** Hex signing digest the agent signs (the pre-finalized digest). */
+  digest: string;
+  /** SDK-recomputed total energy (NRG) of the transaction. */
+  energy: bigint;
+  /** Node-supplied sender account nonce. */
+  nonce: number;
+  /** Unix-seconds expiry of the transaction. */
+  expiry: number;
+  /** The agent wallet's on-chain account (the sender). */
+  sender: string;
+  walletId: string;
+}
+
+export type UnsignedAgentPaymentResult =
+  | ({ ok: true } & UnsignedAgentPayment)
+  | { ok: false; reason: string };
+
 /**
- * Build and sign a V1 sponsored transaction for an exact x402 requirement,
- * with the dedicated agent wallet as sender.
+ * Build the unsigned V1 sponsored transaction for an exact x402 requirement,
+ * with the dedicated agent wallet as sender — steps 1–5 of
+ * `buildAgentPaymentPayload`, without step 6 (signing). Nothing is signed
+ * here: the caller signs the returned digest through its own approval
+ * path (the embedded-wallet approval page) and assembles the signed
+ * transaction from the same `txJson`. The digest commits to the exact
+ * transaction being signed, so a signature produced for this digest is
+ * the signature the facilitator's sender verifier checks.
  *
- * Order (fail-closed at every step, nothing is signed on any failure):
+ * Order (fail-closed at every step, no nonce is fetched for a refused payment):
  *   1. requirement validation (scheme/network/asset/amount/payTo/timeout/feePayer)
  *   2. agent wallet resolution + funding/lifecycle gates
  *   2b. payment-readiness gate: the 10-condition
  *       `getPaymentReadiness` result must be `ready` — BEFORE any nonce
- *       fetch, transaction build, or signing, so a not-ready wallet costs
- *       no node call and no signature. The intended amount is passed
+ *       fetch or transaction build. The intended amount is passed
  *       through, so funded + policy caps are amount-precise.
  *   3. nonce fetch from the node (a failure fails closed, never a guessed nonce)
  *   4. transaction construction + `validateSenderTransaction` (same checks as the
@@ -469,18 +558,15 @@ export function validateAgentRequirement(
  *   5. digest + total-energy computation with the same SDK calls
  *      `localSenderSigning.ts` uses (`signableFromJSON` → `preFinalized` →
  *      `AccountTransactionV1.signDigest`; `getEnergyCost`)
- *   6. sender-part signing through `wallets.signDigest` (which runs its own
- *      binding + permission checks; the caller's permission gate must already
- *      have run before this builder is called)
  *
  * Returns `{ ok: false, reason }` on any refusal. Never throws for a refused
  * payment.
  */
-export async function buildAgentPaymentPayload(
+export async function buildUnsignedAgentPayment(
   requirements: PaymentRequirements,
   agent: AgentPaymentIdentity,
   deps: AgentPaymentFactoryDeps,
-): Promise<AgentPaymentBuildResult> {
+): Promise<UnsignedAgentPaymentResult> {
   // 1. requirement validation
   const invalidReq = validateAgentRequirement(requirements, agent.network);
   if (invalidReq !== null) return { ok: false, reason: invalidReq };
@@ -490,14 +576,23 @@ export async function buildAgentPaymentPayload(
   const maxTimeoutSeconds = req['maxTimeoutSeconds'] as number;
   const feePayer = (req['extra'] as Record<string, unknown>)['feePayer'] as string;
 
-  // 2. agent wallet resolution + funding/lifecycle gates
-  let wallet: AgentWalletRecord | null;
+  // 2. agent wallet resolution + funding/lifecycle gates. The wallet is
+  // resolved by agent id alone; the presented account is then validated
+  // against the resolved wallet's owner — the pairing's challenge signer
+  // and the provisioning authorizer are different roles and must never
+  // be equated. A presenter who is not the authorizer fails closed here,
+  // before any nonce fetch, transaction build, or signing.
+  let found: AgentWalletLookup;
   try {
-    wallet = deps.wallets.findWallet(agent.ownerWalletAddress, agent.agentId, agent.network);
+    found = deps.wallets.findWallet(agent.agentId, agent.network);
   } catch (e) {
     return { ok: false, reason: `wallet_lookup_failed: ${(e as Error)?.message ?? e}` };
   }
-  if (!wallet) return { ok: false, reason: 'wallet_not_found' };
+  if (!found.ok) return { ok: false, reason: found.reason };
+  const wallet = found.wallet;
+  if (wallet.ownerWalletAddress !== agent.ownerWalletAddress) {
+    return { ok: false, reason: 'owner_mismatch' };
+  }
   if (wallet.accountAddress === null) return { ok: false, reason: 'wallet_not_funded' };
   if (wallet.status === 'revoked') return { ok: false, reason: 'wallet_revoked' };
   if (wallet.status === 'paused') return { ok: false, reason: 'wallet_paused' };
@@ -599,13 +694,48 @@ export async function buildAgentPaymentPayload(
     return { ok: false, reason: `invalid_transaction: cannot compute signing digest: ${(e as Error)?.message ?? e}` };
   }
 
+  return {
+    ok: true,
+    txJson,
+    digest: digestHex,
+    energy,
+    nonce,
+    expiry,
+    sender,
+    walletId: wallet.walletId,
+  };
+}
+
+/**
+ * Build and sign a V1 sponsored transaction for an exact x402 requirement,
+ * with the dedicated agent wallet as sender.
+ *
+ * This is `buildUnsignedAgentPayment` (steps 1–5: requirement, wallet,
+ * readiness, nonce, transaction, digest, energy) plus step 6: sender-part
+ * signing through `wallets.signDigest` (which runs its own binding +
+ * permission checks; the caller's permission gate must already have run
+ * before this builder is called). Returns `{ ok: false, reason }` on any
+ * refusal. Never throws for a refused payment.
+ */
+export async function buildAgentPaymentPayload(
+  requirements: PaymentRequirements,
+  agent: AgentPaymentIdentity,
+  deps: AgentPaymentFactoryDeps,
+): Promise<AgentPaymentBuildResult> {
+  const unsigned = await buildUnsignedAgentPayment(requirements, agent, deps);
+  if (!unsigned.ok) return unsigned;
+  const { txJson, digest: digestHex, energy, nonce, expiry, sender } = unsigned;
+  const req = requirements as unknown as Record<string, unknown>;
+  const payTo = req['payTo'] as string;
+  const amount = req['amount'] as string;
+
   // 6. sender-part signing only, through the agent wallet's signDigest boundary.
   // signDigest runs its own binding + permission checks; the caller's permission
   // gate (pipeline) must already have run before this builder is called.
   let signed: { ok: true; signature: { 0: { 0: string } }; publicKeyHex: string } | { ok: false; reason: string };
   try {
     signed = deps.wallets.signDigest({
-      walletId: wallet.walletId,
+      walletId: unsigned.walletId,
       agentId: agent.agentId,
       ownerWalletAddress: agent.ownerWalletAddress,
       network: agent.network,
@@ -629,7 +759,7 @@ export async function buildAgentPaymentPayload(
     energy,
     digest: digestHex,
     sender,
-    walletId: wallet.walletId,
+    walletId: unsigned.walletId,
     nonce,
     expiry,
   };

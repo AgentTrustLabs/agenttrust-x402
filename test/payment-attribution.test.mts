@@ -43,10 +43,10 @@ function payloadFixture(over: Record<string, unknown> = {}) {
     scheme: 'exact',
     network: CAIP2,
     asset: 'CCD',
-    amount: '250000',
+    amount: '1',
     payTo: PAY_TO,
     maxTimeoutSeconds: 300,
-    extra: { feePayer: '3mockSponsorPlaceholderNotARealAccountAddress0000' },
+    extra: { feePayer: '4Ju56oebykdFXWwxmQfzUeEdHu9hJdYb4NJUX6tRRQCPybaitZ' },
   };
   return {
     x402Version: 2,
@@ -60,9 +60,9 @@ function payloadFixture(over: Record<string, unknown> = {}) {
           nonce: (over.nonce as number) ?? 7,
           expiry: (over.expiry as number) ?? ((over.nowSec as number) ?? NOW) + 200,
           numSignatures: 1,
-          sponsor: { address: '3mockSponsorPlaceholderNotARealAccountAddress0000', numSignatures: 0 },
+          sponsor: { address: '4Ju56oebykdFXWwxmQfzUeEdHu9hJdYb4NJUX6tRRQCPybaitZ', numSignatures: 0 },
         },
-        payload: { type: 'transfer', toAddress: PAY_TO, amount: '250000' },
+        payload: { type: 'transfer', toAddress: PAY_TO, amount: '1' },
         signatures: { sender: { 0: { 0: '00' } }, sponsor: {} },
       },
     },
@@ -247,7 +247,7 @@ test('08. HTTP settle with attribution is listed, filtered, and detailed consist
     const item = list.payments[0]!;
     eq(item['agentId'], 'agent-1', 'list agent');
     eq(item['walletId'], 'w-1', 'list wallet');
-    eq(item['amount'], '250000', 'list amount');
+    eq(item['amount'], '1', 'list amount');
     eq(item['payTo'], PAY_TO, 'list payTo (provider)');
     eq(item['network'], CAIP2, 'list network');
     ok(typeof item['transactionHash'] === 'string' && (item['transactionHash'] as string).length === 64, 'list tx hash');
@@ -276,7 +276,7 @@ test('08. HTTP settle with attribution is listed, filtered, and detailed consist
     eq(detail['transactionHash'], item['transactionHash'], 'detail hash matches list');
     eq(detail['agentId'], 'agent-1', 'detail agent matches list');
     eq(detail['walletId'], 'w-1', 'detail wallet matches list');
-    eq((detail['requirements'] as Record<string, unknown>)['amount'], '250000', 'detail amount matches list');
+    eq((detail['requirements'] as Record<string, unknown>)['amount'], '1', 'detail amount matches list');
     eq((detail['requirements'] as Record<string, unknown>)['payTo'], PAY_TO, 'detail payTo matches list');
     // Honest states: the detail's `finalized` flag follows the STORED state
     // and never gets ahead of it. (In mock mode the mock signer reports
@@ -339,7 +339,7 @@ test('11. authorizePayment passes attribution to facilitator.settle, and omits i
   };
   const requirements = buildPaymentRequirements({
     payTo: PAY_TO,
-    amountMicroCcd: '250000',
+    amountMicroCcd: '1',
     maxTimeoutSeconds: 300,
     resourceUrl: 'agenttrust://resource/1004',
     network: CAIP2,

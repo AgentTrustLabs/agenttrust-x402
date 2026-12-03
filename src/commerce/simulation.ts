@@ -35,6 +35,10 @@ export function mockFacilitator(mode: FacilitatorMode): ConsumerFacilitator & { 
   };
   return {
     calls,
+    // This facilitator never touches a chain. Callers must treat its
+    // settlements as simulated: no spending is recorded from them and
+    // no receipt carries an explorer URL for the derived hash.
+    simulated: true,
     async verify(payload: PaymentPayload) {
       calls.push('verify');
       if (mode === 'reject') {
@@ -46,7 +50,7 @@ export function mockFacilitator(mode: FacilitatorMode): ConsumerFacilitator & { 
       }
       return { isValid: true, payer: signed?.header?.sender };
     },
-    async settle(_p: PaymentPayload, r: PaymentRequirements) {
+    async settle(p: PaymentPayload, r: PaymentRequirements) {
       calls.push('settle');
       if (mode === 'settle-fail') {
         return { success: false, transaction: '', network: r.network, errorReason: 'insufficient_funds' };
@@ -54,7 +58,12 @@ export function mockFacilitator(mode: FacilitatorMode): ConsumerFacilitator & { 
       if (mode === 'settle-nohash') {
         return { success: true, transaction: '', network: r.network };
       }
-      return { success: true, transaction: fakeTx(r), network: r.network, payer: r.payTo };
+      // The payer is the transaction's sender, never the recipient: a
+      // payload with no signed sender names no payer at all, so the
+      // receipt omits it instead of falling back to the recipient.
+      const sender = (p.payload as any)?.signedTransaction?.header?.sender;
+      const payer = typeof sender === 'string' && sender.length > 0 ? sender : undefined;
+      return { success: true, transaction: fakeTx(r), network: r.network, ...(payer ? { payer } : {}) };
     },
     async getSupported() {
       return { kinds: [{ x402Version: X402_VERSION, scheme: 'exact', network: CCD_TESTNET_CAIP2 }] };

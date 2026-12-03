@@ -414,7 +414,7 @@ test('12. commerce.simulate never settles, through the official client', async (
   try {
     const res = await client.callTool({
       name: 'commerce.simulate',
-      arguments: { token_id: 1004, network: 'testnet', amount_micro_ccd: '1000' },
+      arguments: { token_id: 1004, network: 'testnet', amount_micro_ccd: '1' },
     });
     eq(res.isError, undefined, 'a simulation is a successful result');
     const body = JSON.parse(res.content[0].text);

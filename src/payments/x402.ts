@@ -25,6 +25,11 @@ import type {
   VerifyResponse,
 } from '@x402/core/types';
 
+import {
+  exceedsSinglePaymentCeiling,
+  resolveMaxSinglePaymentMicroCcd,
+} from './paymentLimits.js';
+
 /** Minimal facilitator surface required by the resource server. */
 export interface ConsumerFacilitator {
   verify(payload: PaymentPayload, requirements: PaymentRequirements): Promise<VerifyResponse>;
@@ -40,6 +45,13 @@ export interface ConsumerFacilitator {
     requirements: PaymentRequirements,
     opts?: { attribution?: PaymentAttribution },
   ): Promise<SettleResponse>;
+  /**
+   * True when this facilitator never touches a chain: `verify` checks
+   * structure only and `settle` derives a deterministic hash locally.
+   * Callers must not record spending or present a receipt as a live
+   * settlement from it. Absent (or false) means a real facilitator.
+   */
+  simulated?: boolean;
   getSupported(): Promise<{
     kinds: { x402Version: number; scheme: string; network: string; extra?: Record<string, unknown> }[];
     extensions?: string[];
@@ -122,8 +134,10 @@ export interface PaymentReceipt {
   asset: string;
   payTo: string;
   settledAt: string;
-  /** Explorer URL for the settlement transaction, when derivable. */
+  /** Explorer URL for the settlement transaction, when derivable. Never present on a simulated receipt. */
   explorerUrl?: string;
+  /** True when the settlement was simulated (no chain transaction). Never a live settlement. */
+  simulated?: boolean;
   errorReason?: string;
   errorMessage?: string;
   /** Free-form audit metadata (e.g. agent identity). Never required for protocol correctness. */
@@ -322,6 +336,14 @@ export interface AccessDecision {
   granted: boolean;
   receipt: PaymentReceipt | null;
   reason: string;
+  /**
+   * True when the facilitator that settled declares itself simulated
+   * (no chain transaction exists). Mirrors `receipt.simulated` so a
+   * caller can tell a simulated settle from a live one without
+   * parsing `reason`. `granted` never means chain-final: it only
+   * means the facilitator settle succeeded and returned a hash.
+   */
+  simulated?: boolean;
   /** Facilitor responses kept verbatim for auditability. */
   verify?: VerifyResponse;
   settle?: SettleResponse;
@@ -331,6 +353,14 @@ export interface AccessDecision {
  * Full paid-access gate: preflight → facilitator verify → facilitator settle →
  * receipt. Access is granted only when settlement reports success AND returns a
  * transaction hash. Any failure path returns granted=false.
+ *
+ * `granted` is a settle outcome, not a finality claim: it means the
+ * facilitator accepted the settlement, which a simulated facilitator
+ * does without touching a chain. A simulated settle grants with
+ * reason `'settled_simulated'` and `simulated: true`; only a live
+ * settle grants with reason `'settled'`. No caller may treat
+ * `granted` as proof the payment is on chain — that needs an
+ * independent chain read of the receipt hash.
  *
  * `settle` is a separate flag so a verify-only dry run is possible without ever
  * invoking the settlement interface.
@@ -363,6 +393,22 @@ export async function authorizePayment(opts: {
   onSettleFail?: (reservationId: string) => void;
   /** Called when settlement outcome is ambiguous (capacity retained). */
   onAmbiguous?: (reservationId: string) => void;
+  /**
+   * Optional ceiling override (microCCD) for tests. Otherwise the
+   * operator-configured ceiling applies. A malformed configuration
+   * refuses the payment.
+   */
+  ceiling?: bigint;
+  /**
+   * Optional re-check consulted immediately before the settle HTTP
+   * call — after verify, before any settlement is issued. Return
+   * `{ ok: false, reason }` to refuse: the reservation is released
+   * (nothing settled) and the payment is not granted. Use it to close
+   * the in-flight window between the synchronous authorization check
+   * and the settle call (e.g. a pairing revoked while verify was
+   * awaited). A throwing check counts as a refusal.
+   */
+  preSettleCheck?: () => { ok: true } | { ok: false; reason: string };
 }): Promise<AccessDecision> {
   const { facilitator, paymentPayload, requirements } = opts;
 
@@ -377,6 +423,12 @@ export async function authorizePayment(opts: {
       nowSeconds: now,
     });
     if (!pc.ok) {
+      // A pre-made reservation is released here, like every other
+      // pre-settle refusal below: the caller handed it over for this
+      // payment attempt, and the attempt is over. The permission check
+      // itself returns no reservation on refusal, so nothing it made is
+      // left behind either.
+      if (reservationId && opts.onSettleFail) opts.onSettleFail(reservationId);
       return { granted: false, receipt: null, reason: `permission: ${pc.reason}` };
     }
     if (pc.reservationId) reservationId = pc.reservationId;
@@ -390,6 +442,28 @@ export async function authorizePayment(opts: {
     return { granted: false, receipt: null, reason: `preflight: ${pre.reason}` };
   }
   const payload = paymentPayload as PaymentPayload;
+
+  // Defense in depth: the single-payment ceiling applies here too, so a
+  // caller that skips the requirement-validation and challenge-parse
+  // layers still cannot settle an over-ceiling payment. This runs after
+  // preflight (an amount-mismatched payload keeps its preflight reason)
+  // and before any facilitator contact. A malformed ceiling
+  // configuration refuses the payment.
+  let effectiveCeiling: bigint;
+  try {
+    effectiveCeiling = opts.ceiling ?? resolveMaxSinglePaymentMicroCcd();
+  } catch {
+    if (reservationId && opts.onSettleFail) opts.onSettleFail(reservationId);
+    return { granted: false, receipt: null, reason: 'amount_ceiling_misconfigured' };
+  }
+  if (exceedsSinglePaymentCeiling(requirements.amount, effectiveCeiling)) {
+    if (reservationId && opts.onSettleFail) opts.onSettleFail(reservationId);
+    return {
+      granted: false,
+      receipt: null,
+      reason: `amount ceiling exceeded: ${requirements.amount} microCCD exceeds the ${effectiveCeiling} microCCD single-payment ceiling`,
+    };
+  }
 
   let verify: VerifyResponse;
   try {
@@ -417,6 +491,28 @@ export async function authorizePayment(opts: {
       reason: 'verified only — settlement not requested',
       verify,
     };
+  }
+
+  // Re-check authorization at the last moment before settlement is
+  // issued: authorization may have been withdrawn while verify was
+  // awaited. A refusal here releases the reservation — verify does not
+  // settle, so nothing can have landed.
+  if (opts.preSettleCheck) {
+    let preSettle: { ok: true } | { ok: false; reason: string };
+    try {
+      preSettle = opts.preSettleCheck();
+    } catch (e) {
+      preSettle = { ok: false, reason: `pre-settle check threw: ${(e as Error).message}` };
+    }
+    if (!preSettle.ok) {
+      if (reservationId && opts.onSettleFail) opts.onSettleFail(reservationId);
+      return {
+        granted: false,
+        receipt: null,
+        reason: `pre-settle authorization refused: ${preSettle.reason}`,
+        verify,
+      };
+    }
   }
 
   let settle: SettleResponse;
@@ -461,12 +557,24 @@ export async function authorizePayment(opts: {
     };
   }
 
-  // Success: capacity becomes recorded spending.
-  if (reservationId && opts.onSettleSuccess) opts.onSettleSuccess(reservationId);
+  // Success: capacity becomes recorded spending — but only when the
+  // settlement is real. A facilitator that declares itself simulated
+  // never touched a chain, so its "success" must not record spending:
+  // the reservation is retained (capacity stays held) until a chain
+  // read confirms the payment, and the receipt is marked simulated
+  // with no explorer URL. The reason names the simulated case
+  // explicitly so a simulated grant can never be read as a final
+  // settlement from `granted` + `reason` alone.
+  const simulated = opts.facilitator.simulated === true;
+  if (reservationId) {
+    if (simulated && opts.onAmbiguous) opts.onAmbiguous(reservationId);
+    else if (!simulated && opts.onSettleSuccess) opts.onSettleSuccess(reservationId);
+  }
   return {
     granted: true,
-    receipt: buildReceipt(settle, requirements, opts.audit),
-    reason: 'settled',
+    receipt: buildReceipt(settle, requirements, opts.audit, { simulated }),
+    reason: simulated ? 'settled_simulated' : 'settled',
+    simulated,
     verify,
     settle,
   };
@@ -477,7 +585,14 @@ export function buildReceipt(
   settle: SettleResponse,
   requirements: PaymentRequirements,
   audit?: Record<string, unknown>,
+  opts?: { simulated?: boolean },
 ): PaymentReceipt {
+  const simulated = opts?.simulated === true;
+  // A simulated settlement has no chain transaction: never attach an
+  // explorer URL to its hash (the URL would point at a transaction
+  // that does not exist), and mark the receipt so no caller can read
+  // it as a live settlement.
+  const explorer = simulated ? undefined : explorerUrl(settle.network, settle.transaction);
   return {
     success: settle.success,
     transaction: settle.transaction,
@@ -487,9 +602,8 @@ export function buildReceipt(
     asset: requirements.asset,
     payTo: requirements.payTo,
     settledAt: new Date().toISOString(),
-    ...(explorerUrl(settle.network, settle.transaction)
-      ? { explorerUrl: explorerUrl(settle.network, settle.transaction)! }
-      : {}),
+    ...(simulated ? { simulated: true } : {}),
+    ...(explorer ? { explorerUrl: explorer } : {}),
     ...(audit ? { audit } : {}),
   };
 }

@@ -12,7 +12,7 @@
  */
 
 import type { PaymentRequirements } from '@x402/core/types';
-import { CCD_TESTNET_CAIP2, X402_VERSION, CCD_ASSET } from '../payments/x402.js';
+import { CCD_TESTNET_CAIP2, X402_VERSION, CCD_ASSET, isConcordiumAccount } from '../payments/x402.js';
 
 // ─── capability discovery ────────────────────────────────────────────────
 
@@ -148,7 +148,8 @@ export interface Compatibility {
     | 'NO_CCD_NETWORK'
     | 'NO_EXACT_SCHEME'
     | 'WRONG_X402_VERSION'
-    | 'NO_FEE_PAYER';
+    | 'NO_FEE_PAYER'
+    | 'INVALID_FEE_PAYER';
   reason: string;
   /** The matching kind, when usable. */
   kind?: SupportedKind;
@@ -226,6 +227,17 @@ export function classifyCompatibility(
       usable: false,
       code: 'NO_FEE_PAYER',
       reason: 'facilitator does not announce a sponsor address in extra.feePayer',
+      kind: exactV2,
+      networks,
+      schemesOnNetwork,
+    };
+  }
+
+  if (!isConcordiumAccount(feePayer)) {
+    return {
+      usable: false,
+      code: 'INVALID_FEE_PAYER',
+      reason: `facilitator announces a malformed sponsor address in extra.feePayer: ${feePayer}`,
       kind: exactV2,
       networks,
       schemesOnNetwork,

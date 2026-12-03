@@ -391,6 +391,17 @@ export class PairingStore {
     return this.backend.listPairings(agentId);
   }
 
+  /**
+   * The ACTIVE ('paired') record for (agent, network), if any. At most
+   * one can exist: the partial unique index `ux_pairings_active_agent`
+   * guarantees it. This is the pairing predicate the payment paths use:
+   * existence of an active pairing — never an equality between the
+   * pairing's challenge signer and the provisioning authorizer.
+   */
+  findPaired(agentId: string, network: string): PairingRecord | undefined {
+    return this.backend.findPaired(agentId, network);
+  }
+
   /** Revoke an existing pairing. Idempotent. */
   revoke(pairingId: string): boolean {
     const p = this.backend.getPairing(pairingId);

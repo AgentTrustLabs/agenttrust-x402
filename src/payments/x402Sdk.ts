@@ -41,6 +41,14 @@ export interface HttpFacilitatorOptions {
   url: string;
   timeoutMs?: number;
   headers?: Record<string, string>;
+  /**
+   * Dedicated attribution token (plaintext, supplied by the caller from
+   * explicit config). Sent as a Bearer token ONLY on /settle, and ONLY
+   * when the settle carries attribution. It is never sent to /verify,
+   * /supported, or the read endpoints, and never logged. Absent =>
+   * settlements still proceed, but unattributed.
+   */
+  attributionToken?: string;
 }
 
 export function createHttpFacilitator(opts: HttpFacilitatorOptions): ConsumerFacilitator {
@@ -48,14 +56,17 @@ export function createHttpFacilitator(opts: HttpFacilitatorOptions): ConsumerFac
   const base = opts.url.replace(/\/+$/, '');
   const timeoutMs = opts.timeoutMs ?? 15_000;
   const headers = { 'content-type': 'application/json', ...(opts.headers ?? {}) };
+  // Captured here: the settle method's own `opts` parameter shadows the
+  // outer options, so the token must be read before the object is built.
+  const attributionToken = opts.attributionToken;
 
-  const post = async <T>(path: string, body: unknown): Promise<T> => {
+  const post = async <T>(path: string, body: unknown, extraHeaders?: Record<string, string>): Promise<T> => {
     const ac = new AbortController();
     const timer = setTimeout(() => ac.abort(), timeoutMs);
     try {
       const res = await fetch(`${base}${path}`, {
         method: 'POST',
-        headers,
+        headers: { ...headers, ...(extraHeaders ?? {}) },
         body: JSON.stringify(body),
         signal: ac.signal,
       });
@@ -79,16 +90,27 @@ export function createHttpFacilitator(opts: HttpFacilitatorOptions): ConsumerFac
       // Attribution rides as top-level `agentId` / `walletId` fields on the
       // settle envelope, which the facilitator core parses and validates.
       // Included ONLY when present: without attribution the body is
-      // byte-identical to the historical envelope. The facilitator records
-      // the attribution from the body as presented; it is metadata, not
-      // authorization, and no token is required to record it.
-      return post('/settle', {
-        x402Version: 2,
-        paymentPayload,
-        paymentRequirements: requirements,
-        ...(opts?.attribution?.agentId !== undefined ? { agentId: opts.attribution.agentId } : {}),
-        ...(opts?.attribution?.walletId !== undefined ? { walletId: opts.attribution.walletId } : {}),
-      });
+      // byte-identical to the historical envelope.
+      //
+      // The dedicated attribution token is sent ONLY on this request, and
+      // ONLY when attribution is actually being submitted. Without a token
+      // (or without attribution) the settle proceeds exactly as before —
+      // the facilitator strips untrusted attribution and settles normally.
+      const attributionHeaders =
+        opts?.attribution && attributionToken
+          ? { Authorization: `Bearer ${attributionToken}` }
+          : undefined;
+      return post(
+        '/settle',
+        {
+          x402Version: 2,
+          paymentPayload,
+          paymentRequirements: requirements,
+          ...(opts?.attribution?.agentId !== undefined ? { agentId: opts.attribution.agentId } : {}),
+          ...(opts?.attribution?.walletId !== undefined ? { walletId: opts.attribution.walletId } : {}),
+        },
+        attributionHeaders,
+      );
     },
     async getSupported() {
       const ac = new AbortController();

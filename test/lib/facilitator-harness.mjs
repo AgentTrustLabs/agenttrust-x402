@@ -55,7 +55,7 @@ export function payloadFixture(over = {}) {
     amount: '250000',
     payTo: PAY_TO,
     maxTimeoutSeconds: 300,
-    extra: { feePayer: '3mockSponsorPlaceholderNotARealAccountAddress0000' },
+    extra: { feePayer: '4Ju56oebykdFXWwxmQfzUeEdHu9hJdYb4NJUX6tRRQCPybaitZ' },
     ...(over.requirements ?? {}),
   };
   return {
@@ -70,7 +70,7 @@ export function payloadFixture(over = {}) {
           nonce: over.signedOver?.nonce ?? 7,
           expiry: over.expiry ?? nowSec + 200,
           numSignatures: 1,
-          sponsor: { address: '3mockSponsorPlaceholderNotARealAccountAddress0000', numSignatures: 0 },
+          sponsor: { address: '4Ju56oebykdFXWwxmQfzUeEdHu9hJdYb4NJUX6tRRQCPybaitZ', numSignatures: 0 },
         },
         payload: { type: 'transfer', toAddress: PAY_TO, amount: over.signedOver?.amount ?? '250000' },
         signatures: { sender: { 0: { 0: '00' } }, sponsor: {} },

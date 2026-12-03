@@ -13,6 +13,10 @@
  *   - success  → reservation becomes recorded spending (`finalizeReservation`)
  *   - definite failure (verify rejected, preflight, unknown error) → released
  *   - ambiguous (settle threw, timeout, success without a hash) → retained
+ *   - simulated success (a facilitator that declares itself simulated) →
+ *     retained, never recorded spending: no chain transaction exists to
+ *     spend against. Callers with an independent chain verification
+ *     (the checkout) finalize explicitly only after the chain confirms.
  */
 
 import type { PermissionManager } from './permissions.js';

@@ -24,7 +24,7 @@ import { WalletSkills } from '../src/pairing/walletSkills.js';
 import { createWalletPaymentExecutor } from '../src/pairing/walletPaymentPipeline.js';
 import { createProviderPaymentExecutor, parseProviderChallenge, AgentWalletX402Client } from '../src/pairing/walletX402Client.js';
 import { createX402Provider, ReplayStore } from '../src/x402/provider.js';
-import { buildPaymentRequirements, buildPaymentRequired, preflightPaymentPayload } from '../src/payments/x402.js';
+import { authorizePayment, buildPaymentRequirements, buildPaymentRequired, preflightPaymentPayload, type ConsumerFacilitator } from '../src/payments/x402.js';
 import { mockFacilitator } from '../src/commerce/simulation.js';
 
 const CAIP2 = 'ccd:4221332d34e1694168c2a0c0b3fd0f27';
@@ -34,7 +34,7 @@ const OTHER_OWNER = '3dX7PEbUkmarXKhPo6HwRK6YWZtmAgJdDRt5UELd7k63AsUwUB';
 const RECIPIENT = '3whdieGHx43KKRwQYbC5pAUdmWZ61B7yreNRU9i36MtdCvajR8';
 const OTHER_RECIPIENT = '4MyVHYbRkAU6fqQsoSDzni6mrVz1KEvhDJoMVmDmrCgPBD8b7S';
 const RESOURCE_URL = 'https://example.com/protected';
-const AMOUNT = '500';
+const AMOUNT = '1';
 
 const tests: Array<[string, () => Promise<void> | void]> = [];
 const test = (name: string, fn: () => Promise<void> | void) => tests.push([name, fn]);
@@ -183,6 +183,31 @@ test('02. malformed challenge is rejected', () => {
   eq(parseProviderChallenge({ x402Version: 2, resource: { url: RESOURCE_URL }, accepts: [{ scheme: 'nope' }] }), null, 'bad scheme');
 });
 
+test('02b. challenge demanding more than the ceiling does not parse', async () => {
+  const over = parseProviderChallenge({
+    x402Version: 2,
+    resource: { url: RESOURCE_URL },
+    accepts: [{ scheme: 'exact', network: CAIP2, amount: '2', payTo: RECIPIENT, asset: 'CCD' }],
+  });
+  eq(over, null, 'above the ceiling');
+  const at = parseProviderChallenge({
+    x402Version: 2,
+    resource: { url: RESOURCE_URL },
+    accepts: [{ scheme: 'exact', network: CAIP2, amount: '1', payTo: RECIPIENT, asset: 'CCD' }],
+  });
+  ok(at !== null, 'at the ceiling parses');
+  eq(at!.requirements.amount, '1', 'amount');
+  const raised = parseProviderChallenge(
+    {
+      x402Version: 2,
+      resource: { url: RESOURCE_URL },
+      accepts: [{ scheme: 'exact', network: CAIP2, amount: '500', payTo: RECIPIENT, asset: 'CCD' }],
+    },
+    500n,
+  );
+  ok(raised !== null, 'explicit ceiling override parses');
+});
+
 test('03. provider returns HTTP 402 with a valid requirement', async () => {
   const s = await buildStack();
   const outcome = s.provider.handleUnpaid();
@@ -226,7 +251,8 @@ test('06. owner approval then payment succeeds', async () => {
   const pay = await s.skills.invoke(ctx(), 'wallet_request_payment', {
     recipient: RECIPIENT, amountMicroCcd: AMOUNT, context: 'c1', approvalToken: token,
   });
-  eq(pay.ok, true, 'payment executed through the wallet executor');
+  eq(pay.ok, true, 'payment settles (simulated) through the wallet executor');
+  eq((pay as { data: { state: string } }).data.state, 'simulated', 'simulated settle is never reported as executed');
 
   // provider verifies the same bound payload independently
   const parsed = parseProviderChallenge(s.provider.challenge())!;
@@ -327,7 +353,7 @@ test('12. revoked permission rejects and never reaches the facilitator', async (
 });
 
 test('13. spending-limit rejection never reaches the facilitator', async () => {
-  const s = await buildStack({ perTx: 100n });
+  const s = await buildStack({ perTx: 0n });
   const before = s.facilitator.calls.length;
   const outcome = await s.client.requestAccess(s.provider, ctx());
   eq(outcome.status, 402, '402');
@@ -480,6 +506,159 @@ test('23. no private key or signing material in any outcome or skill result', as
   for (const blob of [JSON.stringify(outcome), JSON.stringify(status), JSON.stringify(perms)]) {
     notOk(/privateKey|privateKeyDer|seedPhrase|mnemonic|signKey|-----BEGIN/i.test(blob), 'no key material');
   }
+});
+
+
+// ── 10. skills-executor finality ───────────────────────────────────────────
+
+test('24. simulated settle grants with a simulated reason, never a final settled reason', async () => {
+  const s = await buildStack();
+  const payload = {
+    x402Version: 2, accepted: s.requirements,
+    payload: { signedTransaction: { version: 1, header: { sender: SENDER, expiry: 1_000_000_500 } } },
+  };
+  const d = await authorizePayment({
+    facilitator: mockFacilitator('ok'),
+    paymentPayload: payload,
+    requirements: s.requirements,
+    settle: true,
+    nowSeconds: 1_000_000_100,
+  });
+  eq(d.granted, true, 'simulated settle grants the settle step');
+  eq(d.reason, 'settled_simulated', 'simulated reason is explicit');
+  eq(d.simulated, true, 'decision marks simulated');
+  eq(d.receipt!.simulated, true, 'receipt is marked simulated');
+});
+
+test('25. live settle keeps the settled reason', async () => {
+  const s = await buildStack();
+  const txHash = 'b'.repeat(64);
+  const live: ConsumerFacilitator = {
+    async getSupported() { return { kinds: [] }; },
+    async verify() { return { isValid: true, payer: SENDER }; },
+    async settle() { return { success: true, transaction: txHash, network: CAIP2, payer: SENDER }; },
+  };
+  const payload = {
+    x402Version: 2, accepted: s.requirements,
+    payload: { signedTransaction: { version: 1, header: { sender: SENDER, expiry: 1_000_000_500 } } },
+  };
+  const d = await authorizePayment({
+    facilitator: live,
+    paymentPayload: payload,
+    requirements: s.requirements,
+    settle: true,
+    nowSeconds: 1_000_000_100,
+  });
+  eq(d.granted, true, 'live settle grants');
+  eq(d.reason, 'settled', 'live reason stays settled');
+  eq(d.simulated, false, 'decision marks live');
+  eq(d.receipt!.simulated, undefined, 'live receipt is not simulated');
+});
+
+test('26. wallet executor with a finalized chain read reports executed', async () => {
+  const s = await buildStack();
+  const txHash = 'b'.repeat(64);
+  const live: ConsumerFacilitator = {
+    async getSupported() { return { kinds: [] }; },
+    async verify() { return { isValid: true, payer: SENDER }; },
+    async settle() { return { success: true, transaction: txHash, network: CAIP2, payer: SENDER }; },
+  };
+  const payments = createWalletPaymentExecutor({
+    permissions: s.permissions,
+    facilitator: live,
+    chain: s.mkChain({ status: 'finalized', recipient: RECIPIENT, amount: AMOUNT, network: CAIP2, blockHash: 'c'.repeat(64) }),
+    createPaymentPayload: async (reqs: unknown) => ({
+      x402Version: 2, accepted: reqs,
+      payload: { signedTransaction: { version: 1, header: { sender: SENDER, expiry: 1_000_000_500 } } },
+    }) as never,
+    nowSeconds: () => 1_000_000_100,
+  });
+  const skills = new WalletSkills({ wallets: s.mgr, permissions: s.permissions, payments });
+  const r = await skills.invoke(ctx(), 'wallet_request_payment', { recipient: RECIPIENT, amountMicroCcd: AMOUNT, context: 'c' });
+  eq(r.ok, true, 'skill ran');
+  const d = (r as { data: any }).data;
+  eq(d.state, 'executed', 'finalized matching transfer executes');
+  eq(d.receipt.transaction, txHash, 'receipt hash');
+});
+
+// ── 9. reservation before signing ────────────────────────────────────────
+
+const walletExecuteArgs = {
+  ownerWalletAddress: SENDER, agentId: 'agent-1', network: CAIP2,
+  recipient: RECIPIENT, amountMicroCcd: AMOUNT, context: 'c',
+};
+
+function pendingOrRetainedCount(s: Awaited<ReturnType<typeof buildStack>>): number {
+  const p = s.permissions.getPermission(SENDER, 'agent-1', CAIP2);
+  if (!p) return -1;
+  return [...p.reservations.values()].filter((r) => r.status === 'pending' || r.status === 'retained').length;
+}
+
+test('27. refused payment never reaches the signing factory', async () => {
+  const s = await buildStack({ perTx: 0n });
+  let factoryCalls = 0;
+  const executor = createWalletPaymentExecutor({
+    permissions: s.permissions, facilitator: s.facilitator,
+    createPaymentPayload: async () => { factoryCalls++; return {}; },
+    nowSeconds: () => 1_000_000_100,
+  });
+  const before = s.facilitator.calls.length;
+  const r = await executor.execute(walletExecuteArgs);
+  eq(r.ok, false, 'refused');
+  ok(String(r.reason).includes('permission:'), 'permission reason');
+  eq(factoryCalls, 0, 'factory never called: no signature exists for a refused payment');
+  eq(s.facilitator.calls.length, before, 'no facilitator call');
+  eq(pendingOrRetainedCount(s), 0, 'no reservation held');
+});
+
+test('28. signing failure releases the reservation', async () => {
+  const s = await buildStack();
+  const executor = createWalletPaymentExecutor({
+    permissions: s.permissions, facilitator: s.facilitator,
+    createPaymentPayload: async () => { throw new Error('signing unavailable'); },
+    nowSeconds: () => 1_000_000_100,
+  });
+  const r = await executor.execute(walletExecuteArgs);
+  eq(r.ok, false, 'refused');
+  ok(String(r.reason).startsWith('payload: '), 'reason');
+  eq(pendingOrRetainedCount(s), 0, 'reservation released on build failure');
+});
+
+test('29. reservation is made before signing and threaded to the factory', async () => {
+  const s = await buildStack();
+  let seenIdentity: { reservationId?: string } | null = null;
+  let reservationPendingAtSignTime = false;
+  const executor = createWalletPaymentExecutor({
+    permissions: s.permissions, facilitator: s.facilitator,
+    createPaymentPayload: async (reqs, identity) => {
+      seenIdentity = identity as { reservationId?: string };
+      const p = s.permissions.getPermission(SENDER, 'agent-1', CAIP2)!;
+      const r = identity.reservationId ? p.reservations.get(identity.reservationId) : undefined;
+      reservationPendingAtSignTime = r?.status === 'pending';
+      return {
+        x402Version: 2, accepted: reqs,
+        payload: { signedTransaction: { version: 1, header: { sender: SENDER, expiry: 1_000_000_500 } } },
+      };
+    },
+    nowSeconds: () => 1_000_000_100,
+  });
+  const r = await executor.execute(walletExecuteArgs);
+  eq(r.ok, true, 'paid');
+  ok(seenIdentity !== null && typeof seenIdentity.reservationId === 'string', 'reservationId threaded to the factory');
+  eq(reservationPendingAtSignTime, true, 'reservation already pending when the factory runs');
+});
+
+test('30. factory refusal releases the reservation', async () => {
+  const s = await buildStack();
+  const executor = createWalletPaymentExecutor({
+    permissions: s.permissions, facilitator: s.facilitator,
+    createPaymentPayload: async () => ({ ok: false, reason: 'wallet_not_payment_ready: funded' }),
+    nowSeconds: () => 1_000_000_100,
+  });
+  const r = await executor.execute(walletExecuteArgs);
+  eq(r.ok, false, 'refused');
+  eq(r.reason, 'wallet_not_payment_ready: funded', 'factory reason surfaces');
+  eq(pendingOrRetainedCount(s), 0, 'reservation released on factory refusal');
 });
 
 // ── runner ───────────────────────────────────────────────────────────────────

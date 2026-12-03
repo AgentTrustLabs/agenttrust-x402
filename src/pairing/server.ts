@@ -12,6 +12,9 @@
  *   - Never constructs, signs, or broadcasts a transaction.
  *   - Never stores a private key, recovery phrase, or signature. The wallet's
  *     signature is used transiently for verification and then discarded.
+ *     The optional vault dependency holds encrypted key files
+ *     (operator-unlocked); this handler never reads key material from it,
+ *     only its lock state.
  *   - Fail-closed: with no node configured, verification returns `node_unavailable`
  *     rather than a simulated success.
  */
@@ -20,10 +23,14 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { AccountInfo } from '@concordium/web-sdk';
 import { AccountAddress } from '@concordium/web-sdk';
 import { PairingStore, verifyOwnership, type AgentIdentityVerification } from './pairing.js';
+import type { SessionManager, SessionRecord } from './sessions.js';
 import { createWalletChallenge } from './agenticWallet.js';
+import { microCcdToCcd } from '../payments/x402.js';
+import { OWNER_PRIMARY_WALLET } from '../core/walletRoles.js';
 import { WalletSkills } from './walletSkills.js';
 import { WalletSession } from './walletSession.js';
 import type { ConcordiumWalletProvider } from './walletConnector.js';
+import { createA2ATasksHandler } from '../a2a/server.js';
 
 export interface PairingServerConfig {
   /** CAIP-2 this deployment is pinned to. */
@@ -37,6 +44,13 @@ export interface PairingServerConfig {
   staticRoot?: string;
   /** Full genesis hash for the configured network. */
   genesisHash?: string;
+  /**
+   * Owner primary account shown by the page (role summary, passport).
+   * Defaults to `OWNER_PRIMARY_WALLET`; the wiring layer may override
+   * it from the environment. It is a display/role value only —
+   * authorization always uses the pairing record's wallet address.
+   */
+  ownerPrimaryAccount?: string;
 }
 
 /** Provisioning challenges issued by the wallet routes (short-lived, single-use). */
@@ -45,6 +59,14 @@ const challengeCache = new Map<string, ReturnType<typeof createWalletChallenge>>
 export interface PairingServerDeps {
   store: PairingStore;
   session: WalletSession;
+  /**
+   * Bearer-session manager. Optional; when absent, /api/pair returns
+   * no session, GET /api/session and POST /api/session/revoke fail closed
+   * with `session_unavailable`, and unlink/disconnect clear only the
+   * in-memory WalletSession view. The production launcher wires
+   * `stores.sessions` (SQLite-backed, durable).
+   */
+  sessions?: SessionManager;
   /**
    * Read-only account lookup. Return `null` when the account does not exist.
    * Throwing is a node/RPC failure and is reported as such.
@@ -62,6 +84,80 @@ export interface PairingServerDeps {
   x402?: {
     provider: import('../x402/provider.js').X402Provider;
     client: import('./walletX402Client.js').AgentWalletX402Client;
+  };
+  /**
+   * Durable A2A task store (the SAME state DB file the A2A server writes
+   * to). Optional; when absent, the /api/a2a/tasks routes fail closed with
+   * 503. Owned by the wiring layer (the launcher), which opens it on the
+   * state DB path and closes it on shutdown. Read-only from this server:
+   * the pairing server never creates, updates, or settles a task through
+   * this store handle — task writes happen only inside the mounted A2A
+   * server. Reads through the mount are scoped to this server's default
+   * provider and require a live pairing bearer session whenever a
+   * session manager is wired.
+   */
+  a2aTasks?: import('../a2a/taskStore.js').A2ATaskStore;
+  /**
+   * Mounted A2A server (discovery + JSON-RPC execution/settlement +
+   * task records) for the configured provider agent. Optional; when
+   * absent, the A2A paths are not served here (the pairing 404
+   * answers). When present, requests matching the server's own surface
+   * (its `handlesRequest` predicate: per-agent card, per-agent
+   * JSON-RPC, /api/a2a/tasks) are delegated to it untouched — the
+   * pairing server adds no rewriting and no second payment path; the
+   * mounted server enforces its own task token on the task surfaces
+   * and keeps its own readiness, reservation, attribution, and
+   * chain-verification gates. The mounted server never reads or
+   * modifies owner authorizations. When absent, the read-only tasks
+   * mount below serves the same records from the shared store, scoped
+   * to this server's default provider and gated on a live pairing
+   * bearer session whenever a session manager is wired.
+   */
+  a2aServer?: import('../a2a/server.js').A2AServer;
+  /**
+   * Embedded-wallet signing context (agent-wallet approval page). Optional;
+   * when absent, the agent-wallet signing routes fail closed. The wiring
+   * layer builds the context bound to one session and one wallet.
+   *
+   * Two shapes are accepted:
+   *   - `{ context }` — a single pre-built context (tests, single session).
+   *   - `{ resolveContext, decideApproval?, onSessionWalletReady? }` —
+   *     per-session contexts from a registry: `resolveContext(sessionId)`
+   *     returns the context for that pairing (creating it when the
+   *     pairing is paired and its agent wallet has a confirmed on-chain
+   *     account) or null; `decideApproval` consumes a token across all
+   *     cached contexts (the token names its own context);
+   *     `onSessionWalletReady(sessionId)` is called after a successful
+   *     pairing / wallet provisioning so the context exists before the
+   *     first signing request, instead of only on first use.
+   */
+  agentWallet?: {
+    context?: import('./embeddedWalletContext.js').EmbeddedWalletContext;
+    resolveContext?: (sessionId: string) => import('./embeddedWalletContext.js').EmbeddedWalletContext | null;
+    decideApproval?: (args: {
+      approvalToken: string;
+      decision: 'approve' | 'reject';
+    }) => Promise<import('./embeddedWalletContext.js').DecideApprovalResult>;
+    onSessionWalletReady?: (sessionId: string) => void;
+  };
+  /**
+   * Checkout service (`/prepare` → approval → signing → `/confirm`).
+   * Optional; when absent, the checkout routes fail closed.
+   */
+  checkout?: import('./checkout.js').CheckoutService;
+  /**
+   * Encrypted key vault (operator-unlocked). Optional; when absent, the
+   * vault routes fail closed with `vault_unavailable` and provisioning /
+   * signing report the store's own errors. Only the lock state and the
+   * unlock/lock operations are exposed here — no key material, no
+   * passphrase, no vault paths. The launcher enforces loopback-only
+   * access at the socket level; this handler adds no authentication of
+   * its own, like every other route here.
+   */
+  vault?: {
+    isUnlocked(): boolean;
+    unlock(passphrase: string): void;
+    lock(): void;
   };
   config: PairingServerConfig;
 }
@@ -110,6 +206,49 @@ function validId(value: unknown): value is string {
   return typeof value === 'string' && /^[0-9a-f]{64}$/i.test(value);
 }
 
+/**
+ * Read a `Bearer <id>.<secret>` token from the Authorization header.
+ * Header only — a token in a query param or body is never accepted, so a
+ * bearer credential can never leak into a URL, a log line, or a referrer.
+ */
+function bearerToken(req: IncomingMessage): string | null {
+  const header = req.headers.authorization;
+  if (typeof header !== 'string') return null;
+  const match = /^Bearer\s+(.+)$/i.exec(header.trim());
+  return match ? (match[1] as string).trim() : null;
+}
+
+/**
+ * Public session view for GET /api/session: the exact fields the dashboard
+ * validates (`wallet-connect.mjs`), and nothing else. The record's
+ * `secretHash` is never serialised — it is not a field the client needs
+ * and it must never cross the wire.
+ */
+function publicSession(session: SessionRecord, nowSec: number) {
+  return {
+    id: session.id,
+    walletAddress: session.walletAddress,
+    agentId: session.agentId,
+    network: session.network,
+    pairingId: session.pairingId,
+    status: session.status,
+    createdAt: session.createdAt,
+    expiresAt: session.expiresAt,
+    remainingSeconds: Math.max(0, session.expiresAt - nowSec),
+  };
+}
+
+/** Resolve the signing context for a session id (per-session registry, else the single context). */
+function agentWalletContextFor(
+  deps: PairingServerDeps,
+  sessionId: string,
+): import('./embeddedWalletContext.js').EmbeddedWalletContext | null {
+  const aw = deps.agentWallet;
+  if (!aw) return null;
+  if (aw.resolveContext) return aw.resolveContext(sessionId);
+  return aw.context ?? null;
+}
+
 /** Read a JSON body with a bounded size. Returns null on malformed input. */
 async function readJson(req: IncomingMessage): Promise<Record<string, unknown> | null> {
   let raw: string;
@@ -151,6 +290,91 @@ export function createPairingHandler(
 
 function createApiHandler(deps: PairingServerDeps) {
   const { store, session, config } = deps;
+  // A2A durable-task read API, mounted on the same store the A2A server
+  // writes to. Built once here; the mount below delegates to it when no
+  // full A2A server is mounted (the mounted server serves the same
+  // records from its own store handle). When a session manager is wired,
+  // every read requires a live pairing bearer session (the same
+  // credential the dashboard holds after pairing), and the read scope
+  // is the agent bound to that session — never the caller-supplied
+  // filter, never the static default. With no session manager wired
+  // there is no gate, as before, and reads fall back to this server's
+  // default provider; the production launcher always wires one.
+  const a2aTasksHandler = deps.a2aTasks
+    ? createA2ATasksHandler(deps.a2aTasks, {
+        providerAgentId: config.defaultAgentId,
+        // The scope is the agent bound to the live bearer session.
+        // No session manager wired means no per-request identity, so
+        // the static default applies (legacy unwired mount; the
+        // production launcher always wires one). A manager that is
+        // wired but resolves no live session — missing, expired, or
+        // revoked token, including a session that lapsed after the
+        // gate check — denies the request instead of falling back:
+        // the static default must never stand in for a dead session.
+        // A live session whose record carries no agent id denies the
+        // request the same way.
+        resolveProvider: (req) => {
+          if (!deps.sessions) return undefined;
+          const session = resolveBearerSession(req, deps.sessions);
+          if (session === null) return null;
+          return session.agentId.length > 0 ? session.agentId : null;
+        },
+        ...(deps.sessions
+          ? { authorize: (req) => hasValidBearerSession(req, deps.sessions as SessionManager) }
+          : {}),
+      })
+    : null;
+
+  /**
+   * Resolve the bearer session for this request, or null when there is
+   * no session manager, no bearer token, or no live session. The
+   * session record carries the agent the session is bound to, which is
+   * the provider scope for the mounted tasks read API.
+   */
+  function resolveBearerSession(req: IncomingMessage, sessions: SessionManager | undefined): SessionRecord | null {
+    if (!sessions) return null;
+    const token = bearerToken(req);
+    if (token === null) return null;
+    const resolved = sessions.resolveSession(token);
+    return resolved.ok ? resolved.session : null;
+  }
+
+  /**
+   * Pure session check for the mounted tasks read API: true only when
+   * the request carries a live pairing bearer session. Answers nothing
+   * itself (the handler answers 401); a missing manager means no
+   * session can be valid.
+   */
+  function hasValidBearerSession(req: IncomingMessage, sessions: SessionManager | undefined): boolean {
+    if (!sessions) return false;
+    return resolveBearerSession(req, sessions) !== null;
+  }
+
+  /**
+   * Resolve the bearer session for this request. Returns the record, or
+   * null after answering the failure (401 with the manager's reason
+   * verbatim; 503 when no session manager is wired). A missing or
+   * malformed Authorization header is a 401 `malformed_token`, never a
+   * 400 — the caller treats any 401 as an unauthenticated state.
+   */
+  function requireBearerSession(req: IncomingMessage, res: ServerResponse): SessionRecord | null {
+    const sessions = deps.sessions;
+    if (!sessions) {
+      json(res, 503, { ok: false, error: 'session_unavailable' });
+      return null;
+    }
+    const token = bearerToken(req);
+    if (token === null) {
+      json(res, 401, { ok: false, error: 'malformed_token' });
+      return null;
+    }
+    const resolved = sessions.resolveSession(token);
+    if (!resolved.ok) {
+      json(res, 401, { ok: false, error: resolved.reason });
+      return null;
+    }
+    return resolved.session;
+  }
 
   return async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
     const url = (req.url ?? '/').split('?')[0]!;
@@ -161,9 +385,58 @@ function createApiHandler(deps: PairingServerDeps) {
         ok: true,
         network: config.network,
         defaultAgentId: config.defaultAgentId,
+        ownerPrimaryAccount: config.ownerPrimaryAccount ?? OWNER_PRIMARY_WALLET,
         nodeConfigured: true,
         registryConfigured: true,
       });
+      return;
+    }
+
+    // ── Vault (operator unlock / lock / status) ────────────────────────
+    // The passphrase is read from the request body, used once to unlock,
+    // and never logged, echoed, or stored. The status answer carries the
+    // lock boolean only — never key material, paths, or counts. A wrong
+    // passphrase is not detected here: decryption is attempted per file
+    // at load time, so a wrong passphrase reads as no signing identity
+    // (provisioning / signing fail with their own errors) until the
+    // operator unlocks with the right one.
+    if (method === 'GET' && url === '/api/vault/status') {
+      if (!deps.vault) {
+        json(res, 503, { ok: false, error: 'vault_unavailable' });
+        return;
+      }
+      json(res, 200, { ok: true, locked: !deps.vault.isUnlocked() });
+      return;
+    }
+
+    if (method === 'POST' && url === '/api/vault/unlock') {
+      if (!deps.vault) {
+        json(res, 503, { ok: false, error: 'vault_unavailable' });
+        return;
+      }
+      const body = await readJson(req);
+      const passphrase = body?.['passphrase'];
+      if (typeof passphrase !== 'string' || passphrase.length === 0) {
+        json(res, 400, { ok: false, error: 'passphrase required' });
+        return;
+      }
+      try {
+        deps.vault.unlock(passphrase);
+      } catch {
+        json(res, 422, { ok: false, error: 'vault_unlock_failed' });
+        return;
+      }
+      json(res, 200, { ok: true, locked: false });
+      return;
+    }
+
+    if (method === 'POST' && url === '/api/vault/lock') {
+      if (!deps.vault) {
+        json(res, 503, { ok: false, error: 'vault_unavailable' });
+        return;
+      }
+      deps.vault.lock();
+      json(res, 200, { ok: true, locked: true });
       return;
     }
 
@@ -265,7 +538,41 @@ function createApiHandler(deps: PairingServerDeps) {
         json(res, status, { ok: false, error: result.reason });
         return;
       }
-      json(res, 200, { ok: true, pairing: result.pairing });
+      // A successful pairing is a session a signing context can bind to:
+      // build it now so the agent-wallet routes work before the first
+      // signing request (the registry also builds lazily on first use).
+      deps.agentWallet?.onSessionWalletReady?.(result.pairing.id);
+      // Issue the bearer session for this verified (wallet, agent,
+      // network, pairing) tuple. The session evidences the pairing, so
+      // walletAddress is the pairing signer (pairings.wallet_address),
+      // not the provisioning authorizer. supersede:true keeps one live
+      // session per tuple. A session-creation failure must not fail a
+      // pairing that already succeeded (a retry would hit
+      // already_paired): return the pairing with no session field and
+      // let the client report SESSION_UNAVAILABLE.
+      let sessionField: { id: string; secret: string; expiresAt: number } | undefined;
+      if (deps.sessions) {
+        try {
+          const created = deps.sessions.createSession({
+            walletAddress: result.pairing.walletAddress,
+            agentId,
+            network: config.network,
+            pairingId: result.pairing.id,
+            supersede: true,
+          });
+          sessionField = {
+            id: created.credential.id,
+            secret: created.credential.secret,
+            expiresAt: created.session.expiresAt,
+          };
+        } catch (e) {
+          // Secret-free: a creation failure carries no token material.
+          console.error(
+            `session issuance failed for pairing ${result.pairing.id}: ${e instanceof Error ? e.message : 'unknown error'}`,
+          );
+        }
+      }
+      json(res, 200, { ok: true, pairing: result.pairing, ...(sessionField ? { session: sessionField } : {}) });
       return;
     }
 
@@ -276,19 +583,84 @@ function createApiHandler(deps: PairingServerDeps) {
         json(res, 400, { ok: false, error: 'invalid pairingId' });
         return;
       }
+      // The record names the agent / network / wallet the revocation
+      // covers: read it before revoking, so the cleanup below targets
+      // exactly this pairing.
+      const pairing = store.getPairing(pairingId);
       const revoked = store.revoke(pairingId);
+      if (pairing) {
+        // A prepared checkout must not outlive its pairing: cancel
+        // every still-prepared checkout for this agent (releasing each
+        // reservation) and invalidate the wallet permission, so no
+        // prepared checkout can confirm after the unlink. This runs
+        // synchronously with the revocation above, so a confirm that
+        // has not already started cannot slip in between.
+        deps.checkout?.cancelPreparedForAgent(pairing.agentId, pairing.network);
+        deps.permissions?.invalidateWallet(pairing.walletAddress);
+      }
+      // Durable sessions bound to this pairing die with it.
+      deps.sessions?.revokeSessionsForPairing(pairingId);
       session.unlinkAgent();
       json(res, 200, { ok: revoked, revoked });
       return;
     }
 
     if (method === 'POST' && url === '/api/disconnect') {
-      const walletAddress = session.snapshot().address;
-      store.disconnect(session.snapshot().pairingId ?? '');
+      const snap = session.snapshot();
+      const walletAddress = snap.address;
+      const pairingId = snap.pairingId;
+      store.disconnect(pairingId ?? '');
       session.disconnect();
+      // Durable sessions die with the wallet context: pairing-scoped
+      // when the view names a pairing, else wallet-scoped.
+      if (pairingId) deps.sessions?.revokeSessionsForPairing(pairingId);
+      else if (walletAddress) deps.sessions?.revokeSessionsForWallet(walletAddress);
       // Unlinking a wallet invalidates every permission derived from it.
       if (walletAddress) deps.permissions?.invalidateWallet(walletAddress);
       json(res, 200, { ok: true, session: session.snapshot() });
+      return;
+    }
+
+    // ── Bearer sessions ─────────────────────────────────────
+    // Evidence of authentication only: a valid session proves the
+    // presenter completed a verified pairing. It authorises no payment,
+    // signing, or permission change — the payment routes keep enforcing
+    // pairing existence + presenter-vs-owner checks regardless of
+    // session state.
+    if (method === 'GET' && url === '/api/session') {
+      const record = requireBearerSession(req, res);
+      if (!record) return;
+      json(res, 200, {
+        authenticated: true,
+        session: publicSession(record, deps.sessions!.nowSeconds()),
+      });
+      return;
+    }
+
+    if (method === 'POST' && url === '/api/session/revoke') {
+      const sessions = deps.sessions;
+      if (!sessions) {
+        json(res, 503, { ok: false, error: 'session_unavailable' });
+        return;
+      }
+      const token = bearerToken(req);
+      if (token === null) {
+        json(res, 401, { ok: false, error: 'malformed_token' });
+        return;
+      }
+      const resolved = sessions.resolveSession(token);
+      if (!resolved.ok) {
+        // Already revoked is the desired end state: confirm it instead
+        // of reporting a failure for an idempotent disconnect.
+        if (resolved.reason === 'session_revoked') {
+          json(res, 200, { ok: true, revoked: true });
+          return;
+        }
+        json(res, 401, { ok: false, error: resolved.reason });
+        return;
+      }
+      const revoked = sessions.revokeSession(resolved.session.id);
+      json(res, 200, { ok: true, revoked });
       return;
     }
 
@@ -346,23 +718,47 @@ function createApiHandler(deps: PairingServerDeps) {
         json(res, 404, { ok: false, error: 'unknown challenge' });
         return;
       }
-      const pairing = store.listPairings(parsed.agentId).find((p) => p.state === 'paired' && p.walletAddress === parsed.walletAddress);
+      // Pairing gate is existence-only: an ACTIVE pairing for (agent,
+      // network). The grantor proves the grant with a fresh challenge
+      // signature below; the pairing's signer need not equal the grantor.
+      const pairing = store.findPaired(parsed.agentId, config.network);
       if (!pairing) {
         json(res, 422, { ok: false, error: 'agent_not_paired' });
         return;
       }
-      const result = await perms.grantPermission({
-        walletAddress: parsed.walletAddress,
-        agentId: parsed.agentId,
-        network: config.network,
-        pairingId: pairing.id,
-        limits: parsed.limits,
-        recipientAllowlist: parsed.recipientAllowlist,
-        policy: parsed.policy,
-        challenge,
-        signature: body?.['signature'],
-        accountInfo,
-      });
+      // A `bounded_auto` grant goes through the strict creation path:
+      // the spec is validated (finite ordered caps, non-empty allowlist,
+      // per-transaction cap within the single-payment ceiling) before
+      // any challenge is consumed. `manual` grants stay on the
+      // permissive legacy path.
+      const result =
+        parsed.policy === 'bounded_auto'
+          ? await perms.grantBoundedAutoPolicy({
+              walletAddress: parsed.walletAddress,
+              agentId: parsed.agentId,
+              network: config.network,
+              pairingId: pairing.id,
+              perTxMicroCcd: parsed.limits.perTxMicroCcd,
+              dailyMicroCcd: parsed.limits.dailyMicroCcd,
+              periodMicroCcd: parsed.limits.periodMicroCcd,
+              periodSeconds: parsed.limits.periodSeconds,
+              recipientAllowlist: parsed.recipientAllowlist,
+              challenge,
+              signature: body?.['signature'],
+              accountInfo,
+            })
+          : await perms.grantPermission({
+              walletAddress: parsed.walletAddress,
+              agentId: parsed.agentId,
+              network: config.network,
+              pairingId: pairing.id,
+              limits: parsed.limits,
+              recipientAllowlist: parsed.recipientAllowlist,
+              policy: parsed.policy,
+              challenge,
+              signature: body?.['signature'],
+              accountInfo,
+            });
       if (!result.ok) {
         json(res, 422, { ok: false, error: result.reason });
         return;
@@ -516,6 +912,98 @@ function createApiHandler(deps: PairingServerDeps) {
       return;
     }
 
+    // ── Agent-wallet signing routes (embedded-wallet approval page) ──
+    // Distinct from the owner registration pages and from the permission
+    // approval routes above: these serve signing requests from an
+    // embedded wallet context (iframe), minting a single-use approval
+    // token per request exactly like the permission-approval model, and
+    // signing only after an explicit decision on that token.
+    //
+    // What binds a request here — and what does not:
+    // - The session id IS the pairing id: a deterministic hash of public
+    //   inputs (agent id, wallet address, network) plus the creation
+    //   second. Anyone who knows those inputs can compute it. It is a
+    //   lookup key for the pairing's own session context, never a
+    //   credential, and must never be treated as one.
+    // - `origin` arrives in the request body and is checked against the
+    //   context's allow-list. It is a caller-supplied string, not a
+    //   verified HTTP Origin header.
+    // - What the server does enforce: the pairing server binds
+    //   loopback-only (a non-loopback bind refuses startup, and
+    //   requests that did not arrive on a loopback socket are refused);
+    //   the request is validated against the pairing's own live session
+    //   context and wallet; each nonce is accepted once; the approval
+    //   token is single-use, expires, and is consumed before any
+    //   signing; the transaction is re-validated before signing and the
+    //   signer runs its own permission gates.
+    // - Residual risk: a caller that already reaches this loopback
+    //   server can mint a request and approve it with the returned
+    //   token without a human in the loop. The approval page is the
+    //   human step; the server cannot tell it apart from a direct
+    //   loopback caller. The exposure is bounded by the loopback bind
+    //   plus the signer's permission gates (caps, recipient allow-list)
+    //   and transaction validation.
+    if (method === 'POST' && url === '/api/agent-wallet/request') {
+      const body = await readJson(req);
+      const origin = body?.['origin'];
+      const requestId = body?.['requestId'];
+      const sessionId = body?.['sessionId'];
+      const nonce = body?.['nonce'];
+      const txJson = body?.['txJson'];
+      if (
+        typeof origin !== 'string' || typeof requestId !== 'string' ||
+        typeof sessionId !== 'string' || typeof nonce !== 'string' ||
+        txJson === undefined || txJson === null || typeof txJson !== 'object' || Array.isArray(txJson)
+      ) {
+        json(res, 400, { ok: false, error: 'invalid origin, requestId, sessionId, nonce, or txJson' });
+        return;
+      }
+      // Per-session context: the session id is the pairing id, so the
+      // request is validated against the pairing's own wallet — never
+      // against another session's context.
+      const context = agentWalletContextFor(deps, sessionId);
+      if (!context) {
+        json(res, 503, { ok: false, error: 'agent_wallet_unavailable' });
+        return;
+      }
+      const result = context.handleRequest({ origin, requestId, sessionId, nonce, txJson });
+      if (!result.ok) {
+        json(res, 422, { ok: false, error: result.reason });
+        return;
+      }
+      json(res, 200, result);
+      return;
+    }
+
+    if (method === 'POST' && url === '/api/agent-wallet/decision') {
+      const body = await readJson(req);
+      const approvalToken = body?.['approvalToken'];
+      const decision = body?.['decision'];
+      if (typeof approvalToken !== 'string' || (decision !== 'approve' && decision !== 'reject')) {
+        json(res, 400, { ok: false, error: 'invalid approvalToken or decision' });
+        return;
+      }
+      // The token names its own context: a per-session registry searches
+      // its cached contexts; a single pre-built context decides directly.
+      // No context at all fails closed.
+      const aw = deps.agentWallet;
+      const result = aw?.decideApproval
+        ? await aw.decideApproval({ approvalToken, decision })
+        : aw?.context
+          ? await aw.context.decideApproval({ approvalToken, decision })
+          : null;
+      if (!result) {
+        json(res, 503, { ok: false, error: 'agent_wallet_unavailable' });
+        return;
+      }
+      if (!result.ok) {
+        json(res, 422, { ok: false, error: result.reason });
+        return;
+      }
+      json(res, 200, { ok: true, response: result.response });
+      return;
+    }
+
     if (method === 'GET' && url === '/api/activity') {
       if (!perms) {
         json(res, 503, { ok: false, error: 'permission_store_unavailable' });
@@ -532,6 +1020,17 @@ function createApiHandler(deps: PairingServerDeps) {
     // ── Agentic wallet routes ──────────────────────────────────
     const wallets = deps.walletManager;
 
+    // Wallet reads stay unauthenticated query-param reads (documented
+    // limitation — do not "fix" by gating without a separate decision):
+    // (signing-site/pair.html) reads /api/wallets + /api/wallet after a
+    // plain wallet connect, with no bearer session at all, and the
+    // prototype dashboard's owner-balance read sends no bearer either.
+    // The prototype dashboard does send a bearer on these reads via
+    // authenticatedJson, but the server does not require it. Gating
+    // them would break the served page's wallet panel. These reads
+    // expose no key material (signing keys stay in the vault) and the
+    // balance read is public chain data; payment and signing routes
+    // keep their own pairing + owner_mismatch gates regardless.
     if (method === 'GET' && url === '/api/wallets') {
       if (!wallets) {
         json(res, 503, { ok: false, error: 'wallet_store_unavailable' });
@@ -562,6 +1061,82 @@ function createApiHandler(deps: PairingServerDeps) {
         return;
       }
       json(res, 200, { ok: true, wallet: serialiseWallet(w), events: wallets.events(walletId, 50) });
+      return;
+    }
+
+    // Live chain balance for one wallet (or one account address). This is
+    // a REAL `getAccountInfo` read against the configured node — never a
+    // stored record value, never a placeholder, never a mock. The stored
+    // `balanceMicroCcd` on the wallet record is a funding observation,
+    // not a chain read; this route is the one the dashboard shows.
+    // Failures are honest: a down node is 502, a missing account is 422,
+    // a wallet with no on-chain account yet is 200 with available:false.
+    // No number is ever invented.
+    if (method === 'GET' && url === '/api/wallet/balance') {
+      if (!wallets) {
+        json(res, 503, { ok: false, error: 'wallet_store_unavailable' });
+        return;
+      }
+      const q = new URL(req.url ?? '/', 'http://x').searchParams;
+      const walletId = q.get('walletId');
+      const address = q.get('address');
+      let accountAddress: string | null = null;
+      let resolvedWalletId: string | null = null;
+      if (walletId) {
+        const w = wallets.get(walletId);
+        if (!w) {
+          json(res, 404, { ok: false, error: 'wallet_not_found' });
+          return;
+        }
+        resolvedWalletId = w.walletId;
+        accountAddress = w.accountAddress;
+      } else if (address) {
+        if (!validAddress(address)) {
+          json(res, 400, { ok: false, error: 'invalid address' });
+          return;
+        }
+        accountAddress = address;
+      } else {
+        json(res, 400, { ok: false, error: 'walletId or address query param required' });
+        return;
+      }
+      if (accountAddress === null) {
+        json(res, 200, {
+          ok: true,
+          available: false,
+          reason: 'account_not_found',
+          ...(resolvedWalletId ? { walletId: resolvedWalletId } : {}),
+          accountAddress: null,
+          balanceMicroCcd: null,
+          balanceCcd: null,
+        });
+        return;
+      }
+      let info: AccountInfo | null;
+      try {
+        info = await deps.getAccountInfo(accountAddress);
+      } catch {
+        json(res, 502, { ok: false, error: 'node_unavailable' });
+        return;
+      }
+      if (info === null) {
+        json(res, 422, { ok: false, error: 'account_not_found' });
+        return;
+      }
+      const balanceMicroCcd = accountBalanceMicroCcd(info);
+      if (balanceMicroCcd === null) {
+        json(res, 502, { ok: false, error: 'node_unavailable' });
+        return;
+      }
+      json(res, 200, {
+        ok: true,
+        available: true,
+        source: 'chain',
+        ...(resolvedWalletId ? { walletId: resolvedWalletId } : {}),
+        accountAddress,
+        balanceMicroCcd,
+        balanceCcd: microCcdToCcd(balanceMicroCcd),
+      });
       return;
     }
 
@@ -600,7 +1175,7 @@ function createApiHandler(deps: PairingServerDeps) {
         agentId,
         network: config.network,
         genesisHash: config.genesisHash ?? '',
-        pairingId: (store.listPairings(agentId).find((p) => p.state === 'paired' && p.walletAddress === ownerWalletAddress)?.id) ?? '',
+        pairingId: store.findPaired(agentId, config.network)?.id ?? '',
         challenge,
         signature: body?.['signature'],
         accountInfo,
@@ -609,6 +1184,10 @@ function createApiHandler(deps: PairingServerDeps) {
         json(res, 422, { ok: false, error: result.reason });
         return;
       }
+      // A provisioned wallet completes the session's signing context:
+      // build it now (the registry also builds lazily on first use).
+      const provisionedPairing = store.findPaired(agentId, config.network);
+      if (provisionedPairing) deps.agentWallet?.onSessionWalletReady?.(provisionedPairing.id);
       json(res, 200, { ok: true, created: result.created, wallet: serialiseWallet(result.wallet) });
       return;
     }
@@ -692,15 +1271,144 @@ function createApiHandler(deps: PairingServerDeps) {
         json(res, 400, { ok: false, error: 'invalid agentId, ownerWalletAddress, or network' });
         return;
       }
-      const paired = store.listPairings(agentId).some(
-        (p) => p.state === 'paired' && p.walletAddress === ownerWalletAddress && p.network === network,
-      );
+      // Pairing gate is existence-only: an ACTIVE pairing for (agent,
+      // network). The presented account is validated against the
+      // resolved wallet's owner inside the access flow
+      // (`wallet_get_status` → `owner_mismatch`); a pairing whose
+      // signer differs from the authorizer no longer blocks access.
+      const paired = store.findPaired(agentId, network) !== undefined;
       if (!paired) {
         json(res, 403, { ok: false, error: 'agent_not_paired' });
         return;
       }
       const outcome = await x402.client.requestAccess(x402.provider, { agentId, ownerWalletAddress, network });
       json(res, outcome.status, { ok: outcome.status === 200, outcome });
+      return;
+    }
+
+    // ── x402 checkout routes (`/prepare` → approval → signing → `/confirm`) ──
+    // Thin orchestration over the existing core (see `src/pairing/checkout.ts`):
+    // prepare builds the unsigned transaction, the caller signs it through
+    // the embedded-wallet approval page, confirm settles it through
+    // `authorizePayment` + the provider's independent chain verification.
+    // Only a provider-confirmed finalized transaction is a success; every
+    // other outcome is reported with its own status, never as success.
+    const checkout = deps.checkout;
+
+    if (method === 'POST' && url === '/api/x402/prepare') {
+      if (!checkout) {
+        json(res, 503, { ok: false, error: 'checkout_unavailable' });
+        return;
+      }
+      const body = await readJson(req);
+      const agentId = body?.['agentId'];
+      const ownerWalletAddress = body?.['ownerWalletAddress'];
+      const network = body?.['network'];
+      if (typeof agentId !== 'string' || !validAddress(ownerWalletAddress) || typeof network !== 'string') {
+        json(res, 400, { ok: false, error: 'invalid agentId, ownerWalletAddress, or network' });
+        return;
+      }
+      // Explicit send terms are optional (all three, or none): a dashboard
+      // send names its recipient + amount; a resource checkout uses the
+      // provider's challenge terms. The sponsor still comes from the
+      // challenge, never from the caller.
+      const payTo = body?.['payTo'];
+      const amountMicroCcd = body?.['amountMicroCcd'];
+      const resourceUrl = body?.['resourceUrl'];
+      if (
+        (payTo !== undefined && typeof payTo !== 'string') ||
+        (amountMicroCcd !== undefined && typeof amountMicroCcd !== 'string') ||
+        (resourceUrl !== undefined && typeof resourceUrl !== 'string')
+      ) {
+        json(res, 400, { ok: false, error: 'invalid payTo, amountMicroCcd, or resourceUrl' });
+        return;
+      }
+      const result = await checkout.prepare({
+        agentId,
+        ownerWalletAddress,
+        network,
+        ...(payTo !== undefined ? { payTo } : {}),
+        ...(amountMicroCcd !== undefined ? { amountMicroCcd } : {}),
+        ...(resourceUrl !== undefined ? { resourceUrl } : {}),
+      });
+      if (!result.ok) {
+        const status = result.reason === 'agent_not_paired' ? 403 : 422;
+        json(res, status, { ok: false, error: result.reason });
+        return;
+      }
+      json(res, 200, { ok: true, checkout: result.checkout });
+      return;
+    }
+
+    if (method === 'POST' && url === '/api/x402/confirm') {
+      if (!checkout) {
+        json(res, 503, { ok: false, error: 'checkout_unavailable' });
+        return;
+      }
+      const body = await readJson(req);
+      const checkoutId = body?.['checkoutId'];
+      const signedTransaction = body?.['signedTransaction'];
+      if (typeof checkoutId !== 'string' || signedTransaction === undefined || signedTransaction === null || typeof signedTransaction !== 'object' || Array.isArray(signedTransaction)) {
+        json(res, 400, { ok: false, error: 'invalid checkoutId or signedTransaction' });
+        return;
+      }
+      const result = await checkout.confirm({ checkoutId, signedTransaction });
+      if (result.ok) {
+        json(res, 200, { ok: true, status: result.status, checkout: result.checkout, receipt: result.receipt });
+        return;
+      }
+      const status =
+        result.reason === 'unknown_checkout' ? 404
+        : result.reason === 'checkout_already_confirmed' ? 409
+        : result.reason === 'checkout_expired' || result.reason.startsWith('signed_transaction_mismatch') ? 422
+        : result.reason === 'agent_not_paired' || result.reason === 'permission_revoked' ? 403
+        : 200;
+      json(res, status, {
+        ok: false,
+        status: result.status,
+        error: result.reason,
+        ...(result.checkout ? { checkout: result.checkout } : {}),
+      });
+      return;
+    }
+
+    if (method === 'POST' && url === '/api/x402/cancel') {
+      if (!checkout) {
+        json(res, 503, { ok: false, error: 'checkout_unavailable' });
+        return;
+      }
+      const body = await readJson(req);
+      const checkoutId = body?.['checkoutId'];
+      if (typeof checkoutId !== 'string') {
+        json(res, 400, { ok: false, error: 'invalid checkoutId' });
+        return;
+      }
+      const result = checkout.cancel({ checkoutId });
+      if (!result.ok) {
+        const status = result.reason === 'unknown_checkout' ? 404 : 409;
+        json(res, status, { ok: false, error: result.reason });
+        return;
+      }
+      json(res, 200, { ok: true, status: result.status, reason: result.reason, checkout: result.checkout });
+      return;
+    }
+
+    if (method === 'GET' && url === '/api/x402/checkout') {
+      if (!checkout) {
+        json(res, 503, { ok: false, error: 'checkout_unavailable' });
+        return;
+      }
+      const checkoutId = new URL(req.url ?? '/', 'http://x').searchParams.get('checkoutId');
+      if (!checkoutId) {
+        json(res, 400, { ok: false, error: 'checkoutId query param required' });
+        return;
+      }
+      const view = checkout.get(checkoutId);
+      if (!view) {
+        json(res, 404, { ok: false, error: 'unknown_checkout' });
+        return;
+      }
+      json(res, 200, { ok: true, checkout: view });
       return;
     }
 
@@ -731,10 +1439,11 @@ function createApiHandler(deps: PairingServerDeps) {
         json(res, 400, { ok: false, error: 'invalid agentId, ownerWalletAddress, network, or skill' });
         return;
       }
-      // The trusted context is resolved server-side from the verified pairing.
-      const paired = store.listPairings(agentId).some(
-        (p) => p.state === 'paired' && p.walletAddress === ownerWalletAddress && p.network === network,
-      );
+      // The trusted context is resolved server-side from the wallet
+      // record: the pairing gate is existence-only, and the presented
+      // account is validated against the resolved wallet's owner inside
+      // `skills.invoke` (`owner_mismatch`).
+      const paired = store.findPaired(agentId, network) !== undefined;
       if (!paired) {
         json(res, 403, { ok: false, error: 'agent_not_paired' });
         return;
@@ -744,8 +1453,52 @@ function createApiHandler(deps: PairingServerDeps) {
       return;
     }
 
+    // ── A2A tasks (mounted) ──────────────────────────────────────────────
+    // Discovery, execution, status, and settlement for the configured
+    // provider agent, served by the ported A2A implementation — this
+    // handler adds no route logic of its own. Precedence: a mounted
+    // A2A server owns the whole surface (card + JSON-RPC + task
+    // records); otherwise the durable-task read API alone is served
+    // from the shared store. Neither option reads or modifies owner
+    // authorizations, and neither creates a delegate or grant.
+    if (deps.a2aServer?.handlesRequest(req)) {
+      deps.a2aServer.requestListener(req, res);
+      return;
+    }
+    if (method === 'GET' && (url === '/api/a2a/tasks' || url.startsWith('/api/a2a/tasks/'))) {
+      if (!a2aTasksHandler) {
+        json(res, 503, { ok: false, error: 'a2a_tasks_unavailable' });
+        return;
+      }
+      if (a2aTasksHandler(req, res)) return;
+      // Not a tasks route after all (e.g. an unknown /api/a2a/* path): fall through to 404.
+    }
+
     json(res, 404, { ok: false, error: 'not found' });
   };
+}
+
+/**
+ * Read the microCCD balance out of a node `AccountInfo`, or null when the
+ * shape is unreadable (the caller then reports the node as unavailable
+ * rather than inventing a number). The SDK's amount is an object carrying
+ * `microCcdAmount`; plain bigint / number / decimal-string shapes are
+ * accepted too, so a shape change fails closed instead of misreading.
+ */
+function accountBalanceMicroCcd(info: AccountInfo): string | null {
+  const amount = (info as unknown as { accountAmount?: unknown })?.accountAmount;
+  const unwrap = (v: unknown): string | null => {
+    if (typeof v === 'bigint') return v.toString();
+    if (typeof v === 'number' && Number.isSafeInteger(v) && v >= 0) return String(v);
+    if (typeof v === 'string' && /^\d+$/.test(v)) return v;
+    if (v && typeof v === 'object') {
+      const o = v as Record<string, unknown>;
+      if (o['microCcdAmount'] !== undefined) return unwrap(o['microCcdAmount']);
+      if (o['value'] !== undefined) return unwrap(o['value']);
+    }
+    return null;
+  };
+  return unwrap(amount);
 }
 
 /** Serialise a wallet record for the wire: BigInt → decimal string. */

@@ -27,6 +27,7 @@ import {
   type ConsumerFacilitator,
 } from '../src/payments/x402.js';
 import { eq, ok, notOk, throws } from './helpers.mjs';
+import { mockFacilitator as sharedMockFacilitator } from '../src/commerce/simulation.js';
 
 const PAY = '4dWn8miA4PB7qE7mQpAPtG71JNWz5BBsNJPuq98znRF5evZg4d';
 const OTHER = '3whdieGHx43KKRwQYbC5pAUdmWZ61B7yreNRU9i36MtdCvajR8';
@@ -35,7 +36,7 @@ const TX = 'a'.repeat(64);
 const baseReq = () =>
   buildPaymentRequirements({
     payTo: PAY,
-    amountMicroCcd: '250000',
+    amountMicroCcd: '1',
     resourceUrl: 'https://api.sabokun.my.id/agenttrust/paid/resource',
     description: 'AgentTrust paid resource',
     mimeType: 'application/json',
@@ -104,7 +105,7 @@ test('builds a valid exact CCD requirement', () => {
   eq(r.scheme, 'exact', 'scheme');
   eq(r.network, CCD_TESTNET_CAIP2, 'network');
   eq(r.asset, CCD_ASSET, 'asset is CCD, not a token contract');
-  eq(r.amount, '250000', 'amount in microCCD');
+  eq(r.amount, '1', 'amount in microCCD');
   eq(r.payTo, PAY, 'payTo');
   eq(r.maxTimeoutSeconds, 300, 'default timeout');
   eq(typeof r.extra, 'object', 'extra present');
@@ -158,7 +159,7 @@ test('402 body matches the PaymentRequired schema', () => {
 test('402 body is JSON-serialisable with no bigints or undefined', () => {
   const body = buildPaymentRequired(baseReq(), { resourceUrl: 'https://x' });
   const round = JSON.parse(JSON.stringify(body));
-  eq(round.accepts[0].amount, '250000', 'amount survives round-trip as a string');
+  eq(round.accepts[0].amount, '1', 'amount survives round-trip as a string');
 });
 
 // ─── preflight ───────────────────────────────────────────────────────────
@@ -183,7 +184,7 @@ test('rejects scheme / network / asset / amount / payTo mismatches', () => {
     ['scheme', { scheme: 'upto' }],
     ['network', { network: 'ccd:9dd9ca4d19e9393877d2c44b70f89acb' }],
     ['asset', { asset: 'USDR' }],
-    ['amount', { amount: '1' }],
+    ['amount', { amount: '2' }],
     ['payTo', { payTo: OTHER }],
   ];
   for (const [label, over] of cases) {
@@ -212,7 +213,7 @@ test('valid verify + successful settle grants access and returns a receipt', asy
   eq(d.reason, 'settled', 'reason');
   ok(d.receipt, 'receipt present');
   eq(d.receipt!.transaction, TX, 'tx hash');
-  eq(d.receipt!.amount, '250000', 'amount');
+  eq(d.receipt!.amount, '1', 'amount');
   eq(d.receipt!.asset, 'CCD', 'asset');
   eq(d.receipt!.payTo, PAY, 'payTo');
   eq(d.receipt!.payer, OTHER, 'payer');
@@ -220,6 +221,44 @@ test('valid verify + successful settle grants access and returns a receipt', asy
   ok(d.receipt!.explorerUrl.includes('ccdexplorer.io/testnet/transaction/'), 'explorer url');
   ok(d.receipt!.settledAt, 'timestamp');
   eq(fac.calls.join(','), 'verify,settle', 'call order');
+});
+
+test('simulated facilitator: receipt is marked simulated, no explorer URL, settle only retains', async () => {
+  const fac = sharedMockFacilitator('ok');
+  let finalized = false;
+  let retained: string | null = null;
+  const d = await authorizePayment({
+    facilitator: fac,
+    paymentPayload: validPayload(),
+    requirements: baseReq(),
+    settle: true,
+    permissionCheck: () => ({ ok: true as const, reservationId: 'res-1' }),
+    onSettleSuccess: () => { finalized = true; },
+    onAmbiguous: (id) => { retained = id; },
+  });
+  ok(d.granted, 'simulated settle grants access to the resource');
+  eq(d.reason, 'settled_simulated', 'reason stays settled_simulated');
+  ok(d.receipt, 'receipt present');
+  eq(d.receipt!.simulated, true, 'receipt is marked simulated');
+  eq(d.receipt!.explorerUrl, undefined, 'simulated receipt carries no explorer URL');
+  eq(d.receipt!.payer, OTHER, 'payer is the payload sender, not the recipient');
+  eq(finalized, false, 'simulated settle never finalizes');
+  eq(retained, 'res-1', 'simulated settle retains the reservation via onAmbiguous');
+  // A live facilitator (no simulated flag) still finalizes and carries an explorer URL.
+  const live = mockFacilitator({ verify: 'ok', settle: 'ok' });
+  let liveFinalized = false;
+  const d2 = await authorizePayment({
+    facilitator: live,
+    paymentPayload: validPayload(),
+    requirements: baseReq(),
+    settle: true,
+    permissionCheck: () => ({ ok: true as const, reservationId: 'res-1' }),
+    onSettleSuccess: () => { liveFinalized = true; },
+  });
+  ok(d2.granted, 'live settle grants');
+  eq(d2.receipt!.simulated, undefined, 'live receipt is not marked simulated');
+  ok(d2.receipt!.explorerUrl.includes('ccdexplorer.io/testnet/transaction/'), 'live receipt carries an explorer URL');
+  eq(liveFinalized, true, 'live settle finalizes');
 });
 
 test('verify-only never grants access and never settles', async () => {
@@ -290,7 +329,7 @@ test('preflight failure short-circuits before the facilitator is contacted', asy
   const fac = mockFacilitator({ verify: 'ok', settle: 'ok' });
   const d = await authorizePayment({
     facilitator: fac,
-    paymentPayload: validPayload({ amount: '1' }),
+    paymentPayload: validPayload({ amount: '2' }),
     requirements: baseReq(),
     settle: true,
   });
@@ -395,6 +434,26 @@ test('expired payment is denied and never reaches the facilitator', async () => 
   eq(fac.calls.length, 0, 'facilitator never contacted');
 });
 
+test('a permission-check refusal releases a pre-made reservation (never leaves capacity held)', async () => {
+  const fac = mockFacilitator({ verify: 'ok', settle: 'ok' });
+  const released: string[] = [];
+  const d = await authorizePayment({
+    facilitator: fac,
+    paymentPayload: validPayload(),
+    requirements: baseReq(),
+    settle: true,
+    reservationId: 'res-premade-1',
+    permissionCheck: () => ({ ok: false as const, reason: 'authorization_revoked' }),
+    onSettleFail: (id) => {
+      released.push(id);
+    },
+  });
+  notOk(d.granted, 'denied');
+  ok(d.reason.includes('permission: authorization_revoked'), `reason names the refusal: ${d.reason}`);
+  eq(JSON.stringify(released), JSON.stringify(['res-premade-1']), 'the pre-made reservation was released');
+  eq(fac.calls.length, 0, 'facilitator never contacted');
+});
+
 test('expiry check tolerates payloads without an expiry claim', () => {
   ok(checkTransactionExpiry({ something: 'else' }, 1_800_000_000).ok, 'no expiry claim → defer to facilitator');
   ok(checkTransactionExpiry({}, 1_800_000_000).ok, 'empty body');
@@ -436,7 +495,7 @@ test('wrong asset is rejected before any facilitator call', async () => {
 
 test('insufficient amount is rejected before any facilitator call', async () => {
   const fac = mockFacilitator({ verify: 'ok', settle: 'ok' });
-  for (const amount of ['1', '249999', '0']) {
+  for (const amount of ['0', '2', '999999']) {
     const d = await authorizePayment({
       facilitator: fac,
       paymentPayload: validPayload({ amount }),
@@ -447,6 +506,46 @@ test('insufficient amount is rejected before any facilitator call', async () => 
     ok(d.reason.includes('amount mismatch'), `reason for ${amount}: ${d.reason}`);
   }
   eq(fac.calls.length, 0, 'facilitator never contacted');
+});
+
+test('amount above the ceiling is refused before any facilitator call', async () => {
+  const fac = mockFacilitator({ verify: 'ok', settle: 'ok' });
+  const over = buildPaymentRequirements({
+    payTo: PAY,
+    amountMicroCcd: '2',
+    resourceUrl: 'https://api.sabokun.my.id/agenttrust/paid/resource',
+    description: 'AgentTrust paid resource',
+    mimeType: 'application/json',
+  });
+  const d = await authorizePayment({
+    facilitator: fac,
+    paymentPayload: validPayload({ amount: '2' }),
+    requirements: over,
+    settle: true,
+  });
+  notOk(d.granted, 'over-ceiling payment refused');
+  ok(d.reason.includes('amount ceiling exceeded'), `reason: ${d.reason}`);
+  eq(fac.calls.length, 0, 'facilitator never contacted');
+  // A reservation made for the refused payment is released, not retained.
+  let released: string | null = null;
+  const d2 = await authorizePayment({
+    facilitator: fac,
+    paymentPayload: validPayload({ amount: '2' }),
+    requirements: over,
+    settle: true,
+    permissionCheck: () => ({ ok: true, reservationId: 'res-1' }),
+    onSettleFail: (id) => { released = id; },
+  });
+  notOk(d2.granted, 'refused with reservation');
+  eq(released, 'res-1', 'reservation released on ceiling refusal');
+  // Exactly at the ceiling, the same payment settles.
+  const at = await authorizePayment({
+    facilitator: fac,
+    paymentPayload: validPayload(),
+    requirements: baseReq(),
+    settle: true,
+  });
+  ok(at.granted, 'amount at the ceiling settles');
 });
 
 test('overpayment is also a mismatch — exact scheme means exact', () => {
