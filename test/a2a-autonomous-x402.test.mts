@@ -1007,7 +1007,7 @@ test('tracker: interval refreshes evidence; stop() ends it; start() twice is saf
     getSupported: async () => {
       calls++;
       if (behavior === 'fail') throw new Error('down');
-      return { kinds: [] };
+      return { kinds: [{ x402Version: 2 }] };
     },
   };
   const tracker = createFacilitatorLivenessTracker(facilitator, { intervalMs: 20, maxAgeMs: 10_000 });

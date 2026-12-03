@@ -297,6 +297,65 @@ test('tracker: start() still refreshes after a seed (seed does not replace the i
   tracker.stop();
 });
 
+// ── tests: probe() applies the same kinds-announcement floor as seed() ────
+
+test('tracker: probe() refuses responses with no usable kinds announcement (never ready)', async () => {
+  const invalid: unknown[] = [null, undefined, 'not-an-object', 42, {}, { kinds: 'nope' }, { kinds: [] }];
+  for (const response of invalid) {
+    const label = JSON.stringify(response) ?? String(response);
+    const tracker = createFacilitatorLivenessTracker(
+      { getSupported: async () => response },
+      { intervalMs: 1_000, maxAgeMs: 10_000 },
+    );
+    eq(await tracker.probe(), 'unavailable', `probe(${label}) does not mark ready`);
+    eq(tracker.provider(), 'unavailable', `provider reports probe(${label}) as unavailable`);
+    eq(tracker.state().kinds, null, `no kinds count is recorded for probe(${label})`);
+    ok(
+      typeof tracker.state().error === 'string' && (tracker.state().error as string).length > 0,
+      `the refusal reason is recorded for probe(${label})`,
+    );
+    tracker.stop();
+  }
+  // A valid announcement after refused probes still recovers to ready.
+  const tracker = createFacilitatorLivenessTracker(
+    { getSupported: async () => ({ kinds: [{ x402Version: 2 }] }) },
+    { intervalMs: 1_000, maxAgeMs: 10_000 },
+  );
+  eq(await tracker.probe(), 'ready', 'probe of a valid non-empty kinds array → ready');
+  eq(tracker.provider(), 'ready', 'fresh valid probe → ready');
+  eq(tracker.state().kinds, 1, 'snapshot records the announced kinds');
+  tracker.stop();
+});
+
+test('tracker: probe() and seed() accept or refuse the same responses', async () => {
+  const cases: Array<{ response: unknown; accepted: boolean }> = [
+    { response: null, accepted: false },
+    { response: undefined, accepted: false },
+    { response: 'not-an-object', accepted: false },
+    { response: 42, accepted: false },
+    { response: {}, accepted: false },
+    { response: { kinds: 'nope' }, accepted: false },
+    { response: { kinds: [] }, accepted: false },
+    { response: { kinds: [{ x402Version: 2 }] }, accepted: true },
+    { response: { kinds: [{ x402Version: 2 }, { x402Version: 2 }] }, accepted: true },
+  ];
+  for (const { response, accepted } of cases) {
+    const label = JSON.stringify(response) ?? String(response);
+    const seeded = createFacilitatorLivenessTracker(
+      { getSupported: async () => ({ kinds: [{ x402Version: 2 }] }) },
+      { intervalMs: 1_000, maxAgeMs: 10_000 },
+    );
+    eq(seeded.seed(response) === 'ready', accepted, `seed(${label}) marks ready iff the response is usable`);
+    seeded.stop();
+    const probed = createFacilitatorLivenessTracker(
+      { getSupported: async () => response },
+      { intervalMs: 1_000, maxAgeMs: 10_000 },
+    );
+    eq((await probed.probe()) === 'ready', accepted, `probe(${label}) marks ready iff the response is usable`);
+    probed.stop();
+  }
+});
+
 // ── runner ──────────────────────────────────────────────────────────────────
 
 let passed = 0;

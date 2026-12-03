@@ -13,7 +13,9 @@
  *   - last probe succeeded but is older than `maxAgeMs` → `'unknown'`
  *     (stale evidence is not fresh evidence);
  *   - last probe failed (and is fresh) → `'unavailable'` (known down);
- *   - last probe succeeded (and is fresh) → `'ready'`.
+ *   - last probe returned a usable kinds announcement (and is fresh) →
+ *     `'ready'`; a probe that resolves with no usable kinds announcement
+ *     is recorded as `'unavailable'`, exactly like a failed probe.
  *
  * The provider never performs I/O and never throws. `probe()` never
  * throws either: a failed probe is recorded as `'unavailable'`.
@@ -81,7 +83,12 @@ export interface FacilitatorLivenessTracker {
   provider: SponsorReadinessProvider;
   /** Current snapshot (a copy). */
   state(): FacilitatorLivenessSnapshot;
-  /** Run one probe now; records the outcome and returns the state. Never throws. */
+  /**
+   * Run one probe now; records the outcome and returns the state. Never throws.
+   * A response with no usable kinds announcement is recorded as
+   * `'unavailable'` with the reason, never as `'ready'` — probe() and
+   * seed() apply the same structural floor.
+   */
   probe(): Promise<SponsorReadinessState>;
   /**
    * Record an already-fetched `/supported` response as liveness
@@ -150,7 +157,19 @@ export function createFacilitatorLivenessTracker(
     const atMs = now();
     try {
       const supported = await facilitator.getSupported();
-      snapshot = { state: 'ready', atMs, kinds: kindsOf(supported) };
+      if (!isSeedable(supported)) {
+        // Same structural floor as seed(): a response that announces no
+        // usable kinds is not evidence of a live facilitator. Record it
+        // as unavailable (with the reason) instead of ready.
+        snapshot = {
+          state: 'unavailable',
+          atMs,
+          kinds: null,
+          error: 'facilitator /supported response announces no usable kinds (kinds must be a non-empty array)',
+        };
+      } else {
+        snapshot = { state: 'ready', atMs, kinds: kindsOf(supported) };
+      }
     } catch (e) {
       snapshot = { state: 'unavailable', atMs, kinds: null, error: (e as Error)?.message ?? String(e) };
     }
