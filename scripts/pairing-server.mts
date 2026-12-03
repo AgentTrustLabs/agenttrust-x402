@@ -341,7 +341,14 @@ async function main(): Promise<void> {
     executor: createProviderPaymentExecutor({
       permissions,
       facilitator,
-      createPaymentPayload: async (requirements) => structuralPayload(requirements as never),
+      // The provider executor wraps the factory result inside `payload`,
+      // so the factory must return the inner payment body
+      // (`{ signedTransaction }`), not a complete x402 envelope: handing
+      // it the whole envelope nests it one level too deep and the
+      // facilitator verify reads `payload.payload.signedTransaction` as
+      // undefined. The wallet executor above keeps the full envelope —
+      // its contract accepts one.
+      createPaymentPayload: async (requirements) => structuralPayload(requirements as never).payload,
     }),
   });
 

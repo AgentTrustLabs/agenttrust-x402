@@ -25,7 +25,7 @@ import { createWalletPaymentExecutor } from '../src/pairing/walletPaymentPipelin
 import { createProviderPaymentExecutor, parseProviderChallenge, AgentWalletX402Client } from '../src/pairing/walletX402Client.js';
 import { createX402Provider, ReplayStore } from '../src/x402/provider.js';
 import { authorizePayment, buildPaymentRequirements, buildPaymentRequired, preflightPaymentPayload, type ConsumerFacilitator } from '../src/payments/x402.js';
-import { mockFacilitator } from '../src/commerce/simulation.js';
+import { mockFacilitator, structuralPayload } from '../src/commerce/simulation.js';
 
 const CAIP2 = 'ccd:4221332d34e1694168c2a0c0b3fd0f27';
 const GENESIS = '4221332d34e1694168c2a0c0b3fd0f273809612cb13d000d5c2e00e85f50f796';
@@ -659,6 +659,63 @@ test('30. factory refusal releases the reservation', async () => {
   eq(r.ok, false, 'refused');
   eq(r.reason, 'wallet_not_payment_ready: funded', 'factory reason surfaces');
   eq(pendingOrRetainedCount(s), 0, 'reservation released on factory refusal');
+});
+
+// ── 4. pairing launcher payload wiring ──────────────────────────────────────
+// The pairing launcher wires the provider executor's factory to the
+// structural double. The executor wraps the factory result inside
+// `payload`, so the factory must return the inner body — handing it the
+// whole envelope nests it one level too deep and mock verify reads
+// `payload.payload.signedTransaction` as undefined
+// (`invalid_transaction_format`). These tests drive the executor
+// directly with a real clock (the structural double stamps a real
+// expiry, while this file's stack runs on a fixed fake clock), and
+// assert on the exact payload the verifier receives.
+
+test('31. launcher wiring: structural inner body reaches the verifier intact', async () => {
+  const s = await buildStack();
+  const seen: unknown[] = [];
+  const inner = mockFacilitator('ok');
+  const recording = {
+    ...inner,
+    async verify(payload: unknown, requirements: unknown) {
+      seen.push(payload);
+      return inner.verify(payload as never, requirements as never);
+    },
+  };
+  const executor = createProviderPaymentExecutor({
+    permissions: s.permissions,
+    facilitator: recording as never,
+    createPaymentPayload: (async (requirements: unknown) => structuralPayload(requirements as never).payload) as never,
+    nowSeconds: () => Math.floor(Date.now() / 1000),
+  });
+  const parsed = parseProviderChallenge(s.provider.challenge())!;
+  const result = await executor.execute({
+    ctx: ctx(), requirement: parsed.requirements, resourceUrl: parsed.resourceUrl, requestId: 'req-launcher',
+  });
+  eq(result.ok, true, 'launcher wiring executes');
+  ok(seen.length > 0, 'verify was called');
+  const verified = seen[0] as { payload?: { signedTransaction?: { version?: unknown; header?: { sender?: unknown } } } };
+  const signed = verified.payload?.signedTransaction;
+  ok(signed !== undefined, 'verifier receives signedTransaction at payload.payload');
+  eq(signed?.version, 1, 'signed transaction version 1');
+  eq(signed?.header?.sender, RECIPIENT, 'structural sender is the requirement payTo');
+});
+
+test('32. full-envelope factory fails at mock verify (pre-fix wiring)', async () => {
+  const s = await buildStack();
+  const executor = createProviderPaymentExecutor({
+    permissions: s.permissions,
+    facilitator: s.facilitator,
+    createPaymentPayload: (async (requirements: unknown) => structuralPayload(requirements as never)) as never,
+    nowSeconds: () => Math.floor(Date.now() / 1000),
+  });
+  const parsed = parseProviderChallenge(s.provider.challenge())!;
+  const result = await executor.execute({
+    ctx: ctx(), requirement: parsed.requirements, resourceUrl: parsed.resourceUrl, requestId: 'req-envelope',
+  });
+  eq(result.ok, false, 'envelope wiring refused');
+  ok(String(result.reason).includes('invalid_transaction_format'), 'mock verify rejects the nested envelope');
 });
 
 // ── runner ───────────────────────────────────────────────────────────────────
