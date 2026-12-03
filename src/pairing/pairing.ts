@@ -40,6 +40,10 @@ export interface Challenge {
   /** Unix seconds. */
   createdAt: number;
   used: boolean;
+  /** Agent the challenge was issued for; the message binds the same id. */
+  agentId: string;
+  /** Which flow may consume this challenge; pairing and re-auth challenges are not interchangeable. */
+  purpose: 'pairing' | 'reauth';
 }
 
 export interface PairingRecord {
@@ -61,7 +65,7 @@ export interface PairingEvent {
   agentId: string;
   walletAddress: string;
   network: string;
-  action: 'challenge_created' | 'ownership_verified' | 'paired' | 'recovered' | 'revoked' | 'disconnect';
+  action: 'challenge_created' | 'ownership_verified' | 'paired' | 'recovered' | 'revoked' | 'disconnect' | 'session_renewed';
   /** Never a secret: no keys, no signatures, no challenge responses. */
   detail: string;
 }
@@ -95,6 +99,8 @@ export interface ChallengeOptions {
   network: string;
   /** Lifetime in seconds. Default 300. */
   ttlSeconds?: number;
+  /** Which flow may consume the challenge. Default 'pairing'. */
+  purpose?: 'pairing' | 'reauth';
   /** Clock, injectable for tests. */
   now?: () => number;
   /** Random source, injectable for tests. */
@@ -110,16 +116,24 @@ export interface ChallengeOptions {
 export function createChallenge(agentId: string, opts: ChallengeOptions): Challenge {
   const now = opts.now ?? (() => Date.now());
   const ttl = opts.ttlSeconds ?? 300;
+  const purpose = opts.purpose ?? 'pairing';
   const rnd = opts.random ?? ((n) => Uint8Array.from(randomBytes(n)));
   const nonce = Buffer.from(rnd(16)).toString('hex');
   const nowSec = Math.floor(now() / 1000);
   const expiresAt = nowSec + ttl;
   const id = createHash('sha256').update(`${agentId}:${opts.network}:${nonce}:${expiresAt}`).digest('hex');
-  const message = `AgentTrust pairing\nagent=${agentId}\nnetwork=${opts.network}\nnonce=${nonce}\nexpires=${expiresAt}`;
-  return { id, message, network: opts.network, expiresAt, createdAt: nowSec, used: false };
+  // The first line names the flow: a signature over a pairing message can
+  // never be presented as a re-authentication proof, and vice versa.
+  const verb = purpose === 'reauth' ? 'AgentTrust re-authentication' : 'AgentTrust pairing';
+  const message = `${verb}\nagent=${agentId}\nnetwork=${opts.network}\nnonce=${nonce}\nexpires=${expiresAt}`;
+  return { id, message, network: opts.network, expiresAt, createdAt: nowSec, used: false, agentId, purpose };
 }
 
-export function challengeStatus(c: Challenge, network: string, nowSeconds: number): { ok: true } | { ok: false; reason: 'wrong_network' | 'challenge_expired' | 'challenge_used' } {
+export function challengeStatus(
+  c: Pick<Challenge, 'network' | 'used' | 'expiresAt'>,
+  network: string,
+  nowSeconds: number,
+): { ok: true } | { ok: false; reason: 'wrong_network' | 'challenge_expired' | 'challenge_used' } {
   if (c.network !== network) return { ok: false, reason: 'wrong_network' };
   if (c.used) return { ok: false, reason: 'challenge_used' };
   if (nowSeconds > c.expiresAt) return { ok: false, reason: 'challenge_expired' };
@@ -137,7 +151,7 @@ export function challengeStatus(c: Challenge, network: string, nowSeconds: numbe
  */
 export async function verifyOwnership(args: {
   walletAddress: string;
-  challenge: Challenge;
+  challenge: Pick<Challenge, 'message' | 'network' | 'used' | 'expiresAt'>;
   signature: unknown;
   accountInfo: Pick<AccountInfo, 'accountThreshold' | 'accountCredentials' | 'accountAddress'> | null;
   network: string;
@@ -259,13 +273,14 @@ export class PairingStore {
     this.backend.close();
   }
 
-  /** Issue a challenge and return it. */
-  issueChallenge(agentId: string, network: string, ttlSeconds?: number): Challenge {
+  /** Issue a challenge and return it. `purpose` defaults to 'pairing'. */
+  issueChallenge(agentId: string, network: string, ttlSeconds?: number, purpose?: 'pairing' | 'reauth'): Challenge {
     // The injected random source may be constant (deterministic tests); mix in a
     // monotonically increasing counter so two challenges for the same agent can never collide.
     const c = createChallenge(agentId, {
       network,
       ttlSeconds,
+      purpose,
       now: this.now,
       random: (n) => Uint8Array.from(this.random(n).map((b, i) => (b + this.nonceCounter + i) & 0xff)),
     });
@@ -381,6 +396,65 @@ export class PairingStore {
       agentVerdict ? `CIS-8004 identity ${agentVerdict}` : 'ownership verified',
     );
     return { ok: true, pairing };
+  }
+
+  /**
+   * Verify a re-authentication signature and return the existing pairing
+   * for session issuance. No new pairing is created, nothing is unlinked,
+   * and the signer is never changed.
+   *
+   * Order is load-bearing: challenge exists → challenge status → challenge
+   * purpose → challenge agent binding → pairing exists → signer equals the
+   * pairing's registered wallet address → ownership signature → single-use
+   * consume. A rejected stage must not consume the challenge.
+   *
+   * The registered-signer binding is checked BEFORE the signature: a valid
+   * signature from any other key — including a key that signed for this
+   * agent in the past — is rejected as `wrong_signer` without ever being
+   * treated as proof. The pairing record's wallet address is the only
+   * accepted signer.
+   */
+  async verifyAndReauth(args: {
+    agentId: string;
+    walletAddress: string;
+    challengeId: string;
+    signature: unknown;
+    accountInfo: Pick<AccountInfo, 'accountThreshold' | 'accountCredentials' | 'accountAddress'> | null;
+    network: string;
+  }): Promise<
+    | { ok: true; pairing: PairingRecord }
+    | {
+        ok: false;
+        reason:
+          | OwnershipVerification['reason']
+          | 'unknown_challenge'
+          | 'challenge_agent_mismatch'
+          | 'wrong_challenge_purpose'
+          | 'not_paired'
+          | 'wrong_signer';
+      }
+  > {
+    const c = this.challenges.get(args.challengeId);
+    if (!c) return { ok: false, reason: 'unknown_challenge' };
+    const status = challengeStatus(c, args.network, Math.floor(this.now() / 1000));
+    if (!status.ok) return { ok: false, reason: status.reason };
+    if (c.purpose !== 'reauth') return { ok: false, reason: 'wrong_challenge_purpose' };
+    if (c.agentId !== args.agentId) return { ok: false, reason: 'challenge_agent_mismatch' };
+    const existing = this.backend.findPaired(args.agentId, args.network);
+    if (!existing) return { ok: false, reason: 'not_paired' };
+    if (existing.walletAddress !== args.walletAddress) return { ok: false, reason: 'wrong_signer' };
+    const ownership = await verifyOwnership({
+      walletAddress: args.walletAddress,
+      challenge: c,
+      signature: args.signature,
+      accountInfo: args.accountInfo,
+      network: args.network,
+      nowSeconds: Math.floor(this.now() / 1000),
+    });
+    if (!ownership.ok) return { ok: false, reason: ownership.reason ?? 'invalid_signature' };
+    if (!this.consumeChallenge(args.challengeId)) return { ok: false, reason: 'challenge_used' };
+    this.log(existing.id, args.agentId, args.walletAddress, args.network, 'session_renewed', 're-authentication signature ok');
+    return { ok: true, pairing: existing };
   }
 
   getPairing(id: string): PairingRecord | undefined {

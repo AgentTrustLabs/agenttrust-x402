@@ -508,6 +508,138 @@ function createApiHandler(deps: PairingServerDeps) {
       return;
     }
 
+    // ── Re-authentication (already-paired agents only) ───────────────
+    // A fresh session for an existing pairing, without unlinking and
+    // without changing the signer. The challenge is bound to the agent
+    // and to the pairing's registered wallet address; only a signature
+    // from that address, over a live single-use re-auth challenge,
+    // issues a session. No pairing record is created, modified, or
+    // deleted here, and no payment, signing, or permission state is
+    // touched.
+    if (method === 'POST' && url === '/api/reauth/challenge') {
+      const body = await readJson(req);
+      const agentId = body?.['agentId'];
+      if (typeof agentId !== 'string' || agentId.length < 1 || agentId.length > 64) {
+        json(res, 400, { ok: false, error: 'invalid agentId' });
+        return;
+      }
+      const existing = store.findPaired(agentId, config.network);
+      if (!existing) {
+        json(res, 404, { ok: false, error: 'not_paired' });
+        return;
+      }
+      const challenge = store.issueChallenge(agentId, config.network, undefined, 'reauth');
+      json(res, 200, {
+        ok: true,
+        challengeId: challenge.id,
+        message: challenge.message,
+        network: challenge.network,
+        expiresAt: challenge.expiresAt,
+        walletAddress: existing.walletAddress,
+      });
+      return;
+    }
+
+    if (method === 'POST' && url === '/api/reauth') {
+      const body = await readJson(req);
+      const agentId = body?.['agentId'];
+      const challengeId = body?.['challengeId'];
+      const walletAddress = body?.['walletAddress'];
+      if (typeof agentId !== 'string' || agentId.length < 1 || agentId.length > 64 || !validId(challengeId) || !validAddress(walletAddress)) {
+        json(res, 400, { ok: false, error: 'invalid agentId, challengeId, or walletAddress' });
+        return;
+      }
+      // A session is the whole point of this endpoint: fail closed
+      // before consuming the challenge when no session manager is wired.
+      if (!deps.sessions) {
+        json(res, 503, { ok: false, error: 'session_unavailable' });
+        return;
+      }
+      // Fast path before any node lookup or signature verification, in
+      // the same order the store enforces: challenge binding, then
+      // pairing, then registered signer. Only the pairing's wallet
+      // address may re-authenticate this agent.
+      const presented = store.getChallenge(challengeId);
+      if (!presented) {
+        json(res, 404, { ok: false, error: 'unknown_challenge' });
+        return;
+      }
+      if (presented.purpose !== 'reauth') {
+        json(res, 422, { ok: false, error: 'wrong_challenge_purpose' });
+        return;
+      }
+      if (presented.agentId !== agentId) {
+        json(res, 422, { ok: false, error: 'challenge_agent_mismatch' });
+        return;
+      }
+      const existing = store.findPaired(agentId, config.network);
+      if (!existing) {
+        json(res, 404, { ok: false, error: 'not_paired' });
+        return;
+      }
+      if (existing.walletAddress !== walletAddress) {
+        json(res, 422, { ok: false, error: 'wrong_signer' });
+        return;
+      }
+      const signature = body?.['signature'];
+      if (signature === undefined || signature === null) {
+        json(res, 400, { ok: false, error: 'missing signature' });
+        return;
+      }
+      let accountInfo: AccountInfo | null;
+      try {
+        accountInfo = await deps.getAccountInfo(walletAddress);
+      } catch {
+        json(res, 502, { ok: false, error: 'node_unavailable' });
+        return;
+      }
+      const result = await store.verifyAndReauth({
+        agentId,
+        walletAddress,
+        challengeId,
+        signature,
+        accountInfo,
+        network: config.network,
+      });
+      if (!result.ok) {
+        const status = result.reason === 'unknown_challenge' || result.reason === 'not_paired' ? 404 : 422;
+        json(res, status, { ok: false, error: result.reason });
+        return;
+      }
+      // Issue the bearer token for the verified (wallet, agent,
+      // network, pairing) tuple. supersede:true keeps one live session
+      // per tuple: the session this replaces is revoked in the same
+      // transaction that creates this one.
+      let sessionField: { id: string; secret: string; expiresAt: number } | undefined;
+      try {
+        const created = deps.sessions.createSession({
+          walletAddress: result.pairing.walletAddress,
+          agentId,
+          network: config.network,
+          pairingId: result.pairing.id,
+          supersede: true,
+        });
+        sessionField = {
+          id: created.credential.id,
+          secret: created.credential.secret,
+          expiresAt: created.session.expiresAt,
+        };
+      } catch (e) {
+        // Secret-free: a creation failure carries no token material.
+        // The challenge is already consumed, so the client must request
+        // a fresh one; the pairing itself is untouched.
+        console.error(
+          `session issuance failed for re-auth pairing ${result.pairing.id}: ${e instanceof Error ? e.message : 'unknown error'}`,
+        );
+      }
+      if (!sessionField) {
+        json(res, 503, { ok: false, error: 'session_unavailable' });
+        return;
+      }
+      json(res, 200, { ok: true, session: sessionField, agentId, walletAddress: result.pairing.walletAddress, pairingId: result.pairing.id });
+      return;
+    }
+
     if (method === 'POST' && url === '/api/pair') {
       const body = await readJson(req);
       const agentId = body?.['agentId'];
