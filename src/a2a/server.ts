@@ -238,10 +238,12 @@ export interface A2ATasksHandlerOptions {
    * Resolve the provider scope for one request from its authentication
    * (the pairing-server mount passes the agent bound to the live bearer
    * session). A returned provider id is the only provider whose tasks
-   * the request may see. `undefined` means the request carries no
-   * per-request identity, so the static `providerAgentId` applies.
-   * `null` means the request is authenticated but its identity carries
-   * no usable provider binding — the request is denied. The standalone
+   * the request may see. `undefined` means no identity source is
+   * configured for this mount, so the static `providerAgentId` applies;
+   * it must never stand in for a configured source that failed to
+   * resolve a live identity — that case returns `null`. `null` means
+   * the request is authenticated but its identity carries no usable
+   * provider binding — the request is denied. The standalone
    * server passes none: its bearer token names no provider, so its scope
    * is always the launcher's configured provider.
    */

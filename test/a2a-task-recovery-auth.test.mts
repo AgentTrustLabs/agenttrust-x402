@@ -54,7 +54,7 @@ import { WalletStore } from '../src/pairing/walletStore.js';
 import { InMemoryWalletKeyStore } from '../src/pairing/walletSigner.js';
 import { AgenticWalletManager, createWalletChallenge } from '../src/pairing/agenticWallet.js';
 import { WalletSession } from '../src/pairing/walletSession.js';
-import { SessionManager } from '../src/pairing/sessions.js';
+import { SessionManager, type SessionRecord, type SessionResolveResult } from '../src/pairing/sessions.js';
 import { createPairingHandler } from '../src/pairing/server.js';
 import { createAgentPaymentPayloadFactory, agentWalletsPort } from '../src/x402/agentSenderSigning.js';
 import { preflightPaymentPayload, type ConsumerFacilitator, type VerifyResponse, type SettleResponse } from '../src/payments/x402.js';
@@ -1151,6 +1151,122 @@ test('access: the pairing mount scopes reads to the session agent', async () => 
     ok(sessions.revokeSession(sessionB.id), 'session B revokes');
     const revoked = await listIds(tokenB);
     eq(revoked.status, 401, 'revoked session list is 401');
+  } finally {
+    await new Promise<void>((resolve) => httpServer.close(() => resolve()));
+    taskStore.close();
+    sessions.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('access: a session that lapses before scope resolution cannot fall back to the default provider', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'a2a-mount-lapse-'));
+  const stateDbPath = join(dir, 'state.db');
+  const taskStore = new A2ATaskStore({ path: stateDbPath });
+  taskStore.create({
+    task: {
+      id: 'mount-task-a',
+      contextId: 'ctx-mount-a',
+      status: { state: 'TASK_STATE_COMPLETED', timestamp: new Date().toISOString() },
+      history: [],
+    },
+    callerAgentId: CALLER_AGENT_ID,
+    providerAgentId: PROVIDER_AGENT_ID,
+    walletId: 'w-1',
+    skillId: 'echo',
+    paymentStatus: 'not_required',
+  });
+  // A session source that answers live once (the gate check) and revoked
+  // afterwards: the session lapsed between authorization and scope
+  // resolution. Deterministic — no clock, no sleep, no race.
+  let resolves = 0;
+  const lapsingSessions = {
+    resolveSession(): SessionResolveResult {
+      resolves += 1;
+      if (resolves === 1) {
+        return { ok: true, session: { agentId: PROVIDER_AGENT_ID } as SessionRecord };
+      }
+      return { ok: false, reason: 'session_revoked' };
+    },
+  } as unknown as SessionManager;
+  const handler = createPairingHandler({
+    store: new PairingStore({ now: () => Date.now() }),
+    session: new WalletSession(),
+    sessions: lapsingSessions,
+    getAccountInfo: async () => null,
+    verifyAgentIdentity: async () => ({ trusted: true, verdict: 'TRUSTED' as const }),
+    config: { network: CAIP2, defaultAgentId: PROVIDER_AGENT_ID },
+    a2aTasks: taskStore,
+  });
+  const httpServer = createServer();
+  await new Promise<void>((resolve) => httpServer.listen(0, '127.0.0.1', () => resolve()));
+  const addr = httpServer.address() as { port: number };
+  const origin = `http://127.0.0.1:${addr.port}`;
+  httpServer.on('request', handler);
+  try {
+    const list = await fetch(`${origin}/api/a2a/tasks`, { headers: { authorization: 'Bearer lapse-token-1' } });
+    eq(list.status, 403, 'lapsed session list is 403, not the default provider fallback');
+    const body = (await list.json()) as Record<string, unknown>;
+    eq(body['error'], 'cross_provider_forbidden', 'lapsed session list names cross_provider_forbidden');
+    notOk(JSON.stringify(body).includes('mount-task-a'), 'lapsed session list leaks no default-provider task');
+    eq(resolves, 2, 'the list request resolved the session twice (gate, then scope)');
+    // Reset the lapse so the detail request passes its gate check and
+    // reaches scope resolution with a lapsed session, as the list did.
+    resolves = 0;
+    const detail = await fetch(`${origin}/api/a2a/tasks/mount-task-a`, { headers: { authorization: 'Bearer lapse-token-1' } });
+    eq(detail.status, 404, 'lapsed session detail is 404');
+    eq(resolves, 2, 'the detail request resolved the session twice (gate, then scope)');
+  } finally {
+    await new Promise<void>((resolve) => httpServer.close(() => resolve()));
+    taskStore.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('access: an expired session is denied on the pairing mount', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'a2a-mount-expired-'));
+  const stateDbPath = join(dir, 'state.db');
+  const taskStore = new A2ATaskStore({ path: stateDbPath });
+  taskStore.create({
+    task: {
+      id: 'mount-task-1',
+      contextId: 'ctx-mount',
+      status: { state: 'TASK_STATE_COMPLETED', timestamp: new Date().toISOString() },
+      history: [],
+    },
+    callerAgentId: CALLER_AGENT_ID,
+    providerAgentId: PROVIDER_AGENT_ID,
+    walletId: 'w-1',
+    skillId: 'echo',
+    paymentStatus: 'not_required',
+  });
+  // Fake clock: the session is created live, then the clock moves past
+  // its expiry. Deterministic — no sleep, no real-time wait.
+  let clockMs = Date.now();
+  const sessions = new SessionManager({ now: () => clockMs });
+  const handler = createPairingHandler({
+    store: new PairingStore({ now: () => Date.now() }),
+    session: new WalletSession(),
+    sessions,
+    getAccountInfo: async () => null,
+    verifyAgentIdentity: async () => ({ trusted: true, verdict: 'TRUSTED' as const }),
+    config: { network: CAIP2, defaultAgentId: PROVIDER_AGENT_ID },
+    a2aTasks: taskStore,
+  });
+  const httpServer = createServer();
+  await new Promise<void>((resolve) => httpServer.listen(0, '127.0.0.1', () => resolve()));
+  const addr = httpServer.address() as { port: number };
+  const origin = `http://127.0.0.1:${addr.port}`;
+  httpServer.on('request', handler);
+  const { token } = sessions.createSession({ walletAddress: OWNER, agentId: PROVIDER_AGENT_ID, network: CAIP2, pairingId: 'p1', ttlSeconds: 60 });
+  try {
+    const live = await fetch(`${origin}/api/a2a/tasks`, { headers: { authorization: `Bearer ${token}` } });
+    eq(live.status, 200, 'live session list is 200 before expiry');
+    clockMs += 61_000;
+    const expired = await fetch(`${origin}/api/a2a/tasks`, { headers: { authorization: `Bearer ${token}` } });
+    eq(expired.status, 401, 'expired session list is 401');
+    const expiredDetail = await fetch(`${origin}/api/a2a/tasks/mount-task-1`, { headers: { authorization: `Bearer ${token}` } });
+    eq(expiredDetail.status, 401, 'expired session detail is 401');
   } finally {
     await new Promise<void>((resolve) => httpServer.close(() => resolve()));
     taskStore.close();

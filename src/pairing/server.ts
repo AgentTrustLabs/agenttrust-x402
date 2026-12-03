@@ -304,14 +304,19 @@ function createApiHandler(deps: PairingServerDeps) {
     ? createA2ATasksHandler(deps.a2aTasks, {
         providerAgentId: config.defaultAgentId,
         // The scope is the agent bound to the live bearer session.
-        // No live session resolves (no manager wired, or no/invalid
-        // token — the gate above already answers 401 when one is
-        // wired) means no per-request identity, so the static default
-        // applies. A live session whose record carries no agent id
-        // denies the request instead of falling back.
+        // No session manager wired means no per-request identity, so
+        // the static default applies (legacy unwired mount; the
+        // production launcher always wires one). A manager that is
+        // wired but resolves no live session — missing, expired, or
+        // revoked token, including a session that lapsed after the
+        // gate check — denies the request instead of falling back:
+        // the static default must never stand in for a dead session.
+        // A live session whose record carries no agent id denies the
+        // request the same way.
         resolveProvider: (req) => {
+          if (!deps.sessions) return undefined;
           const session = resolveBearerSession(req, deps.sessions);
-          if (session === null) return undefined;
+          if (session === null) return null;
           return session.agentId.length > 0 ? session.agentId : null;
         },
         ...(deps.sessions
