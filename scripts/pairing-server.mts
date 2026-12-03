@@ -115,7 +115,7 @@ import { TESTNET } from '../src/core/types.js';
 import { createPersistentStores, resolveStateDbPath } from '../src/pairing/persistentStores.js';
 import { TESTNET_GENESIS_HASH, WalletSession } from '../src/pairing/walletSession.js';
 import { createAgentIdentityVerifier } from '../src/pairing/agentTrust.js';
-import { AgenticWalletManager } from '../src/pairing/agenticWallet.js';
+import { AgenticWalletManager, resolveSponsorReadiness, type SponsorReadinessState } from '../src/pairing/agenticWallet.js';
 import { WalletStore } from '../src/pairing/walletStore.js';
 import { VaultKeyStore } from '../src/pairing/embeddedVault.js';
 import { OWNER_PRIMARY_WALLET, assertAgreedPayTo } from '../src/core/walletRoles.js';
@@ -276,18 +276,36 @@ async function main(): Promise<void> {
   }, 60_000);
   idleTimer.unref();
 
-  const walletManager = new AgenticWalletManager({
-    store: walletStore,
-    keyStore: vault,
-    permissions,
-    pairingStore: store,
-  });
-
   // One facilitator instance shared by the skills executor, the
   // provider, the agent-wallet client executor, and the checkout
   // service, so a checkout settles through the same facilitator the
   // provider verifies against.
   const facilitator = mockFacilitator('ok');
+
+  // Sponsor readiness for the wallet manager, probed once at startup
+  // from the facilitator this process actually settles through plus
+  // the configured sponsor account (see `resolveSponsorReadiness`).
+  // Without this wiring the sponsor leg is 'unknown' and no wallet is
+  // ever payment-ready, so checkout preparation can never succeed —
+  // even with the vault unlocked and a fee payer configured. A failed
+  // probe marks the sponsor unavailable but does not refuse startup:
+  // pairing and the unpaid paths still serve, and preparation fails
+  // closed at payment time.
+  let sponsorState: SponsorReadinessState = 'unknown';
+  try {
+    const supported = await facilitator.getSupported();
+    sponsorState = resolveSponsorReadiness({ supported, network: NETWORK, feePayer: FEE_PAYER });
+  } catch {
+    sponsorState = 'unavailable';
+  }
+
+  const walletManager = new AgenticWalletManager({
+    store: walletStore,
+    keyStore: vault,
+    permissions,
+    pairingStore: store,
+    sponsorReadiness: () => sponsorState,
+  });
 
   // Real Testnet chain verifier. The provider never releases content unless
   // the on-chain read confirms a finalized, matching transaction. The previous
