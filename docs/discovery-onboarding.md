@@ -148,7 +148,7 @@ database. `--db` overrides the database path for one invocation;
 > defaults.** The example below uses CIS-8004 token ID `1004`, owner
 > `4dWn8miA4PB7qE7mQpAPtG71JNWz5BBsNJPuq98znRF5evZg4d`, Agent URI
 > `https://api.sabokun.my.id/agenttrust/.well-known/agent-card.json`,
-> and payment recipient `3dX7PEbUkmarXKhPo6HwRK6YWZtmAgJdDRt5UELd7k63AsUwUB`
+> and payment recipient `4dWn8miA4PB7qE7mQpAPtG71JNWz5BBsNJPuq98znRF5evZg4d`
 > because it registers AgentTrust's own provider. **Do not copy them
 > verbatim for your own provider.** An independent operator must replace
 > all four with their own token ID, owner address, Agent URI, and payment
@@ -166,7 +166,7 @@ agenttrust-discovery register \
   --token-id 1004 \
   --owner 4dWn8miA4PB7qE7mQpAPtG71JNWz5BBsNJPuq98znRF5evZg4d \
   --agent-uri https://api.sabokun.my.id/agenttrust/.well-known/agent-card.json \
-  --amount 10 --pay-to 3dX7PEbUkmarXKhPo6HwRK6YWZtmAgJdDRt5UELd7k63AsUwUB \
+  --amount 10 --pay-to 4dWn8miA4PB7qE7mQpAPtG71JNWz5BBsNJPuq98znRF5evZg4d \
   [--max-timeout 300] [--price-description "Per price-tick request"] \
   [--id svc_price-feed] [--actor alice]
 

@@ -889,6 +889,31 @@ function createApiHandler(deps: PairingServerDeps) {
     // embedded wallet context (iframe), minting a single-use approval
     // token per request exactly like the permission-approval model, and
     // signing only after an explicit decision on that token.
+    //
+    // What binds a request here — and what does not:
+    // - The session id IS the pairing id: a deterministic hash of public
+    //   inputs (agent id, wallet address, network) plus the creation
+    //   second. Anyone who knows those inputs can compute it. It is a
+    //   lookup key for the pairing's own session context, never a
+    //   credential, and must never be treated as one.
+    // - `origin` arrives in the request body and is checked against the
+    //   context's allow-list. It is a caller-supplied string, not a
+    //   verified HTTP Origin header.
+    // - What the server does enforce: the pairing server binds
+    //   loopback-only (a non-loopback bind refuses startup, and
+    //   requests that did not arrive on a loopback socket are refused);
+    //   the request is validated against the pairing's own live session
+    //   context and wallet; each nonce is accepted once; the approval
+    //   token is single-use, expires, and is consumed before any
+    //   signing; the transaction is re-validated before signing and the
+    //   signer runs its own permission gates.
+    // - Residual risk: a caller that already reaches this loopback
+    //   server can mint a request and approve it with the returned
+    //   token without a human in the loop. The approval page is the
+    //   human step; the server cannot tell it apart from a direct
+    //   loopback caller. The exposure is bounded by the loopback bind
+    //   plus the signer's permission gates (caps, recipient allow-list)
+    //   and transaction validation.
     if (method === 'POST' && url === '/api/agent-wallet/request') {
       const body = await readJson(req);
       const origin = body?.['origin'];

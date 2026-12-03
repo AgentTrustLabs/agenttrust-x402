@@ -34,8 +34,11 @@ import type { PaymentPayload, PaymentRequirements } from '@x402/core/types';
 const CAIP2 = 'ccd:4221332d34e1694168c2a0c0b3fd0f27';
 const MAINNET_CAIP2 = 'ccd:9dd9ca4d19e9393877d2c44b70f89acb';
 const OWNER = '4dWn8miA4PB7qE7mQpAPtG71JNWz5BBsNJPuq98znRF5evZg4d';
-const AGENT_ACCOUNT = '3whdieGHx43KKRwQYbC5pAUdmWZ61B7yreNRU9i36MtdCvajR8';
-const PAY_TO = '4EfgogKPXiP1PZpEE4YVZkU4KYFMyvtRKCQ8JEJLdhtaPdQuT5';
+// PAY_TO is the agreed provider recipient (the same account as the
+// owner for agent 1004). AGENT_ACCOUNT is a stub-world sender: a
+// well-formed address literal used only inside these stubs.
+const AGENT_ACCOUNT = '4Ju56oebykdFXWwxmQfzUeEdHu9hJdYb4NJUX6tRRQCPybaitZ';
+const PAY_TO = '4dWn8miA4PB7qE7mQpAPtG71JNWz5BBsNJPuq98znRF5evZg4d';
 const OTHER_PAY_TO = '4MyVHYbRkAU6fqQsoSDzni6mrVz1KEvhDJoMVmDmrCgPBD8b7S';
 const BASE_URL = 'http://127.0.0.1:9/a2a/agents/1004';
 

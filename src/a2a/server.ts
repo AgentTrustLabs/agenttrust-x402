@@ -742,11 +742,13 @@ export class A2AServer {
   /**
    * Cross-check caller-asserted attribution against the facilitator's
    * own payment list (`GET /payments`), which carries the agent/wallet
-   * recorded at settle time. A row matches when it carries this
+   * recorded at settle time. A row matches only when it carries this
    * payment's digest under the asserted agent/wallet with the same
-   * settlement transaction. Any other outcome — no list endpoint, a
-   * failed or malformed read, no matching row — leaves the attribution
-   * caller-asserted (unverified); the payment itself is unaffected.
+   * settlement transaction hash. A row without a transaction hash
+   * cannot prove it is the same settlement and does not match. Any
+   * other outcome — no list endpoint, a failed or malformed read, no
+   * matching row — leaves the attribution caller-asserted (unverified);
+   * the payment itself is unaffected.
    */
   private async checkAttributionAgainstList(
     digest: string,
@@ -766,7 +768,7 @@ export class A2AServer {
           row['paymentDigest'] === digest &&
           row['agentId'] === attribution.agentId &&
           row['walletId'] === attribution.walletId &&
-          (typeof row['transactionHash'] !== 'string' || row['transactionHash'] === txHash),
+          row['transactionHash'] === txHash,
       );
       return match ? 'verified' : 'caller-asserted';
     } catch {
@@ -997,28 +999,16 @@ export class A2AServer {
 
     const settledAt = a2aTimestamp(this.now());
     // Resolve the block from the facilitator's stored record when available.
+    // The detail endpoint carries no agent/wallet attribution (see
+    // verifySettlement.ts): only the block number is read here. Attribution
+    // is verified only against the facilitator's payment list below.
     let block: number | null = null;
-    let attributionChecked = false;
     try {
       if (this.facilitator.getPaymentDetail) {
         const detail = await this.facilitator.getPaymentDetail(digest);
         if (detail.status === 200 && isRecord(detail.body)) {
           const body = detail.body as Record<string, unknown>;
           if (typeof body['block'] === 'number') block = body['block'];
-          const recAgent = body['agentId'];
-          const recWallet = body['walletId'];
-          if (typeof recAgent === 'string' && typeof recWallet === 'string' && attribution) {
-            attributionChecked = true;
-            if (recAgent !== attribution.agentId || recWallet !== attribution.walletId) {
-              const failed = this.failTask(
-                task,
-                'settlement attribution mismatch',
-                `facilitator record attributes the payment to ${recAgent}/${recWallet}, not the asserted caller`,
-                'failed',
-              );
-              return { ...failed, ambiguous: false };
-            }
-          }
         }
       }
     } catch {
@@ -1030,16 +1020,14 @@ export class A2AServer {
     // Attribution cross-check against the facilitator's own payment
     // list, which DOES carry the attribution recorded at settle time
     // (the detail endpoint does not). A matching row — same digest,
-    // same asserted agent/wallet, same settlement transaction —
+    // same asserted agent/wallet, same settlement transaction hash —
     // verifies the attribution; anything else leaves it
     // caller-asserted (unverified), recorded as such. The check never
     // fails the payment: the chain gate below is the independent
     // settlement proof.
     let attributionStatus: 'verified' | 'caller-asserted' | null = null;
     if (attribution) {
-      attributionStatus = attributionChecked
-        ? 'verified'
-        : await this.checkAttributionAgainstList(digest, settle.transaction, attribution);
+      attributionStatus = await this.checkAttributionAgainstList(digest, settle.transaction, attribution);
     }
 
     // INDEPENDENT on-chain verification: the facilitator's settle

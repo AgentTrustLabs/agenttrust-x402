@@ -71,9 +71,12 @@ import type { PaymentPayload, PaymentRequirements } from '@x402/core/types';
 const CAIP2 = 'ccd:4221332d34e1694168c2a0c0b3fd0f27';
 const GENESIS = '4221332d34e1694168c2a0c0b3fd0f273809612cb13d000d5c2e00e85f50f796';
 const OWNER = '4dWn8miA4PB7qE7mQpAPtG71JNWz5BBsNJPuq98znRF5evZg4d';
-const AGENT_ACCOUNT = '3whdieGHx43KKRwQYbC5pAUdmWZ61B7yreNRU9i36MtdCvajR8';
+// PAY_TO is the agreed provider recipient (the same account as the
+// owner for agent 1004). AGENT_ACCOUNT is a stub-world sender: a
+// well-formed address literal used only inside these stubs.
+const AGENT_ACCOUNT = '4Ju56oebykdFXWwxmQfzUeEdHu9hJdYb4NJUX6tRRQCPybaitZ';
 const FEE_PAYER = '3xRV448QMiTDyeAdiS9FfzZLWFUnKqTJZ2bx2aNd44zksrSxUK';
-const PAY_TO = '4EfgogKPXiP1PZpEE4YVZkU4KYFMyvtRKCQ8JEJLdhtaPdQuT5';
+const PAY_TO = '4dWn8miA4PB7qE7mQpAPtG71JNWz5BBsNJPuq98znRF5evZg4d';
 const PROVIDER_AGENT_ID = '1004';
 const FOREIGN_PROVIDER_ID = '1500';
 const CALLER_AGENT_ID = 'agent-1';
@@ -87,7 +90,7 @@ const sha256 = (s: string): string => createHash('sha256').update(s).digest('hex
 
 // ── test facilitator double (tests only) ────────────────────────────────────
 
-type ListMode = 'match' | 'mismatch' | 'absent' | 'unavailable';
+type ListMode = 'match' | 'mismatch' | 'absent' | 'unavailable' | 'noTxHash';
 
 /**
  * In-memory facilitator: verify runs the REAL preflight, settle is
@@ -104,6 +107,10 @@ class TestFacilitator implements ConsumerFacilitator {
   settleCalls = 0;
   listCalls = 0;
   listMode: ListMode = 'match';
+  // When set, the detail endpoint carries attribution for someone else.
+  // The production detail endpoint carries none; this proves the server
+  // ignores it and lets the list decide.
+  detailAttribution: { agentId: string; walletId: string } | null = null;
   listPayments?: (limit?: number, filter?: { agentId?: string; walletId?: string }) => Promise<{ status: number; body: unknown }>;
 
   constructor(opts: { hasList?: boolean } = {}) {
@@ -115,7 +122,7 @@ class TestFacilitator implements ConsumerFacilitator {
         const rows = [...this.records.values()].map((rec) => ({
           paymentDigest: rec.digest,
           state: 'finalized',
-          transactionHash: rec.txHash,
+          ...(this.listMode === 'noTxHash' ? {} : { transactionHash: rec.txHash }),
           agentId: this.listMode === 'mismatch' ? 'someone-else' : rec.agentId,
           walletId: this.listMode === 'mismatch' ? 'w-someone-else' : rec.walletId,
           amount: '1',
@@ -163,7 +170,10 @@ class TestFacilitator implements ConsumerFacilitator {
   async getPaymentDetail(id: string): Promise<{ status: number; body: unknown }> {
     const rec = this.records.get(id);
     if (!rec) return { status: 404, body: { error: 'not found' } };
-    return { status: 200, body: { digest: rec.digest, transaction: rec.txHash, block: rec.block } };
+    return {
+      status: 200,
+      body: { digest: rec.digest, transaction: rec.txHash, block: rec.block, ...(this.detailAttribution ?? {}) },
+    };
   }
 }
 
@@ -569,6 +579,53 @@ test('attribution: no list endpoint leaves the attribution caller-asserted, paym
     });
     ok(result.paid, 'paid task reports paid:true');
     eq(w.taskStore.get(result.task.id)?.attributionStatus, 'caller-asserted', 'unavailable list leaves the attribution caller-asserted');
+  } finally {
+    await w.close();
+  }
+});
+
+test('attribution: a list row without a transaction hash does not verify the attribution', async () => {
+  const facilitator = new TestFacilitator();
+  facilitator.listMode = 'noTxHash';
+  const w = await buildWorld({ facilitator });
+  try {
+    const result = await sendTaskWithPayment(w.client, {
+      text: 'abc',
+      skillId: 'reverse_text',
+      agent: { agentId: CALLER_AGENT_ID, ownerWalletAddress: OWNER, network: CAIP2 },
+      walletId: w.callerWalletId,
+      payment: w.executor,
+      expectedPayTo: PAY_TO,
+    });
+    ok(result.paid, 'paid task reports paid:true');
+    eq(result.task.status.state, 'TASK_STATE_COMPLETED', 'paid task completes on the chain gate alone');
+    eq(
+      w.taskStore.get(result.task.id)?.attributionStatus,
+      'caller-asserted',
+      'a hash-less list row cannot prove the same settlement',
+    );
+  } finally {
+    await w.close();
+  }
+});
+
+test('attribution: a detail record naming another caller is ignored; the list decides', async () => {
+  const facilitator = new TestFacilitator();
+  facilitator.listMode = 'match';
+  facilitator.detailAttribution = { agentId: 'someone-else', walletId: 'w-someone-else' };
+  const w = await buildWorld({ facilitator });
+  try {
+    const result = await sendTaskWithPayment(w.client, {
+      text: 'abc',
+      skillId: 'reverse_text',
+      agent: { agentId: CALLER_AGENT_ID, ownerWalletAddress: OWNER, network: CAIP2 },
+      walletId: w.callerWalletId,
+      payment: w.executor,
+      expectedPayTo: PAY_TO,
+    });
+    ok(result.paid, 'paid task reports paid:true');
+    eq(result.task.status.state, 'TASK_STATE_COMPLETED', 'a stray detail attribution does not fail the task');
+    eq(w.taskStore.get(result.task.id)?.attributionStatus, 'verified', 'the list, not the detail, verifies the attribution');
   } finally {
     await w.close();
   }
