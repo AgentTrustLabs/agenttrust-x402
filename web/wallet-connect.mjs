@@ -11,11 +11,16 @@
  * or any payment API.
  *
  * Flow: detect the extension → connect → selected Testnet account →
- * backend challenge → wallet signs it → the server verifies ownership
- * (`/api/verify`) → the server verifies the CIS-8004 identity and pairs
- * (`/api/pair`) → the server issues a session bearer credential → the
+ * re-authentication challenge for the already-paired agent
+ * (`/api/reauth/challenge`) → the page shows the registered signer in
+ * full and the purpose, the user confirms, then the wallet signs the
+ * `AgentTrust re-authentication` message → the server verifies the
+ * signature and issues a session bearer credential (`/api/reauth`) → the
  * session is validated through `GET /api/session` before the UI ever shows
- * an authenticated state.
+ * an authenticated state. An agent with no pairing takes the original
+ * pairing flow instead: backend challenge (`/api/challenge`) → wallet
+ * signs it → the server verifies ownership (`/api/verify`) → the server
+ * verifies the CIS-8004 identity and pairs (`/api/pair`) → session.
  *
  * The bearer credential lives in memory only (a closure variable). It is
  * never written to localStorage, sessionStorage, IndexedDB, a URL, a log,
@@ -41,6 +46,9 @@
 // connecting: detection / connect / account / chain in progress.
 // connected-unverified: wallet connected on Testnet, not yet verified.
 // verifying: challenge requested, signature requested, ownership verifying.
+// awaiting-confirmation: a re-authentication challenge was issued for an
+// already-paired agent and the page is showing the registered signer in
+// full and the purpose; no signature is requested until the user confirms.
 // pairing: ownership verified, pairing + session issuance in progress.
 // session-active: session validated against the server.
 // session-expired / session-revoked: the server rejected the credential.
@@ -51,6 +59,7 @@ export const WalletStates = Object.freeze([
   'connecting',
   'connected-unverified',
   'verifying',
+  'awaiting-confirmation',
   'pairing',
   'session-active',
   'session-expired',
@@ -73,6 +82,8 @@ export const WalletErrors = Object.freeze({
   OWNERSHIP_FAILED: 'ownership_failed',
   IDENTITY_NOT_TRUSTED: 'identity_not_trusted',
   PAIRING_FAILED: 'pairing_failed',
+  WRONG_SIGNER: 'wrong_signer',
+  CONFIRMATION_CANCELLED: 'confirmation_cancelled',
   SESSION_UNAVAILABLE: 'session_unavailable',
   SESSION_VALIDATION_FAILED: 'session_validation_failed',
   REVOKE_FAILED: 'revoke_failed',
@@ -131,8 +142,18 @@ export function createWalletConnection(opts = {}) {
    * a confirmed one. It is reset when a new session is issued.
    */
   let revocation = null;
-  /** @type {{ message: string; expiresAt: number } | null} */
+  /** @type {{ message: string; expiresAt: number; walletAddress?: string; purpose?: 'pairing' | 'reauth' } | null} */
   let challenge = null;
+  /**
+   * Deferred for a re-authentication confirmation wait: set while the
+   * state is `awaiting-confirmation`, resolved by confirmReauthSign() /
+   * cancelReauthSign(). The epoch guards the silent-cancel path:
+   * disconnect(), dispose(), and the provider event handlers resolve the
+   * wait after setting their own state, and the waiter must not overwrite
+   * that state when its promise resolves.
+   */
+  let pendingConfirmation = null;
+  let confirmationEpoch = 0;
   const listeners = [];
 
   const apiUrl = (path) => (apiBase ? apiBase + path : path);
@@ -167,6 +188,49 @@ export function createWalletConnection(opts = {}) {
   function setRevocation(value) {
     revocation = value;
     onStateChange(state, context());
+  }
+
+  /**
+   * Wait for the user to confirm a re-authentication signature request.
+   * Resolves true on confirm, false on cancel.
+   */
+  function waitForReauthConfirmation() {
+    return new Promise((resolve) => {
+      pendingConfirmation = { resolve };
+    });
+  }
+
+  /** The user confirmed the re-authentication signature request. */
+  function confirmReauthSign() {
+    if (!pendingConfirmation) return false;
+    const { resolve } = pendingConfirmation;
+    pendingConfirmation = null;
+    resolve(true);
+    return true;
+  }
+
+  /** The user declined the re-authentication signature request. */
+  function cancelReauthSign() {
+    if (!pendingConfirmation) return false;
+    const { resolve } = pendingConfirmation;
+    pendingConfirmation = null;
+    resolve(false);
+    return true;
+  }
+
+  /**
+   * Drop a pending confirmation without a state change: the caller
+   * (disconnect, dispose, or a provider event handler) already set the
+   * new state, and the waiter must not overwrite it when its promise
+   * resolves. Bumps the epoch so the waiter can tell a silent cancel
+   * from a user cancel.
+   */
+  function cancelPendingConfirmationSilently() {
+    if (!pendingConfirmation) return;
+    const { resolve } = pendingConfirmation;
+    pendingConfirmation = null;
+    confirmationEpoch += 1;
+    resolve(false);
   }
 
   /**
@@ -369,7 +433,9 @@ export function createWalletConnection(opts = {}) {
     // A new account is not the old session's account: clear it immediately,
     // require a fresh challenge and verification. Never auto-pair the new
     // account. The old session is also revoked server-side in the
-    // background (revokeOldSession); the UI shows the outcome.
+    // background (revokeOldSession); the UI shows the outcome. A pending
+    // re-authentication confirmation is dropped: it named the old account.
+    cancelPendingConfirmationSilently();
     const oldToken = credential?.token ?? null;
     clearCredential();
     if (typeof accountAddress === 'string' && accountAddress.length > 0) {
@@ -380,6 +446,7 @@ export function createWalletConnection(opts = {}) {
   }
 
   async function onAccountDisconnectedAsync() {
+    cancelPendingConfirmationSilently();
     const oldToken = credential?.token ?? null;
     clearCredential();
     setState('disconnected', null, 'wallet_disconnected');
@@ -389,6 +456,7 @@ export function createWalletConnection(opts = {}) {
   async function onChainChangedAsync(chain) {
     // A network change invalidates the authenticated context immediately,
     // and the old session is revoked server-side in the background.
+    cancelPendingConfirmationSilently();
     const oldToken = credential?.token ?? null;
     clearCredential();
     if (wallet && !chainMatchesExpected(chain, wallet.network)) {
@@ -463,13 +531,116 @@ export function createWalletConnection(opts = {}) {
     return true;
   }
 
-  /** Challenge → sign → verify ownership → pair → validate the session. */
-  async function verifyAndPair() {
-    if (!provider || !wallet) {
-      setState('error', WalletErrors.WALLET_UNAVAILABLE);
+  /**
+   * Accept a session issued by the server (pairing or re-authentication):
+   * keep the credential in memory only, then validate it against the
+   * server before trusting it. Returns true only on a validated session.
+   */
+  async function acceptSession(sessionField) {
+    if (!sessionField || typeof sessionField.secret !== 'string') {
+      // Paired / re-authenticated, but no session was issued: never show
+      // an authenticated state.
+      setState('connected-unverified', WalletErrors.SESSION_UNAVAILABLE);
+      return false;
+    }
+    credential = {
+      id: sessionField.id,
+      secret: sessionField.secret,
+      token: `${sessionField.id}.${sessionField.secret}`,
+      expiresAt: sessionField.expiresAt,
+    };
+    revocation = null;
+    // Validate the returned session against the server before trusting it.
+    const valid = await validateSession();
+    if (!valid) return false;
+    setState('session-active');
+    return true;
+  }
+
+  /**
+   * Re-authentication for an already-paired agent: show the registered
+   * signer in full and the purpose, wait for the user's explicit
+   * confirmation, then sign the re-authentication message and exchange
+   * the signature for a session. No signature is requested before the
+   * user confirms.
+   */
+  async function verifyAndReauth(reauthChallenge) {
+    // The challenge names the only account that may sign. A different
+    // selected account can never produce an accepted signature, so fail
+    // closed here instead of prompting the wallet for a doomed signature.
+    if (wallet.account !== reauthChallenge.walletAddress) {
+      setState('connected-unverified', WalletErrors.WRONG_SIGNER);
+      return false;
+    }
+    challenge = {
+      message: reauthChallenge.message,
+      expiresAt: reauthChallenge.expiresAt,
+      walletAddress: reauthChallenge.walletAddress,
+      purpose: 'reauth',
+    };
+    // The UI reads `challenge` from the context to display the registered
+    // signer in full, the purpose, and the no-funds note before any
+    // signature is requested.
+    setState('awaiting-confirmation');
+    const epochBefore = confirmationEpoch;
+    const confirmed = await waitForReauthConfirmation();
+    if (confirmationEpoch !== epochBefore) return false;
+    if (!confirmed) {
+      challenge = null;
+      setState('connected-unverified', WalletErrors.CONFIRMATION_CANCELLED);
+      return false;
+    }
+    // The account may have changed while the confirmation was pending;
+    // re-check before signing so a stale confirmation can never sign
+    // for the wrong account.
+    if (wallet.account !== reauthChallenge.walletAddress) {
+      challenge = null;
+      setState('connected-unverified', WalletErrors.WRONG_SIGNER);
       return false;
     }
     setState('verifying');
+    let signature;
+    try {
+      signature = await provider.signMessage(wallet.account, reauthChallenge.message);
+    } catch {
+      setState('connected-unverified', WalletErrors.SIGNATURE_REJECTED);
+      return false;
+    }
+    const reauthRes = await apiJson('/api/reauth', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        agentId: wallet.agentId,
+        challengeId: reauthChallenge.challengeId,
+        walletAddress: wallet.account,
+        signature,
+      }),
+    });
+    if (reauthRes.status !== 200 || !reauthRes.body || reauthRes.body.ok !== true) {
+      const reason = reauthRes.body?.error;
+      if (reason === 'wrong_signer') {
+        setState('connected-unverified', WalletErrors.WRONG_SIGNER);
+      } else if (
+        reason === 'challenge_expired' ||
+        reason === 'challenge_used' ||
+        reason === 'unknown_challenge'
+      ) {
+        setState('connected-unverified', WalletErrors.CHALLENGE_FAILED);
+      } else if (reason === 'not_paired') {
+        setState('connected-unverified', WalletErrors.PAIRING_FAILED);
+      } else {
+        setState('connected-unverified', WalletErrors.OWNERSHIP_FAILED);
+      }
+      return false;
+    }
+    return acceptSession(reauthRes.body.session);
+  }
+
+  /**
+   * Original pairing flow for an agent with no pairing yet: challenge →
+   * sign → verify ownership → pair → session. Behaviour unchanged.
+   */
+  async function pairNewAgent() {
     let challengeRes;
     try {
       challengeRes = await apiJson('/api/challenge', {
@@ -485,7 +656,7 @@ export function createWalletConnection(opts = {}) {
       setState('connected-unverified', WalletErrors.CHALLENGE_FAILED);
       return false;
     }
-    challenge = { message: challengeRes.body.message, expiresAt: challengeRes.body.expiresAt };
+    challenge = { message: challengeRes.body.message, expiresAt: challengeRes.body.expiresAt, purpose: 'pairing' };
     // The UI reads `challenge` from the context to display the purpose and
     // the wallet context while the wallet prompts for the signature.
     setState('verifying');
@@ -529,23 +700,49 @@ export function createWalletConnection(opts = {}) {
       }
       return false;
     }
-    if (!pairRes.body.session || typeof pairRes.body.session.secret !== 'string') {
-      // Paired, but no session was issued: never show an authenticated state.
-      setState('connected-unverified', WalletErrors.SESSION_UNAVAILABLE);
+    return acceptSession(pairRes.body.session);
+  }
+
+  /**
+   * Challenge → sign → verify ownership → pair → validate the session.
+   * Already-paired agents renew their session through the
+   * re-authentication endpoints first; the server answers 404 when the
+   * agent has no pairing, and only then does the original pairing flow
+   * run. Any other re-authentication failure fails closed here — a
+   * transport or server error must never silently become a pairing
+   * attempt, and no signature is requested before the user confirms.
+   */
+  async function verifyAndPair() {
+    if (!provider || !wallet) {
+      setState('error', WalletErrors.WALLET_UNAVAILABLE);
       return false;
     }
-    credential = {
-      id: pairRes.body.session.id,
-      secret: pairRes.body.session.secret,
-      token: `${pairRes.body.session.id}.${pairRes.body.session.secret}`,
-      expiresAt: pairRes.body.session.expiresAt,
-    };
-    revocation = null;
-    // Validate the returned session against the server before trusting it.
-    const valid = await validateSession();
-    if (!valid) return false;
-    setState('session-active');
-    return true;
+    if (pendingConfirmation) return false;
+    setState('verifying');
+    let reauthRes;
+    try {
+      reauthRes = await apiJson('/api/reauth/challenge', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ agentId: wallet.agentId }),
+      });
+    } catch (err) {
+      setState('error', err instanceof Error ? err.message : WalletErrors.API_UNREACHABLE);
+      return false;
+    }
+    if (
+      reauthRes.status === 200 &&
+      reauthRes.body &&
+      typeof reauthRes.body.message === 'string' &&
+      typeof reauthRes.body.walletAddress === 'string'
+    ) {
+      return verifyAndReauth(reauthRes.body);
+    }
+    if (reauthRes.status !== 404) {
+      setState('connected-unverified', WalletErrors.CHALLENGE_FAILED);
+      return false;
+    }
+    return pairNewAgent();
   }
 
   /** Re-validate the current session against the server. */
@@ -615,6 +812,9 @@ export function createWalletConnection(opts = {}) {
    * was revoked when it was not.
    */
   async function disconnect() {
+    // A pending re-authentication confirmation dies with the disconnect;
+    // the waiter must not overwrite the state set below.
+    cancelPendingConfirmationSilently();
     let revokeError = null;
     if (credential) {
       // The explicit disconnect waits for the durable server confirmation
@@ -650,6 +850,7 @@ export function createWalletConnection(opts = {}) {
 
   /** Remove all event listeners and clear the credential. */
   function dispose() {
+    cancelPendingConfirmationSilently();
     unsubscribeEvents();
     clearCredential();
     provider = null;
@@ -671,6 +872,8 @@ export function createWalletConnection(opts = {}) {
     connect,
     connectWallet,
     verifyAndPair,
+    confirmReauthSign,
+    cancelReauthSign,
     disconnect,
     refreshSession,
     validateSession,
@@ -699,6 +902,14 @@ export function createWalletConnection(opts = {}) {
  * @param {HTMLElement} els.connectButton the Connect Wallet button.
  * @param {HTMLElement} [els.disconnectButton] the Disconnect button.
  * @param {HTMLElement} [els.statusEl] an element that shows the state + server data.
+ * @param {HTMLElement} [els.confirmReauthButton] the Confirm button for a
+ *        re-authentication signature request; shown only while the state
+ *        is `awaiting-confirmation`. Without it the flow waits at that
+ *        state and never signs on its own — the page must provide it (or
+ *        call `connection.confirmReauthSign()` itself).
+ * @param {HTMLElement} [els.cancelReauthButton] the Cancel button for a
+ *        re-authentication signature request; shown only while the state
+ *        is `awaiting-confirmation`.
  * @param {object} [opts]
  * @param {string} [opts.apiBase] API origin; '' means same origin.
  * @param {number} [opts.timeoutMs] provider-detection timeout.
@@ -728,7 +939,11 @@ export function createWalletConnection(opts = {}) {
  * address, so the header fits a 390px viewport.
  */
 export function headerWalletView(state, ctx) {
-  const busy = state === 'connecting' || state === 'verifying' || state === 'pairing';
+  const busy =
+    state === 'connecting' ||
+    state === 'verifying' ||
+    state === 'awaiting-confirmation' ||
+    state === 'pairing';
   const pendingRevocation = ctx.revocation === 'pending';
   const unconfirmedRevocation = state === 'disconnected' && ctx.revocation === 'unconfirmed';
   const account = ctx.wallet ? ctx.wallet.account : null;
@@ -751,6 +966,9 @@ export function headerWalletView(state, ctx) {
   } else if (state === 'verifying') {
     control = 'loading';
     loadingText = 'Verifying…';
+  } else if (state === 'awaiting-confirmation') {
+    control = 'loading';
+    loadingText = 'Confirm signature…';
   } else if (state === 'pairing') {
     control = 'loading';
     loadingText = 'Pairing…';
@@ -772,7 +990,7 @@ export function headerWalletView(state, ctx) {
 }
 
 export function bindWalletUI(els, opts = {}) {
-  const { connectButton, disconnectButton, statusEl } = els;
+  const { connectButton, disconnectButton, statusEl, confirmReauthButton, cancelReauthButton } = els;
 
   function render(state, ctx) {
     // Button visibility is driven by the state machine alone (one source
@@ -780,6 +998,8 @@ export function bindWalletUI(els, opts = {}) {
     //   disconnected            Connect visible, Disconnect hidden
     //   connecting/verifying/   both hidden (no duplicate request)
     //   pairing
+    //   awaiting-confirmation   Connect + Disconnect hidden; the Confirm
+    //                           and Cancel buttons below are shown instead
     //   session-active          Connect hidden, Disconnect visible
     //   revocation pending      both hidden
     //   revocation confirmed    Connect visible, Disconnect hidden
@@ -790,7 +1010,11 @@ export function bindWalletUI(els, opts = {}) {
     // The `hidden` attribute only works because the page CSS has a
     // `[hidden] { display: none !important; }` rule — the button classes
     // set `display: inline-flex`, which otherwise overrides it.
-    const busy = state === 'connecting' || state === 'verifying' || state === 'pairing';
+    const busy =
+      state === 'connecting' ||
+      state === 'verifying' ||
+      state === 'awaiting-confirmation' ||
+      state === 'pairing';
     const pendingRevocation = ctx.revocation === 'pending';
     const unconfirmedRevocation = state === 'disconnected' && ctx.revocation === 'unconfirmed';
     if (connectButton) {
@@ -800,6 +1024,12 @@ export function bindWalletUI(els, opts = {}) {
     if (disconnectButton) {
       disconnectButton.hidden = !((state === 'session-active' && !pendingRevocation) || unconfirmedRevocation);
       disconnectButton.disabled = unconfirmedRevocation;
+    }
+    if (confirmReauthButton) {
+      confirmReauthButton.hidden = state !== 'awaiting-confirmation';
+    }
+    if (cancelReauthButton) {
+      cancelReauthButton.hidden = state !== 'awaiting-confirmation';
     }
     if (statusEl) {
       const lines = [];
@@ -814,6 +1044,16 @@ export function bindWalletUI(els, opts = {}) {
       if (ctx.challenge) {
         lines.push(`Challenge: ${ctx.challenge.message}`);
         lines.push(`Challenge expires: ${new Date(ctx.challenge.expiresAt * 1000).toISOString()}`);
+      }
+      if (ctx.challenge && ctx.challenge.purpose === 'reauth') {
+        // The registered signer is shown in full, before any signature
+        // is requested, so the operator can check it character by
+        // character against the account the wallet will sign with.
+        lines.push(`Registered signer: ${ctx.challenge.walletAddress}`);
+        lines.push('Purpose: pairing re-authentication only — no payment, no funds move, no broadcast.');
+        if (state === 'awaiting-confirmation') {
+          lines.push('Action needed: confirm below before the wallet is asked to sign.');
+        }
       }
       if (ctx.session) {
         lines.push(`Pairing: ${ctx.session.pairingId}`);
@@ -860,6 +1100,16 @@ export function bindWalletUI(els, opts = {}) {
   if (disconnectButton) {
     disconnectButton.addEventListener('click', async () => {
       await connection.disconnect();
+    });
+  }
+  if (confirmReauthButton) {
+    confirmReauthButton.addEventListener('click', () => {
+      connection.confirmReauthSign();
+    });
+  }
+  if (cancelReauthButton) {
+    cancelReauthButton.addEventListener('click', () => {
+      connection.cancelReauthSign();
     });
   }
   render(connection.getState(), connection.getContext());

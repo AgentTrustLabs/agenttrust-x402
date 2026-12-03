@@ -4990,6 +4990,14 @@
                  data: account, network, agent, pairing, session status/expiry.
                  No balances, no transaction history, no demo content. -->
             <pre id="wallet-status" data-wallet-state="disconnected" style="white-space:pre-wrap;margin:12px 0 0;font-size:12px;line-height:1.6;color:var(--text-secondary);">Wallet: disconnected</pre>
+            <!-- Re-authentication confirmation. Shown only while the wallet
+                 state machine waits at `awaiting-confirmation`: the agent is
+                 already paired, the status above names the registered signer
+                 in full, and nothing is signed until Confirm is clicked. -->
+            <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:10px;">
+              <button type="button" class="btn-accent" id="confirm-reauth-btn" hidden>Confirm — sign re-authentication</button>
+              <button type="button" class="btn-sm-ghost" id="cancel-reauth-btn" hidden>Cancel</button>
+            </div>
           </div>
 
           <!-- Right: Network Environment Separation -->
@@ -10599,9 +10607,12 @@
 
     // Real Concordium Browser Wallet connection (T5). The Connect Wallet
     // button runs the full flow: extension detection → Testnet account →
-    // challenge → wallet signature → server ownership verification → CIS-8004
-    // identity check → pairing → server session, validated through
-    // GET /api/session. The bearer credential stays in memory only.
+    // re-authentication challenge for the already-paired agent → the page
+    // shows the registered signer in full, the operator confirms, then
+    // the wallet signs → server session, validated through GET /api/session.
+    // An unpaired agent takes the original pairing flow instead: challenge
+    // → wallet signature → server ownership verification → CIS-8004 identity
+    // check → pairing → server session. The bearer credential stays in memory only.
     // The secondary button still describes WalletConnect, which is out of
     // scope for T5 and remains not implemented.
     //
@@ -10660,6 +10671,7 @@
         'session-active': ['CONNECTED', 'badge-live'],
         'connecting': ['CONNECTING', 'badge-pending'],
         'verifying': ['VERIFYING', 'badge-pending'],
+        'awaiting-confirmation': ['CONFIRM SIGNATURE', 'badge-pending'],
         'pairing': ['PAIRING', 'badge-pending'],
         'connected-unverified': ['CONNECTED — UNVERIFIED', 'badge-pending'],
         'disconnected': ['DISCONNECTED', 'badge-inconclusive'],
@@ -10684,6 +10696,10 @@
         statusText = 'CONNECTING — detecting wallet…';
       } else if (state === 'verifying') {
         statusText = 'VERIFYING — signing challenge…';
+      } else if (state === 'awaiting-confirmation') {
+        statusText = 'AWAITING CONFIRMATION — review the registered signer before signing';
+        const signer = ctx.challenge && ctx.challenge.walletAddress ? ctx.challenge.walletAddress : '—';
+        noteText = 'This agent is already paired. Re-authentication renews the session only: the wallet signs with the registered signer ' + signer + ' — no payment, no funds move, no broadcast. Confirm below to ask the wallet to sign, or cancel.';
       } else if (state === 'pairing') {
         statusText = 'PAIRING — verifying identity…';
       } else if (state === 'connected-unverified') {
@@ -10719,6 +10735,7 @@
           'session-active': 'ACTIVE (Session)',
           'connecting': 'CONNECTING',
           'verifying': 'VERIFYING',
+          'awaiting-confirmation': 'AWAITING CONFIRMATION',
           'pairing': 'PAIRING',
           'connected-unverified': 'CONNECTED (UNVERIFIED)',
           'disconnected': 'DISCONNECTED (No session)',
@@ -10804,11 +10821,17 @@
       connectButton: document.getElementById('header-connect-btn'),
       disconnectButton: document.getElementById('header-disconnect-btn'),
       statusEl: document.getElementById('wallet-status'),
+      confirmReauthButton: document.getElementById('confirm-reauth-btn'),
+      cancelReauthButton: document.getElementById('cancel-reauth-btn'),
     }, {
       // Connecting the owner wallet verifies ownership and opens a session
       // by reusing the existing provider pairing for agent 1004 (bound to
       // 4dWn…); the pairing itself is not changed and no second pairing is
-      // created. The owner authorization stays separate.
+      // created. An already-paired agent renews its session through the
+      // re-authentication endpoints: the page shows the registered signer
+      // in full and the operator confirms on this page before the wallet
+      // is asked to sign. An unpaired agent takes the original pairing
+      // flow. The owner authorization stays separate.
       pairOnConnect: true,
       onStateChange: (state, ctx) => {
         latestWalletState = state;
