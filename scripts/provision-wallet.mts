@@ -53,6 +53,8 @@ import {
 } from '../src/pairing/hdDerivation.js';
 import { promptHidden, promptLine } from '../src/pairing/ttyPrompt.js';
 import { GrpcAccountInfoProvider } from '../services/facilitator/src/grpcAccountInfoProvider.js';
+import { AgentRegistryMcp } from '../src/registry/mcpClient.js';
+import { verifyRegistryOwner } from '../src/pairing/agentTrust.js';
 
 const REPO_ROOT = new URL('../', import.meta.url).pathname;
 
@@ -154,6 +156,36 @@ async function main(): Promise<void> {
   if (accountInfo === null) {
     console.error(`owner account does not exist on ${network}: ${ownerWalletAddress}`);
     process.exit(1);
+  }
+
+  // 1b. Registry owner cross-check (read-only): the --owner value must be
+  // the registry owner for this token. A mismatch refuses provisioning:
+  // a wallet provisioned under a non-registry owner would never be
+  // served (the launcher resolves the owner from the registry and finds
+  // no wallet row for it). An unreachable registry only warns loudly —
+  // provisioning is operator-attended, the account's on-chain existence
+  // was just verified above, and the launcher re-verifies the owner
+  // against the registry at startup before serving anything.
+  const registryUrl = process.env.AGENTTRUST_REGISTRY_URL ?? TESTNET.mcpUrl;
+  const registry = new AgentRegistryMcp(registryUrl, network === TESTNET.caip2 ? 'testnet' : 'mainnet');
+  const ownerCheck = await verifyRegistryOwner(
+    async (_network: string, tokenId: number) => {
+      const record = await registry.callToolRaw<Record<string, unknown>>('agent_of', { token_id: tokenId });
+      return { agents: [record] };
+    },
+    agentId,
+    network,
+    ownerWalletAddress,
+  );
+  if (!ownerCheck.ok && !ownerCheck.registryUnreachable) {
+    console.error(`--owner does not match the registry owner: ${ownerCheck.reason}`);
+    process.exit(1);
+  }
+  if (!ownerCheck.ok) {
+    console.error(
+      `WARNING: could not verify --owner against the registry (${ownerCheck.reason}) — proceeding without registry confirmation. ` +
+        'The launcher re-verifies the owner at startup before serving anything.',
+    );
   }
 
   const vault = new VaultKeyStore(vaultDir);

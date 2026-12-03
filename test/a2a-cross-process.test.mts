@@ -431,7 +431,7 @@ test('cross-process: Agent A (driver process) ↔ Agent B (a2a-server process) �
     eq(paidTask['payTo'], PAY_TO, 'paid task payTo is the provider account');
     eq(paidTask['amount'], '1', 'paid task amount is 1 µCCD');
     eq(paidTask['walletId'], callerWalletId, 'paid task used agent-1’s DEDICATED wallet');
-    eq(paidTask['senderAccount'], '3whdieGHx43KKRwQYbC5pAUdmWZ61B7yreNRU9i36MtdCvajR8', 'paid task sender is agent-1’s account');
+    eq(paidTask['senderAccount'], result['callerAccount'], 'paid task sender is agent-1’s account (as the driver reported it)');
     eq(paidTask['recordsDelta'], 1, 'paid task: exactly one new facilitator payment record (the facilitator DID settle)');
     eq(paidTask['verifyDelta'], 2, 'paid task: verify called twice (driver executor + B server)');
     eq(paidTask['settleDelta'], 2, 'paid task: settle called twice (driver executor + B idempotent replay)');

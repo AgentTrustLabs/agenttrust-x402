@@ -46,7 +46,7 @@
  * in the result file otherwise.
  */
 
-import { generateKeyPairSync, sign as edSign } from 'node:crypto';
+import { generateKeyPairSync, createHash, sign as edSign } from 'node:crypto';
 import { writeFileSync } from 'node:fs';
 import { AccountAddress, signMessage } from '@concordium/web-sdk';
 import { makeFakeAccountInfo } from '../services/facilitator/src/senderVerifier.js';
@@ -65,7 +65,16 @@ import { validateAgentCard } from '../src/a2a/agentCard.js';
 const CAIP2 = 'ccd:4221332d34e1694168c2a0c0b3fd0f27';
 const GENESIS_HASH = '4221332d34e1694168c2a0c0b3fd0f273809612cb13d000d5c2e00e85f50f796'; // Testnet genesis hash (public value)
 const OWNER = '4dWn8miA4PB7qE7mQpAPtG71JNWz5BBsNJPuq98znRF5evZg4d';
-const AGENT_ACCOUNT = '3whdieGHx43KKRwQYbC5pAUdmWZ61B7yreNRU9i36MtdCvajR8';
+/** Synthetic but validly-encoded Concordium address (fixture-only, agent-1's own account). */
+function syntheticAddress(seed: string): string {
+  const digest = createHash('sha256').update(seed).digest();
+  const bytes = new Uint8Array(digest).buffer as ArrayBuffer;
+  const address = AccountAddress.fromBuffer(bytes);
+  const base58 = address.toString();
+  if (base58.length !== 50) throw new Error(`synthetic address for ${seed} is not 50 chars`);
+  return base58;
+}
+const AGENT_ACCOUNT = syntheticAddress('agenttrust-test-agent-1');
 const NOT_READY_ACCOUNT = '4MyVHYbRkAU6fqQsoSDzni6mrVz1KEvhDJoMVmDmrCgPBD8b7S'; // isolated test account (not the owner wallet)
 const CALLER_AGENT_ID = 'agent-1';
 const NOT_READY_AGENT_ID = 'agent-2';

@@ -61,7 +61,13 @@ export interface DiscoveredAgent {
   skills: Array<{ id: string; name: string; paid: boolean; priceMicroCcd: string | null }>;
   /** The a2a-x402 extension declaration on the card. */
   x402Extension: { declared: boolean; required: boolean; uri: string | null };
-  /** True only when the card validates AND a wallet record exists for the agent. */
+  /**
+   * True only when the card validates AND a wallet record exists for the
+   * agent. That is all it means: it is not an owner match against the
+   * CIS-8004 record, not a card signature check (the card carries none),
+   * and not a provider-URL comparison. Callers must not treat it as
+   * proof of who owns the agent.
+   */
   verified: boolean;
   /** Human-readable check lines (each either passed or the reason it did not). */
   checks: string[];

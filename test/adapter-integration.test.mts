@@ -25,7 +25,7 @@ const SENDER = '3whdieGHx43KKRwQYbC5pAUdmWZ61B7yreNRU9i36MtdCvajR8';
 // The pipeline's sponsor binding uses the mock placeholder (matching createMockSigner's
 // default). The SDK adapter needs a real base58check address for its own construction and
 // signature flow; these are two different concerns.
-const SPONSOR = '3mockSponsorPlaceholderNotARealAccountAddress0000';
+const SPONSOR = '4Ju56oebykdFXWwxmQfzUeEdHu9hJdYb4NJUX6tRRQCPybaitZ';
 const SDK_SPONSOR = '4EfgogKPXiP1PZpEE4YVZkU4KYFMyvtRKCQ8JEJLdhtaPdQuT5';
 const PAY_TO = '4dWn8miA4PB7qE7mQpAPtG71JNWz5BBsNJPuq98znRF5evZg4d';
 const NOW = 1_800_000_000;

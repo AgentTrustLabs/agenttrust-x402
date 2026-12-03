@@ -289,6 +289,10 @@ export function validateServiceInput(input: unknown): string[] {
     if ((pr as ServicePricing).asset !== 'CCD') {
       errors.push("pricing.asset must be 'CCD'");
     }
+    // Registration checks the advertised recipient's format only. The
+    // registry serves any provider, so it does not pin one recipient
+    // here; the serving paths re-check the effective recipient before
+    // issuing a challenge or building a requirement.
     if (!isConcordiumAccount((pr as ServicePricing).payTo)) {
       errors.push('pricing.payTo must be a valid Concordium account address');
     }

@@ -434,6 +434,26 @@ test('expired payment is denied and never reaches the facilitator', async () => 
   eq(fac.calls.length, 0, 'facilitator never contacted');
 });
 
+test('a permission-check refusal releases a pre-made reservation (never leaves capacity held)', async () => {
+  const fac = mockFacilitator({ verify: 'ok', settle: 'ok' });
+  const released: string[] = [];
+  const d = await authorizePayment({
+    facilitator: fac,
+    paymentPayload: validPayload(),
+    requirements: baseReq(),
+    settle: true,
+    reservationId: 'res-premade-1',
+    permissionCheck: () => ({ ok: false as const, reason: 'authorization_revoked' }),
+    onSettleFail: (id) => {
+      released.push(id);
+    },
+  });
+  notOk(d.granted, 'denied');
+  ok(d.reason.includes('permission: authorization_revoked'), `reason names the refusal: ${d.reason}`);
+  eq(JSON.stringify(released), JSON.stringify(['res-premade-1']), 'the pre-made reservation was released');
+  eq(fac.calls.length, 0, 'facilitator never contacted');
+});
+
 test('expiry check tolerates payloads without an expiry claim', () => {
   ok(checkTransactionExpiry({ something: 'else' }, 1_800_000_000).ok, 'no expiry claim → defer to facilitator');
   ok(checkTransactionExpiry({}, 1_800_000_000).ok, 'empty body');

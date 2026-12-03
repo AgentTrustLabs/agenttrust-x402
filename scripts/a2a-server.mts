@@ -119,7 +119,7 @@ import { TESTNET } from '../src/core/types.js';
 import { a2aAgentBasePath, buildAgentTrustAgentCard } from '../src/a2a/agentCard.js';
 import { createFacilitatorLivenessTrackerFromConfig } from '../src/x402/facilitatorLiveness.js';
 import { classifyCompatibility } from '../src/payments/facilitator.js';
-import { CCD_TESTNET_CAIP2 } from '../src/payments/x402.js';
+import { CCD_TESTNET_CAIP2, isConcordiumAccount } from '../src/payments/x402.js';
 import { resolveRegistryOwner } from '../src/pairing/agentTrust.js';
 import { AgentRegistryMcp } from '../src/registry/mcpClient.js';
 import { A2A_SKILLS, isPaidSkill } from '../src/a2a/skills.js';
@@ -362,7 +362,11 @@ async function main(): Promise<void> {
   // but does not abort startup — free skills keep working.
   // The facilitator above was built by the liveness factory from the
   // resolved configuration; the tracker probes that same facilitator.
-  let feePayer: string | null = args['fee-payer'] ?? null;
+  const feePayerOverride = args['fee-payer'] ?? null;
+  if (feePayerOverride !== null && !isConcordiumAccount(feePayerOverride)) {
+    throw new Error(`a2a server: refusing to start: --fee-payer "${feePayerOverride}" is not a valid Concordium account address`);
+  }
+  let feePayer: string | null = feePayerOverride;
   // `seededFromStartup`: the startup /supported read below already
   // fetched the evidence the liveness tracker needs. When it succeeds
   // with a usable response the tracker is seeded from it instead of
@@ -370,22 +374,39 @@ async function main(): Promise<void> {
   // not two). Any other outcome leaves this false and the tracker
   // probes as before, so the failure path is unchanged.
   let seededFromStartup = false;
-  if (!feePayer) {
-    try {
-      const supported = await facilitator.getSupported();
-      const compat = classifyCompatibility(supported, network);
-      if (compat.usable && compat.feePayer) {
-        feePayer = compat.feePayer;
-        seededFromStartup = facilitatorLiveness.seed(supported) === 'ready';
-        console.log(`a2a server: facilitator ${facilitatorUrl} usable (${compat.reason})`);
-      } else {
-        console.log(`a2a server: facilitator NOT usable for paid skills (${compat.reason}) — paid skills DISABLED`);
+  // The /supported read runs whether or not the sponsor was overridden:
+  // an override that disagrees with the facilitator's own announcement
+  // refuses startup instead of serving with a sponsor the facilitator
+  // does not recognise (the chain gate compares the on-chain sponsor
+  // against this same value, so a wrong override would otherwise be
+  // self-consistent and undetected). An unreachable facilitator keeps
+  // the previous behaviour — the override stands, and the payment-time
+  // verify still gates every settlement.
+  let supported: unknown = null;
+  let supportedOk = false;
+  try {
+    supported = await facilitator.getSupported();
+    supportedOk = true;
+  } catch (e) {
+    console.log(`a2a server: facilitator UNREACHABLE at ${facilitatorUrl} — paid skills DISABLED (${(e as Error).message})`);
+  }
+  if (supportedOk) {
+    const compat = classifyCompatibility(supported, network);
+    if (compat.usable && compat.feePayer) {
+      if (feePayerOverride !== null && compat.feePayer !== feePayerOverride) {
+        throw new Error(
+          `a2a server: refusing to start: --fee-payer ${feePayerOverride} does not match the sponsor announced by the facilitator (${compat.feePayer})`,
+        );
       }
-    } catch (e) {
-      console.log(`a2a server: facilitator UNREACHABLE at ${facilitatorUrl} — paid skills DISABLED (${(e as Error).message})`);
+      if (feePayer === null) feePayer = compat.feePayer;
+      seededFromStartup = facilitatorLiveness.seed(supported) === 'ready';
+      console.log(`a2a server: facilitator ${facilitatorUrl} usable (${compat.reason})`);
+    } else {
+      console.log(`a2a server: facilitator NOT usable for paid skills (${compat.reason}) — paid skills DISABLED`);
     }
-  } else {
-    console.log(`a2a server: feePayer overridden from --fee-payer (${feePayer})`);
+  }
+  if (feePayerOverride !== null) {
+    console.log(`a2a server: feePayer overridden from --fee-payer (${feePayerOverride})`);
   }
   if (payTo && !feePayer) {
     console.log('a2a server: paid skills DISABLED (no sponsor address available)');
@@ -397,9 +418,8 @@ async function main(): Promise<void> {
   // evidence, so when it succeeded with a usable response the tracker
   // is seeded from it instead of fetching /supported a second time
   // (one /supported read at startup, not two). When there is no valid
-  // startup response — fetch failed, response unusable, or feePayer
-  // overridden — the tracker probes as before, so the failure path is
-  // unchanged. The interval refreshes it (30s probe, 90s freshness
+  // startup response — fetch failed or response unusable — the tracker
+  // probes as before, so the failure path is unchanged. The interval refreshes it (30s probe, 90s freshness
   // window), so a facilitator that dies after startup stops counting
   // as ready instead of staying ready forever. The payment path's own
   // live facilitator verify/settle still runs at payment time and is

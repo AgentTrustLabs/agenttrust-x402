@@ -13,8 +13,9 @@
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { eq, ok, notOk } from './helpers.mjs';
+import { eq, ok, notOk, throws } from './helpers.mjs';
 import { A2ATaskStore } from '../src/a2a/taskStore.js';
+import type { DatabaseSync } from 'node:sqlite';
 import type { Task } from '../src/a2a/types.js';
 
 const tests: Array<[string, () => Promise<void> | void]> = [];
@@ -194,6 +195,28 @@ test('store: a second open of the same file does not drop the tables', () => {
     a.close();
   } finally {
     rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('store: foreign keys are enforced — an event for a missing task fails instead of orphaning', () => {
+  const store = new A2ATaskStore({ path: ':memory:' });
+  try {
+    const db = (store as unknown as { db: DatabaseSync }).db;
+    const pragma = db.prepare('PRAGMA foreign_keys').get() as { foreign_keys: number };
+    eq(pragma.foreign_keys, 1, 'foreign keys are on for this connection');
+    throws(
+      () =>
+        db
+          .prepare(
+            'INSERT INTO a2a_task_events (task_id, from_state, to_state, payment_status, detail, created_at) VALUES (?, ?, ?, ?, ?, ?)',
+          )
+          .run('no-such-task', null, 'TASK_STATE_WORKING', 'required', 'orphan', new Date().toISOString()),
+      'FOREIGN KEY',
+      'event for a missing task is refused',
+    );
+    eq(store.events('no-such-task').length, 0, 'no orphan event was recorded');
+  } finally {
+    store.close();
   }
 });
 

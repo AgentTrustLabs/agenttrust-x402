@@ -12,6 +12,7 @@
  */
 
 import { verifyAgent, parseDiscoveryResponse, type TrustResult, type VerifyInputs } from '../verify/crossAgent.js';
+import { isConcordiumAccount } from '../payments/x402.js';
 import type { AgentIdentityVerification } from './pairing.js';
 
 /** The CIS-8004 / CIS-8 contract references a verifier must see on Testnet. */
@@ -46,6 +47,33 @@ function reasonOf(result: TrustResult): string {
     return `contradicted: ${result.failed_requirements.join(', ') || 'unspecified'}`;
   }
   return 'evidence_unavailable';
+}
+
+/**
+ * Check an explicitly configured owner against the registry owner for one
+ * token. Returns ok when they agree. A registry that cannot be reached is
+ * reported as a lookup failure, never as agreement: the caller decides
+ * whether that refuses the operation or only warns.
+ */
+export async function verifyRegistryOwner(
+  discoverAgent: AgentIdentityVerifierOptions['discoverAgent'],
+  agentId: string,
+  network: string,
+  expectedOwner: string,
+  timeoutMs = 10_000,
+): Promise<{ ok: true } | { ok: false; reason: string; registryUnreachable: boolean }> {
+  const resolution = await resolveRegistryOwner(discoverAgent, agentId, network, timeoutMs);
+  if (!resolution.ok) {
+    return { ok: false, reason: resolution.reason, registryUnreachable: true };
+  }
+  if (resolution.ownerAccount !== expectedOwner) {
+    return {
+      ok: false,
+      reason: `registry owner for agent ${agentId} is ${resolution.ownerAccount}, not ${expectedOwner}`,
+      registryUnreachable: false,
+    };
+  }
+  return { ok: true };
 }
 
 /**
@@ -131,6 +159,22 @@ export async function resolveRegistryOwner(
   const ownerAccount = found.record.owner_account;
   if (typeof ownerAccount !== 'string' || ownerAccount.trim() === '') {
     return { ok: false, reason: 'registry record names no owner' };
+  }
+  if (!isConcordiumAccount(ownerAccount)) {
+    return { ok: false, reason: 'registry record names a malformed owner account' };
+  }
+  // A record for a token that is not active names an owner that must no
+  // longer be served: a revoked record's owner is refused here, so no
+  // caller can serve paid skills for it. A record without a status
+  // carries no evidence either way and is accepted as before. The
+  // comparison is case-insensitive because the status is a word, not a
+  // base58 address.
+  if (
+    typeof found.record.status === 'string'
+    && found.record.status.trim() !== ''
+    && found.record.status.trim().toLowerCase() !== 'active'
+  ) {
+    return { ok: false, reason: `registry record for token ${tokenId} is not active (status=${found.record.status})` };
   }
   return {
     ok: true,

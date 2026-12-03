@@ -46,7 +46,7 @@ function payloadFixture(over: Record<string, unknown> = {}) {
     amount: '1',
     payTo: PAY_TO,
     maxTimeoutSeconds: 300,
-    extra: { feePayer: '3mockSponsorPlaceholderNotARealAccountAddress0000' },
+    extra: { feePayer: '4Ju56oebykdFXWwxmQfzUeEdHu9hJdYb4NJUX6tRRQCPybaitZ' },
   };
   return {
     x402Version: 2,
@@ -60,7 +60,7 @@ function payloadFixture(over: Record<string, unknown> = {}) {
           nonce: (over.nonce as number) ?? 7,
           expiry: (over.expiry as number) ?? ((over.nowSec as number) ?? NOW) + 200,
           numSignatures: 1,
-          sponsor: { address: '3mockSponsorPlaceholderNotARealAccountAddress0000', numSignatures: 0 },
+          sponsor: { address: '4Ju56oebykdFXWwxmQfzUeEdHu9hJdYb4NJUX6tRRQCPybaitZ', numSignatures: 0 },
         },
         payload: { type: 'transfer', toAddress: PAY_TO, amount: '1' },
         signatures: { sender: { 0: { 0: '00' } }, sponsor: {} },

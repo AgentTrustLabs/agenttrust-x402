@@ -58,10 +58,12 @@ export function mockFacilitator(mode: FacilitatorMode): ConsumerFacilitator & { 
       if (mode === 'settle-nohash') {
         return { success: true, transaction: '', network: r.network };
       }
-      // The payer is the transaction's sender, never the recipient.
+      // The payer is the transaction's sender, never the recipient: a
+      // payload with no signed sender names no payer at all, so the
+      // receipt omits it instead of falling back to the recipient.
       const sender = (p.payload as any)?.signedTransaction?.header?.sender;
-      const payer = typeof sender === 'string' && sender.length > 0 ? sender : r.payTo;
-      return { success: true, transaction: fakeTx(r), network: r.network, payer };
+      const payer = typeof sender === 'string' && sender.length > 0 ? sender : undefined;
+      return { success: true, transaction: fakeTx(r), network: r.network, ...(payer ? { payer } : {}) };
     },
     async getSupported() {
       return { kinds: [{ x402Version: X402_VERSION, scheme: 'exact', network: CCD_TESTNET_CAIP2 }] };

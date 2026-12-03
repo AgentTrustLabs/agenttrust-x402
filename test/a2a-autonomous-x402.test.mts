@@ -77,9 +77,11 @@ import type { PaymentPayload, PaymentRequirements } from '@x402/core/types';
 const CAIP2 = 'ccd:4221332d34e1694168c2a0c0b3fd0f27';
 const GENESIS = '4221332d34e1694168c2a0c0b3fd0f273809612cb13d000d5c2e00e85f50f796';
 const OWNER = '4dWn8miA4PB7qE7mQpAPtG71JNWz5BBsNJPuq98znRF5evZg4d';
-const AGENT_A_ACCOUNT = '3whdieGHx43KKRwQYbC5pAUdmWZ61B7yreNRU9i36MtdCvajR8';
+const AGENT_A_ACCOUNT = syntheticAddress('agenttrust-test-agent-a');
 const FEE_PAYER = '3xRV448QMiTDyeAdiS9FfzZLWFUnKqTJZ2bx2aNd44zksrSxUK';
-const PAY_TO = '4EfgogKPXiP1PZpEE4YVZkU4KYFMyvtRKCQ8JEJLdhtaPdQuT5';
+// The agreed provider recipient: every payment in this suite is expected
+// to go here, so a regression paying any other address fails below.
+const PAY_TO = '4dWn8miA4PB7qE7mQpAPtG71JNWz5BBsNJPuq98znRF5evZg4d';
 const PROVIDER_AGENT_ID = '1004';
 const AGENT_A_ID = 'agent-a';
 const AGENT_B_ID = 'agent-b';

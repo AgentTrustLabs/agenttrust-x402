@@ -30,6 +30,11 @@
  *  11. No --owner resolves the owner from the registry (unchanged).
  *  12. No --owner + unreachable registry falls back to the
  *      operator-configured owner with a loud warning (unchanged).
+ *  13. A malformed --fee-payer refuses at startup.
+ *  14. A --fee-payer that disagrees with the facilitator's own
+ *      /supported sponsor announcement refuses at startup.
+ *  15. A --fee-payer matching the announcement starts and advertises
+ *      the paid skill.
  *
  * The registry is stubbed locally (plain HTTP JSON-RPC `tools/call`
  * for `agent_of`); nothing here contacts the real registry.
@@ -147,10 +152,10 @@ function spawnLauncher(args: string[], cwd: string, extraEnv: Record<string, str
 }
 
 /** Minimal facilitator stub: only /supported, served on an ephemeral port. */
-async function startSupportedStub(): Promise<{ url: string; close: () => Promise<void> }> {
+async function startSupportedStub(announcedFeePayer: string = FEE_PAYER): Promise<{ url: string; close: () => Promise<void> }> {
   const server = createServer((_req, res) => {
     res.writeHead(200, { 'content-type': 'application/json' });
-    res.end(JSON.stringify({ kinds: [{ x402Version: 2, scheme: 'exact', network: CAIP2, extra: { feePayer: FEE_PAYER } }] }));
+    res.end(JSON.stringify({ kinds: [{ x402Version: 2, scheme: 'exact', network: CAIP2, extra: { feePayer: announcedFeePayer } }] }));
   });
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
   const addr = server.address() as { port: number };
@@ -511,6 +516,78 @@ test('NEGATIVE — sponsor fee payer (3xRV…) as payTo is refused at startup', 
 
 test('NEGATIVE — retired historical payTo (3dX7…) is refused at startup', async () => {
   await expectPayToRefused(RETIRED_PAY_TO, 'retired payTo');
+});
+
+/** Spawn with a seeded owner wallet row and a --fee-payer that must be refused. */
+async function expectFeePayerRefused(feePayer: string, label: string, refusalNeedle: string): Promise<void> {
+  const dir = mkdtempSync(join(tmpdir(), 'a2a-launcher-badfeepayer-'));
+  const stub = await startSupportedStub();
+  const registry = await startRegistryStub(OWNER);
+  try {
+    // The wallet row must exist: without it the launcher takes the
+    // no-wallet branch (paid disabled) and never reaches the sponsor
+    // checks, so a bad fee-payer would look "refused" for the wrong reason.
+    const stateDb = join(dir, 'state.db');
+    await seedOwnerWalletRow(stateDb);
+    const port = 46600 + Math.floor(Math.random() * 300);
+    const spawned = spawnLauncher([
+      '--port', String(port), '--agent-id', PROVIDER_AGENT_ID,
+      '--owner', OWNER, '--pay-to', AGREED_PAY_TO, '--fee-payer', feePayer, '--environment', 'local',
+      '--state-db', stateDb, '--wallet-db', stateDb,
+      '--facilitator-url', stub.url,
+    ], dir, { AGENTTRUST_REGISTRY_URL: registry.url });
+    const code = await spawned.waitExit(20_000);
+    notOk(code === null, `${label}: the launcher exited (did not hang)`);
+    notOk(code === 0, `${label}: the launcher refused (exit ${code})`);
+    const combined = spawned.stdout() + spawned.stderr();
+    ok(combined.includes('refusing to start'), `${label}: the refusal says it refuses to start (output: ${combined.slice(-500)})`);
+    ok(combined.includes(refusalNeedle), `${label}: the refusal names the fee-payer problem (output: ${combined.slice(-500)})`);
+    notOk(spawned.stdout().includes('a2a server: ready'), `${label}: the server never became ready — no paid skill advertised, nothing served`);
+    notOk(spawned.stdout().includes('a2a server: listening on'), `${label}: the server never listened`);
+  } finally {
+    await stub.close();
+    await registry.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+test('NEGATIVE — malformed --fee-payer is refused at startup', async () => {
+  await expectFeePayerRefused('not-an-address', 'malformed fee-payer', 'not a valid Concordium account address');
+});
+
+test('NEGATIVE — --fee-payer disagreeing with the facilitator announcement is refused at startup', async () => {
+  await expectFeePayerRefused(WRONG_OWNER, 'mismatched fee-payer', 'does not match the sponsor announced');
+});
+
+test('--fee-payer matching the facilitator announcement starts and advertises the paid skill', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'a2a-launcher-feepayerok-'));
+  const stub = await startSupportedStub();
+  const registry = await startRegistryStub(OWNER);
+  let spawned: Spawned | null = null;
+  try {
+    const stateDb = join(dir, 'state.db');
+    await seedOwnerWalletRow(stateDb);
+    const port = 46600 + Math.floor(Math.random() * 300);
+    spawned = spawnLauncher([
+      '--port', String(port), '--agent-id', PROVIDER_AGENT_ID,
+      '--owner', OWNER, '--pay-to', AGREED_PAY_TO, '--fee-payer', FEE_PAYER, '--environment', 'local',
+      '--state-db', stateDb, '--wallet-db', stateDb,
+      '--facilitator-url', stub.url,
+    ], dir, { AGENTTRUST_REGISTRY_URL: registry.url });
+    await waitFor(
+      () => spawned?.stdout().includes('a2a server: ready') ?? false,
+      30_000,
+      'matching fee-payer server did not become ready',
+      () => `stdout:\n${spawned?.stdout().slice(-2000)}\nstderr:\n${spawned?.stderr().slice(-2000)}`,
+    );
+    ok(spawned.stdout().includes(`a2a server: feePayer overridden from --fee-payer (${FEE_PAYER})`), 'the override is logged');
+    ok(spawned.stdout().includes('reverse_text — paid 1 µCCD — advertised'), 'paid skill is advertised for the matching sponsor override');
+  } finally {
+    if (spawned) await stopChild(spawned.child);
+    await stub.close();
+    await registry.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test('explicit --owner matching the registry owner starts', async () => {

@@ -43,7 +43,12 @@ export const SPONSOR_FEE_PAYER = '3xRV448QMiTDyeAdiS9FfzZLWFUnKqTJZ2bx2aNd44zksr
 export const PROVIDER_PAY_TO = '4dWn8miA4PB7qE7mQpAPtG71JNWz5BBsNJPuq98znRF5evZg4d';
 
 export function isSameAccount(a: unknown, b: unknown): boolean {
-  return typeof a === 'string' && typeof b === 'string' && a.trim().toLowerCase() === b.trim().toLowerCase();
+  // Concordium account addresses are case-sensitive base58: a case-variant
+  // names a different account (or no account at all), so the comparison is
+  // byte-exact after trimming surrounding whitespace. Case folding here
+  // previously accepted a case-variant of the agreed recipient as the
+  // recipient itself.
+  return typeof a === 'string' && typeof b === 'string' && a.trim() === b.trim();
 }
 
 export function isOwnerPrimary(address: unknown): boolean {

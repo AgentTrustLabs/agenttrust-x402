@@ -8,18 +8,20 @@
  *
  *   1. The guard passes on the agreed recipient.
  *   2. The guard fails closed on a mismatched recipient — including
- *      the pairing server's own unset-env literal, which the
- *      role-only check does not reject, so the agreed-value
+ *      an arbitrary well-formed address in no forbidden role, which
+ *      the role-only check does not reject, so the agreed-value
  *      comparison is the deciding check.
  *   3. The guard fails closed on an absent/unconfigured recipient
  *      and on a recipient in a wrong role (owner, sponsor, retired).
  *   4. The registry-advertised recipient fails the guard, and the
  *      same requirement built with the agreed recipient passes.
  *   5. Launcher level: the pairing server refuses to start on an
- *      unagreed recipient and proceeds past the guard on the agreed
+ *      unagreed recipient (and with the variable unset — there is no
+ *      default recipient) and proceeds past the guard on the agreed
  *      one; the resource server refuses an explicitly configured
  *      unagreed recipient in mock mode, starts in mock mode on the
- *      agreed recipient, and keeps its unset-env mock behaviour.
+ *      agreed recipient, and with the variable unset serves a mock
+ *      402 naming the agreed recipient.
  *
  * The guard never rewrites an address and never supplies a fallback:
  * every refusal names the env var and the reason, and the operator
@@ -47,6 +49,7 @@ import {
   providerPayToProblem,
   agreedPayToProblem,
   assertAgreedPayTo,
+  isSameAccount,
 } from '../src/core/walletRoles.js';
 import { AGENTTRUST_PAY_TO, agenttrustServiceInput } from '../src/discovery/firstProvider.js';
 import { buildServicePaymentRequirements } from '../src/discovery/registry.js';
@@ -54,8 +57,10 @@ import { buildServicePaymentRequirements } from '../src/discovery/registry.js';
 const tests: Array<[string, () => Promise<void> | void]> = [];
 const test = (name: string, fn: () => Promise<void> | void) => tests.push([name, fn]);
 
-// The pairing server's unset-env literal: a different account from
-// the agreed recipient, in no role the role-only check rejects.
+// A well-formed address in no forbidden role — the former pairing
+// server unset-env default (the launcher now has no default at all).
+// The role-only check accepts it; only the agreed-value comparison
+// rejects it.
 const PAIRING_DEFAULT = '3whdieGHx43KKRwQYbC5pAUdmWZ61B7yreNRU9i36MtdCvajR8';
 // An arbitrary well-formed address in no forbidden role.
 const OTHER_ACCOUNT = '4EfgogKPXiP1PZpEE4YVZkU4KYFMyvtRKCQ8JEJLdhtaPdQuT5';
@@ -66,6 +71,35 @@ test('guard passes on the agreed recipient', () => {
   eq(agreedPayToProblem(PROVIDER_PAY_TO), null, 'exact agreed value passes');
   eq(agreedPayToProblem(`  ${PROVIDER_PAY_TO}  `), null, 'surrounding whitespace is trimmed and passes');
   assertAgreedPayTo(PROVIDER_PAY_TO);
+});
+
+test('account equality is byte-exact (Concordium addresses are case-sensitive base58)', () => {
+  ok(isSameAccount(PROVIDER_PAY_TO, PROVIDER_PAY_TO), 'identical values match');
+  ok(isSameAccount(`  ${PROVIDER_PAY_TO}  `, PROVIDER_PAY_TO), 'surrounding whitespace is trimmed');
+  notOk(isSameAccount(PROVIDER_PAY_TO.replace('W', 'w'), PROVIDER_PAY_TO), 'a case-variant does not match');
+  notOk(isSameAccount(PROVIDER_PAY_TO, OTHER_ACCOUNT), 'different accounts do not match');
+  notOk(isSameAccount(undefined, PROVIDER_PAY_TO), 'non-strings do not match');
+});
+
+test('guard rejects a case-variant of the agreed recipient', () => {
+  // Same letters, one case flipped: a different account, so the
+  // agreed-value comparison must refuse it instead of folding case.
+  const variant = PROVIDER_PAY_TO.replace('W', 'w');
+  notOk(variant === PROVIDER_PAY_TO, 'the variant really differs from the agreed recipient');
+  eq(
+    agreedPayToProblem(variant),
+    'provider payTo does not match the agreed provider recipient',
+    'case-variant is a mismatch, not the agreed recipient',
+  );
+  throws(() => assertAgreedPayTo(variant), 'does not match', 'throwing form rejects the case-variant');
+  // A case-variant of a wrong-role address is still refused — it just
+  // fails on the mismatch instead of the role, because it names a
+  // different account than the role address.
+  eq(
+    agreedPayToProblem(OWNER_PRIMARY_WALLET.replace('g', 'G')),
+    'provider payTo does not match the agreed provider recipient',
+    'case-variant of the owner wallet is not the owner, and not the agreed recipient either',
+  );
 });
 
 // ─── 2. Mismatch fails closed ───────────────────────────────────────────────
@@ -88,12 +122,12 @@ test('guard fails closed on a mismatched recipient', () => {
   );
 });
 
-test('guard fails closed on the pairing server unset-env literal — and the role-only check alone would not', () => {
+test('guard fails closed on an address in no forbidden role — and the role-only check alone would not', () => {
   // This is the load-bearing case: providerPayToProblem accepts the
-  // literal (it is not the owner, the sponsor, or the retired
+  // address (it is not the owner, the sponsor, or the retired
   // recipient), so without the agreed-value comparison the guard
-  // would let the unset-env configuration through.
-  eq(providerPayToProblem(PAIRING_DEFAULT), null, 'role-only check accepts the pairing literal');
+  // would let the configuration through.
+  eq(providerPayToProblem(PAIRING_DEFAULT), null, 'role-only check accepts the address');
   eq(
     agreedPayToProblem(PAIRING_DEFAULT),
     'provider payTo does not match the agreed provider recipient',
@@ -133,19 +167,21 @@ test('guard fails closed on a recipient in a wrong role, with the role reason', 
 
 // ─── 4. Registry-advertised recipient ───────────────────────────────────────
 
-test('registry-advertised recipient fails the guard; the same requirement with the agreed recipient passes', () => {
+test('registry-advertised recipient is the agreed recipient and passes the guard', () => {
   const advertised = buildServicePaymentRequirements(
     agenttrustServiceInput('https://example.com/protected') as never,
   );
   eq(advertised.payTo, AGENTTRUST_PAY_TO, 'registry input advertises its own recipient');
-  notOk(agreedPayToProblem(advertised.payTo) === null, 'advertised recipient fails the guard');
-  const agreedInput = agenttrustServiceInput('https://example.com/protected');
-  const agreed = buildServicePaymentRequirements({
-    ...agreedInput,
-    pricing: { ...agreedInput.pricing, payTo: PROVIDER_PAY_TO },
+  eq(advertised.payTo, PROVIDER_PAY_TO, 'the advertised recipient is the agreed recipient');
+  eq(agreedPayToProblem(advertised.payTo), null, 'advertised recipient passes the guard');
+  // A registry record advertising any other recipient still fails it.
+  const otherInput = agenttrustServiceInput('https://example.com/protected');
+  const other = buildServicePaymentRequirements({
+    ...otherInput,
+    pricing: { ...otherInput.pricing, payTo: OTHER_ACCOUNT },
   } as never);
-  eq(agreed.payTo, PROVIDER_PAY_TO, 'agreed requirement carries the agreed recipient');
-  eq(agreedPayToProblem(agreed.payTo), null, 'agreed requirement passes the guard');
+  eq(other.payTo, OTHER_ACCOUNT, 'other requirement carries the other recipient');
+  notOk(agreedPayToProblem(other.payTo) === null, 'other recipient fails the guard');
 });
 
 // ─── launcher harness ───────────────────────────────────────────────────────
@@ -239,7 +275,9 @@ test('pairing server refuses to start with the payTo env unset', async () => {
     eq(code, 1, 'exits 1 (startup refusal)');
     const out = getOut();
     ok(out.includes('AGENTTRUST_X402_PAY_TO'), 'refusal names the env var to fix');
-    ok(out.includes('does not match the agreed provider recipient'), 'refusal carries the mismatch reason');
+    // No default recipient: an unset variable refuses as unconfigured,
+    // not as a mismatch against a former literal default.
+    ok(out.includes('provider payTo is not configured'), 'refusal carries the unconfigured reason');
     notOk(out.includes('pairing server on http://'), 'server never announced a listen address');
   } finally {
     kill(child);
@@ -364,7 +402,12 @@ test('resource server in mock mode with the payTo env unset still starts (mock c
   try {
     await waitForHttp(`${base}/protected`, child, 20_000);
     ok(child.exitCode === null, 'server is still running');
-    eq((await fetch(`${base}/protected`)).status, 402, 'challenge status');
+    const challenge = await fetch(`${base}/protected`);
+    eq(challenge.status, 402, 'challenge status');
+    ok(
+      (await challenge.text()).includes(PROVIDER_PAY_TO),
+      'unset-env mock 402 names the agreed recipient, never a retired one',
+    );
     eq((await fetch(`${base}/api/services`)).status, 200, 'Discovery list status');
   } finally {
     kill(child);

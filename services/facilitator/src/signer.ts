@@ -161,7 +161,9 @@ export interface SponsorSigner {
  * file, so no caller can accidentally hand it one.
  */
 export function createMockSigner(opts: MockSignerOptions): SponsorSigner {
-  const placeholder = opts.placeholderAddress ?? '3mockSponsorPlaceholderNotARealAccountAddress0000';
+  // Synthetic sponsor address for the mock signer: well-formed base58 that names
+  // no real account (derived from a fixed seed); the mock never signs.
+  const placeholder = opts.placeholderAddress ?? '4Ju56oebykdFXWwxmQfzUeEdHu9hJdYb4NJUX6tRRQCPybaitZ';
   const behaviour = opts.behaviour ?? 'submit-ok';
   const now = opts.now ?? (() => Date.now());
 

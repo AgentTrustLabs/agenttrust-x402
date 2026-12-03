@@ -49,7 +49,7 @@ export const AGENTTRUST_AGENT_URI =
 
 /** Payment recipient: the recipient of the verified live payments. */
 export const AGENTTRUST_PAY_TO =
-  '3dX7PEbUkmarXKhPo6HwRK6YWZtmAgJdDRt5UELd7k63AsUwUB';
+  '4dWn8miA4PB7qE7mQpAPtG71JNWz5BBsNJPuq98znRF5evZg4d';
 
 /** Price per call, in microCCD (1 microCCD — the live payment amount). */
 export const AGENTTRUST_AMOUNT_MICRO_CCD = '1';

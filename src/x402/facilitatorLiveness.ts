@@ -146,39 +146,71 @@ export function createFacilitatorLivenessTracker(
 
   let snapshot: FacilitatorLivenessSnapshot = { state: 'unknown', atMs: null, kinds: null };
   let timer: NodeJS.Timeout | null = null;
+  let inFlight: Promise<SponsorReadinessState> | null = null;
+
+  // The injected clock can throw; a clock read that throws is never fresh
+  // evidence, so it reports no time instead of propagating.
+  const readClock = (): number | null => {
+    try {
+      return now();
+    } catch {
+      return null;
+    }
+  };
 
   const provider: SponsorReadinessProvider = () => {
     if (snapshot.atMs === null) return 'unknown';
-    if (now() - snapshot.atMs > maxAgeMs) return 'unknown';
+    const current = readClock();
+    if (current === null) return 'unknown';
+    if (current - snapshot.atMs > maxAgeMs) return 'unknown';
     return snapshot.state;
   };
 
   const probe = async (): Promise<SponsorReadinessState> => {
-    const atMs = now();
-    try {
-      const supported = await facilitator.getSupported();
-      if (!isSeedable(supported)) {
-        // Same structural floor as seed(): a response that announces no
-        // usable kinds is not evidence of a live facilitator. Record it
-        // as unavailable (with the reason) instead of ready.
-        snapshot = {
-          state: 'unavailable',
-          atMs,
-          kinds: null,
-          error: 'facilitator /supported response announces no usable kinds (kinds must be a non-empty array)',
-        };
-      } else {
-        snapshot = { state: 'ready', atMs, kinds: kindsOf(supported) };
+    // In-flight guard: concurrent probes share one fetch instead of
+    // racing each other — overlapping probes could otherwise resolve
+    // out of order and leave the older outcome in the cell.
+    if (inFlight !== null) return inFlight;
+    const run = (async (): Promise<SponsorReadinessState> => {
+      // The clock read is inside the guarded path: a throwing clock
+      // records nothing and reports the current provider state, so
+      // probe() never throws and the interval callback can never become
+      // an unhandled rejection.
+      const atMs = readClock();
+      if (atMs === null) return provider();
+      try {
+        const supported = await facilitator.getSupported();
+        if (!isSeedable(supported)) {
+          // Same structural floor as seed(): a response that announces no
+          // usable kinds is not evidence of a live facilitator. Record it
+          // as unavailable (with the reason) instead of ready.
+          snapshot = {
+            state: 'unavailable',
+            atMs,
+            kinds: null,
+            error: 'facilitator /supported response announces no usable kinds (kinds must be a non-empty array)',
+          };
+        } else {
+          snapshot = { state: 'ready', atMs, kinds: kindsOf(supported) };
+        }
+      } catch (e) {
+        snapshot = { state: 'unavailable', atMs, kinds: null, error: (e as Error)?.message ?? String(e) };
       }
-    } catch (e) {
-      snapshot = { state: 'unavailable', atMs, kinds: null, error: (e as Error)?.message ?? String(e) };
+      return snapshot.state;
+    })();
+    inFlight = run;
+    try {
+      return await run;
+    } finally {
+      if (inFlight === run) inFlight = null;
     }
-    return snapshot.state;
   };
 
   const seed = (supported: unknown): SponsorReadinessState => {
     if (!isSeedable(supported)) return provider();
-    snapshot = { state: 'ready', atMs: now(), kinds: kindsOf(supported) };
+    const atMs = readClock();
+    if (atMs === null) return provider();
+    snapshot = { state: 'ready', atMs, kinds: kindsOf(supported) };
     return snapshot.state;
   };
 
@@ -200,9 +232,24 @@ export function createFacilitatorLivenessTracker(
     }
   };
 
+  // The snapshot records the last probe outcome; the state it reports is
+  // the live one: a success older than maxAgeMs is stale evidence and
+  // reports 'unknown', exactly like provider(). The recorded timestamp
+  // and kinds are kept so the staleness itself stays visible. A clock
+  // that cannot be read reports the snapshot as recorded.
+  const state = (): FacilitatorLivenessSnapshot => {
+    if (snapshot.atMs !== null) {
+      const current = readClock();
+      if (current !== null && current - snapshot.atMs > maxAgeMs) {
+        return { ...snapshot, state: 'unknown' };
+      }
+    }
+    return { ...snapshot };
+  };
+
   return {
     provider,
-    state: () => ({ ...snapshot }),
+    state,
     probe,
     seed,
     start,

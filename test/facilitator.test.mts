@@ -36,7 +36,7 @@ function payloadFixture(over = {}) {
     amount: '250000',
     payTo: PAY_TO,
     maxTimeoutSeconds: 300,
-    extra: { feePayer: '3mockSponsorPlaceholderNotARealAccountAddress0000' },
+    extra: { feePayer: '4Ju56oebykdFXWwxmQfzUeEdHu9hJdYb4NJUX6tRRQCPybaitZ' },
     ...(over.requirements ?? {}),
   };
   return {
@@ -51,7 +51,7 @@ function payloadFixture(over = {}) {
           nonce: 7,
           expiry: over.expiry ?? (over.nowSec ?? NOW) + 200,
           numSignatures: 1,
-          sponsor: { address: '3mockSponsorPlaceholderNotARealAccountAddress0000', numSignatures: 0 },
+          sponsor: { address: '4Ju56oebykdFXWwxmQfzUeEdHu9hJdYb4NJUX6tRRQCPybaitZ', numSignatures: 0 },
         },
         payload: { type: 'transfer', toAddress: PAY_TO, amount: '250000' },
         signatures: { sender: { 0: { 0: '00' } }, sponsor: {} },
@@ -200,6 +200,20 @@ test('12. the gateway probe and classifier accept it UNMODIFIED', async () => {
     eq(compat.code, 'OK', 'code OK');
     ok(compat.schemesOnNetwork.includes('exact'), 'exact advertised');
   } finally { await f.close(); }
+});
+
+test('12b. the classifier rejects a malformed announced sponsor address', async () => {
+  const { classifyCompatibility } = await import('../src/payments/facilitator.js');
+  const malformed = {
+    kinds: [{ x402Version: 2, scheme: 'exact', network: CAIP2, extra: { feePayer: 'not-an-address' } }],
+  };
+  const bad = classifyCompatibility(malformed as never, CAIP2);
+  eq(bad.usable, false, 'malformed sponsor is unusable');
+  eq(bad.code, 'INVALID_FEE_PAYER', 'code names the malformed sponsor');
+  const good = {
+    kinds: [{ x402Version: 2, scheme: 'exact', network: CAIP2, extra: { feePayer: '3xRV448QMiTDyeAdiS9FfzZLWFUnKqTJZ2bx2aNd44zksrSxUK' } }],
+  };
+  eq(classifyCompatibility(good as never, CAIP2).usable, true, 'well-formed sponsor is usable');
 });
 
 test('13. createHttpFacilitator reads it over real HTTP', async () => {

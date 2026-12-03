@@ -337,6 +337,7 @@ test('server: cancel moves an interrupted task to CANCELED; terminal tasks refus
     const canceled = await client.cancelTask(taskId);
     eq(canceled.status.state, 'TASK_STATE_CANCELED', 'cancel moves INPUT_REQUIRED to CANCELED');
     eq(s.store.get(taskId)?.taskState, 'TASK_STATE_CANCELED', 'record is CANCELED');
+    eq(s.store.get(taskId)?.paymentStatus, 'failed', 'a never-submitted payment dies with the cancel instead of reading as still required');
     eq(s.store.events(taskId).length, 2, 'two events recorded (create + cancel)');
     // A message on a terminal task is refused with -32602.
     const refused = await rpc(s.baseUrl, 'SendMessage', {

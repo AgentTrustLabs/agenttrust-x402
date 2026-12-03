@@ -88,18 +88,18 @@
  *                                   attempted (empty-body POST /verify —
  *                                   see src/x402/settleToken.ts
  *                                   `verifySettleTokenAccepted`).
- *   AGENTTRUST_X402_PAY_TO          default 3dX7PEbUkmarXKhPo6HwRK6YWZtmAgJdDRt5UELd7k63AsUwUB
- *                                   (recipient of both verified live payments)
- *                                   In real mode the startup guard refuses
- *                                   that default: the effective recipient
- *                                   (env value, or the registry record's
- *                                   advertised recipient when the service
- *                                   is discoverable) must be the agreed
- *                                   provider recipient, or the server does
- *                                   not start. Set the variable explicitly.
- *                                   In mock mode only an explicitly set
- *                                   value is checked — the mock chain
- *                                   never reports a finalization, so no
+ *   AGENTTRUST_X402_PAY_TO          no default — set it explicitly to the
+ *                                   agreed provider recipient. In real mode
+ *                                   the startup guard refuses startup unless
+ *                                   the effective recipient (env value, or
+ *                                   the registry record's advertised
+ *                                   recipient when the service is
+ *                                   discoverable) is the agreed provider
+ *                                   recipient. In mock mode an explicitly set
+ *                                   value is checked the same way; with no
+ *                                   value the test-only 402 challenge names
+ *                                   the agreed provider recipient — the mock
+ *                                   chain never reports a finalization, so no
  *                                   real settlement can occur there.
  *   AGENTTRUST_X402_AMOUNT          default 1 (microCCD)
  *   AGENTTRUST_X402_RESOURCE_PATH   default /protected
@@ -166,7 +166,7 @@ import type { PaymentRequirements } from '@x402/core/types';
 import { createServiceRegistry, buildServicePaymentRequirements, isDiscoverable } from '../src/discovery/registry.js';
 import { SqliteServiceStore } from '../src/discovery/store.js';
 import { AGENTTRUST_SERVICE_ID, agenttrustServiceResource } from '../src/discovery/firstProvider.js';
-import { assertAgreedPayTo } from '../src/core/walletRoles.js';
+import { assertAgreedPayTo, PROVIDER_PAY_TO } from '../src/core/walletRoles.js';
 import { parseCorsOrigins } from '../src/x402/cors.js';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
@@ -174,7 +174,7 @@ import { dirname, join } from 'node:path';
 const HOST = resolveBindHost(process.env.AGENTTRUST_X402_HOST);
 const PORT = Number(process.env.AGENTTRUST_X402_PORT ?? 4590);
 const FACILITATOR_URL = process.env.AGENTTRUST_FACILITATOR_URL ?? 'http://127.0.0.1:8787';
-const PAY_TO = process.env.AGENTTRUST_X402_PAY_TO ?? '3dX7PEbUkmarXKhPo6HwRK6YWZtmAgJdDRt5UELd7k63AsUwUB';
+
 const AMOUNT = process.env.AGENTTRUST_X402_AMOUNT ?? '1';
 const RESOURCE_PATH = process.env.AGENTTRUST_X402_RESOURCE_PATH ?? '/protected';
 const NODE_HOST_RAW = process.env.AGENTTRUST_NODE_HOST ?? TESTNET.grpcHost;
@@ -237,12 +237,19 @@ async function main(): Promise<void> {
   // Payment-recipient guard for mock mode: an explicitly configured
   // payTo is checked even though mock mode settles nothing — a wrong
   // explicit value is a configuration error in any mode. An unset
-  // value keeps the launcher's literal for the test-only 402
-  // challenge, because the mock chain verifier never reports a
-  // finalization and no real payment can be routed to it.
+  // value names the agreed provider recipient in the test-only 402
+  // challenge (see below), because the mock chain verifier never reports
+  // a finalization and no real payment can be routed to it.
   if (mode === 'mock' && process.env.AGENTTRUST_X402_PAY_TO !== undefined) {
     assertAgreedPayTo(process.env.AGENTTRUST_X402_PAY_TO);
   }
+
+  // Effective recipient: the explicit env value when set. With no env
+  // value, mock mode names the agreed provider recipient in its test-only
+  // 402 challenge; real mode has no recipient here — the requirement
+  // build below refuses startup when neither the env value nor a
+  // discoverable registry record supplies one.
+  const effectivePayTo = process.env.AGENTTRUST_X402_PAY_TO ?? (mode === 'mock' ? PROVIDER_PAY_TO : '');
 
   // 0b. Discovery registry (persistent SQLite, same file the operator CLI
   // writes to). Opened before the provider is built so the provider's
@@ -327,7 +334,7 @@ async function main(): Promise<void> {
     requirements = firstDiscoverable
       ? buildServicePaymentRequirements(firstService!, resourceUrl, { feePayer: compat.feePayer })
       : buildPaymentRequirements({
-          payTo: PAY_TO,
+          payTo: effectivePayTo,
           amountMicroCcd: AMOUNT,
           resourceUrl,
           network: NETWORK,
@@ -350,7 +357,7 @@ async function main(): Promise<void> {
     requirements = firstDiscoverable
       ? buildServicePaymentRequirements(firstService!, resourceUrl)
       : buildPaymentRequirements({
-          payTo: PAY_TO,
+          payTo: effectivePayTo,
           amountMicroCcd: AMOUNT,
           resourceUrl,
           network: NETWORK,

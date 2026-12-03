@@ -423,6 +423,12 @@ export async function authorizePayment(opts: {
       nowSeconds: now,
     });
     if (!pc.ok) {
+      // A pre-made reservation is released here, like every other
+      // pre-settle refusal below: the caller handed it over for this
+      // payment attempt, and the attempt is over. The permission check
+      // itself returns no reservation on refusal, so nothing it made is
+      // left behind either.
+      if (reservationId && opts.onSettleFail) opts.onSettleFail(reservationId);
       return { granted: false, receipt: null, reason: `permission: ${pc.reason}` };
     }
     if (pc.reservationId) reservationId = pc.reservationId;

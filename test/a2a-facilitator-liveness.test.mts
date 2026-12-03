@@ -356,6 +356,55 @@ test('tracker: probe() and seed() accept or refuse the same responses', async ()
   }
 });
 
+test('tracker: state() reports stale evidence as unknown, like provider()', async () => {
+  let nowMs = 1_000_000;
+  const now = () => nowMs;
+  const tracker = createFacilitatorLivenessTracker(
+    { getSupported: async () => ({ kinds: [{ x402Version: 2 }] }) },
+    { intervalMs: 1_000, maxAgeMs: 100, now },
+  );
+  eq(await tracker.probe(), 'ready', 'probe → ready');
+  eq(tracker.state().state, 'ready', 'fresh snapshot reports ready');
+  nowMs += 101;
+  eq(tracker.provider(), 'unknown', 'provider reports stale evidence unknown');
+  eq(tracker.state().state, 'unknown', 'state() reports stale evidence unknown');
+  eq(tracker.state().atMs, 1_000_000, 'state() keeps the last probe timestamp so the staleness stays visible');
+  eq(tracker.state().kinds, 1, 'state() keeps the announced kinds');
+  tracker.stop();
+});
+
+test('tracker: a throwing clock never rejects probe(), provider(), seed(), or state()', async () => {
+  const throwingNow = (): number => {
+    throw new Error('clock broken');
+  };
+  const tracker = createFacilitatorLivenessTracker(
+    { getSupported: async () => ({ kinds: [{ x402Version: 2 }] }) },
+    { intervalMs: 1_000, maxAgeMs: 10_000, now: throwingNow },
+  );
+  eq(await tracker.probe(), 'unknown', 'probe with a throwing clock reports the current (unknown) state, never throws');
+  eq(tracker.provider(), 'unknown', 'provider with a throwing clock is unknown');
+  eq(tracker.seed({ kinds: [{ x402Version: 2 }] }), 'unknown', 'seed with a throwing clock reports unknown, never throws');
+  eq(tracker.state().state, 'unknown', 'state() with a throwing clock reports unknown');
+  tracker.stop();
+});
+
+test('tracker: concurrent probe() calls share one fetch', async () => {
+  let calls = 0;
+  const facilitator = {
+    getSupported: async () => {
+      calls++;
+      await sleep(20);
+      return { kinds: [{ x402Version: 2 }] };
+    },
+  };
+  const tracker = createFacilitatorLivenessTracker(facilitator, { intervalMs: 1_000, maxAgeMs: 10_000 });
+  const [a, b] = await Promise.all([tracker.probe(), tracker.probe()]);
+  eq(a, 'ready', 'first concurrent probe → ready');
+  eq(b, 'ready', 'second concurrent probe → ready');
+  eq(calls, 1, 'one fetch served both concurrent probes');
+  tracker.stop();
+});
+
 // ── runner ──────────────────────────────────────────────────────────────────
 
 let passed = 0;

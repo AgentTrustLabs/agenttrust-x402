@@ -148,6 +148,12 @@ export class A2ATaskStore {
     this.db.exec('PRAGMA journal_mode = WAL');
     this.db.exec('PRAGMA synchronous = FULL');
     this.db.exec('PRAGMA busy_timeout = 5000');
+    // node:sqlite leaves foreign keys off by default, so the task_events
+    // reference to a2a_tasks would otherwise accept orphan rows. There is
+    // no delete path today, but an event for a missing task must fail
+    // instead of silently orphaning. The pragma is per-connection, so it
+    // is set here for every store open.
+    this.db.exec('PRAGMA foreign_keys = ON');
     this.db.exec(SCHEMA);
     // Additive column for databases created before it existed in the
     // schema (CREATE TABLE IF NOT EXISTS never alters an existing

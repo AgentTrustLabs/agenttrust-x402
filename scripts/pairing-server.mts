@@ -40,12 +40,11 @@
  *   AGENTTRUST_NODE_PORT         default 20000
  *   AGENTTRUST_REGISTRY_URL      default https://agent-registry-mcp.concordium.com/mcp
  *   AGENTTRUST_X402_PAY_TO       must name the agreed provider
- *                                recipient. When unset, the launcher's
- *                                literal below is used — and the startup
- *                                guard at the top of main() refuses it,
- *                                so the server never serves payments to
- *                                an unagreed recipient. The guard never
- *                                rewrites the literal and never supplies
+ *                                recipient. There is no default: when
+ *                                unset, the startup guard at the top of
+ *                                main() refuses to start, so the server
+ *                                never serves payments to an unagreed
+ *                                recipient. The guard never supplies
  *                                another address: set the variable
  *                                explicitly to start the server.
  *   AGENTTRUST_X402_FEE_PAYER    default unset — the facilitator sponsor
@@ -164,10 +163,11 @@ const REGISTRY_URL = process.env.AGENTTRUST_REGISTRY_URL ?? TESTNET.mcpUrl;
 // closed with missing_fee_payer (the builder's own rule), and the
 // existing access flow is unaffected.
 const FEE_PAYER = (process.env.AGENTTRUST_X402_FEE_PAYER ?? '').trim();
-// Effective payment recipient: the env value when set, otherwise the
-// launcher's literal. The literal is kept as-is (never rewritten by
-// the guard); see the startup guard at the top of main().
-const PAY_TO = process.env.AGENTTRUST_X402_PAY_TO ?? '3whdieGHx43KKRwQYbC5pAUdmWZ61B7yreNRU9i36MtdCvajR8';
+// Effective payment recipient: the env value when set, otherwise empty.
+// There is no default recipient — the startup guard at the top of main()
+// refuses an empty value, so a missing variable can never silently serve
+// payments to a wrong account.
+const PAY_TO = process.env.AGENTTRUST_X402_PAY_TO ?? '';
 const AGENT_WALLET_ORIGINS = (process.env.AGENTTRUST_AGENT_WALLET_ALLOWED_ORIGINS ?? '')
   .split(',')
   .map((s) => s.trim())
@@ -212,7 +212,7 @@ async function main(): Promise<void> {
   // configured recipient would be baked into the challenge before any
   // payment route runs. The guard throws (main's catch exits 1) when
   // the effective recipient is absent, in a wrong role, or simply not
-  // the agreed recipient; it never rewrites the literal above.
+  // the agreed recipient; it never supplies a fallback.
   assertAgreedPayTo(PAY_TO);
 
   // Single-payment ceiling, validated before any store opens: a

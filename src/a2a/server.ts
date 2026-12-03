@@ -1591,6 +1591,12 @@ export class A2AServer {
             {
               task: canceled,
               taskState: 'TASK_STATE_CANCELED',
+              // A payment that was never submitted dies with the task:
+              // 'required' becomes 'failed' so the record never reads as
+              // still awaiting payment. A 'submitted' or 'settled' payment
+              // is left alone — its outcome lives with the facilitator /
+              // chain record, not the cancellation.
+              ...(record.paymentStatus === 'required' ? { paymentStatus: 'failed' as const } : {}),
               detail: 'canceled by the client (a settled payment, if any, remains recorded with the facilitator)',
             },
             { taskState: ['TASK_STATE_SUBMITTED', 'TASK_STATE_WORKING', 'TASK_STATE_INPUT_REQUIRED', 'TASK_STATE_AUTH_REQUIRED'] },
