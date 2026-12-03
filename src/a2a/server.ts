@@ -138,6 +138,11 @@ export interface A2AServerOptions {
    * the AgentCard stays public. When unset, no gate is enforced and
    * the loopback bind is the only boundary — the production launcher
    * always sets one (generated per process when not configured).
+   * The token authenticates the caller as this server's configured
+   * provider (`agentId`) and nothing else: it names no provider of its
+   * own, so it never widens the provider scope — a token holder can
+   * only ever see this provider's tasks. There is no cross-provider
+   * role: a request naming another provider is refused.
    * The token is never logged, in full or in part.
    */
   taskToken?: string;
@@ -221,13 +226,26 @@ function bearerMatchesToken(req: IncomingMessage, token: string): boolean {
 /** Options for the durable-task read handler. */
 export interface A2ATasksHandlerOptions {
   /**
-   * Provider whose tasks are listed by default. A caller that passes no
-   * provider filter gets only this provider's rows, never another
-   * provider's. An explicit filter for a different provider is honored
-   * only on an authenticated request (valid bearer token, or the
-   * `authorize` predicate); otherwise it is refused.
+   * Provider whose tasks are listed by default when the request carries
+   * no per-request provider identity (see `resolveProvider`). A caller
+   * that passes no provider filter gets only this provider's rows, never
+   * another provider's. An explicit filter for a different provider is
+   * always refused — authentication proves the caller holds a credential,
+   * it never widens the provider scope.
    */
   providerAgentId?: string;
+  /**
+   * Resolve the provider scope for one request from its authentication
+   * (the pairing-server mount passes the agent bound to the live bearer
+   * session). A returned provider id is the only provider whose tasks
+   * the request may see. `undefined` means the request carries no
+   * per-request identity, so the static `providerAgentId` applies.
+   * `null` means the request is authenticated but its identity carries
+   * no usable provider binding — the request is denied. The standalone
+   * server passes none: its bearer token names no provider, so its scope
+   * is always the launcher's configured provider.
+   */
+  resolveProvider?: (req: IncomingMessage) => string | null | undefined;
   /**
    * When set, every read requires `Authorization: Bearer <token>`.
    * Unset = no token gate (the `authorize` predicate, or no gate at all).
@@ -253,10 +271,13 @@ export interface A2ATasksHandlerOptions {
  * was a tasks read and was answered; false otherwise (not a tasks route).
  * Read-only: it never creates, updates, or settles a task.
  *
- * Access: a caller with no provider filter sees only the configured
- * provider's tasks. A single-task read for another provider's task is
- * answered 404 (existence is not leaked across providers). When a token
- * (or an `authorize` predicate) is configured, every read requires it.
+ * Access: a caller sees only the provider bound to its authentication
+ * (the bearer session's agent on the pairing mount; the launcher's
+ * configured provider on the standalone server). A filter naming any
+ * other provider is refused with 403, and a single-task read for
+ * another provider's task is answered 404 (existence is not leaked
+ * across providers). When a token (or an `authorize` predicate) is
+ * configured, every read requires it.
  */
 export function createA2ATasksHandler(
   taskStore: A2ATaskStore,
@@ -270,6 +291,17 @@ export function createA2ATasksHandler(
   };
   /** True when any gate is configured at all. */
   const gateConfigured = (): boolean => opts.taskToken !== undefined || opts.authorize !== undefined;
+  /**
+   * The provider whose tasks this request may see, or null when the
+   * request must be denied: an authenticated identity with no usable
+   * provider binding, or no provider configured at all.
+   */
+  const scopeFor = (req: IncomingMessage): string | null => {
+    const resolved = opts.resolveProvider?.(req);
+    if (resolved === null) return null;
+    const scope = resolved ?? opts.providerAgentId;
+    return scope === undefined ? null : scope;
+  };
   return (req, res) => {
     const url = new URL(req.url ?? '/', 'http://127.0.0.1');
     const path = url.pathname;
@@ -278,18 +310,19 @@ export function createA2ATasksHandler(
         sendJson(res, 401, { ok: false, error: 'unauthorized' });
         return true;
       }
+      // The scope is the provider bound to this request's
+      // authentication, else the statically configured provider. A
+      // caller filter may name that same provider only — it can never
+      // widen the scope to another provider.
+      const scope = scopeFor(req);
+      if (scope === null) {
+        sendJson(res, 403, { ok: false, error: 'cross_provider_forbidden' });
+        return true;
+      }
       const requestedProvider = url.searchParams.get('providerAgentId') ?? undefined;
-      let providerFilter = opts.providerAgentId;
-      if (requestedProvider !== undefined) {
-        if (
-          opts.providerAgentId !== undefined &&
-          requestedProvider !== opts.providerAgentId &&
-          !isAuthenticated(req)
-        ) {
-          sendJson(res, 403, { ok: false, error: 'cross_provider_forbidden' });
-          return true;
-        }
-        providerFilter = requestedProvider;
+      if (requestedProvider !== undefined && requestedProvider !== scope) {
+        sendJson(res, 403, { ok: false, error: 'cross_provider_forbidden' });
+        return true;
       }
       const state = url.searchParams.get('state') ?? undefined;
       const paymentStatus = url.searchParams.get('paymentStatus') ?? undefined;
@@ -297,7 +330,7 @@ export function createA2ATasksHandler(
       const offset = Number.parseInt(url.searchParams.get('offset') ?? '0', 10);
       const { records, total } = taskStore.list({
         callerAgentId: url.searchParams.get('callerAgentId') ?? undefined,
-        providerAgentId: providerFilter,
+        providerAgentId: scope,
         taskState: state as TaskState | undefined,
         paymentStatus: paymentStatus as A2APaymentStatus | undefined,
         limit: Number.isSafeInteger(limit) ? limit : 50,
@@ -321,7 +354,8 @@ export function createA2ATasksHandler(
         return true;
       }
       const record = taskStore.get(decodeURIComponent(taskDetailMatch[1] as string));
-      if (!record || (opts.providerAgentId !== undefined && record.providerAgentId !== opts.providerAgentId)) {
+      const scope = scopeFor(req);
+      if (scope === null || !record || record.providerAgentId !== scope) {
         sendJson(res, 404, { ok: false, error: 'task_not_found' });
         return true;
       }
@@ -375,6 +409,8 @@ export class A2AServer {
     this.basePath = opts.basePath.replace(/\/+$/, '');
     this.taskStore = opts.taskStore;
     this.tasksHandler = createA2ATasksHandler(opts.taskStore, {
+      // The read scope is exactly this server's configured provider:
+      // the bearer token names no provider of its own.
       providerAgentId: opts.agentId,
       ...(opts.taskToken !== undefined ? { taskToken: opts.taskToken } : {}),
     });
@@ -1512,12 +1548,14 @@ export class A2AServer {
           const pageSize = Math.min(Math.max(typeof params.pageSize === 'number' ? params.pageSize : 50, 1), 200);
           const offset = params.pageToken ? Number.parseInt(params.pageToken, 10) : 0;
           const safeOffset = Number.isSafeInteger(offset) && offset >= 0 ? offset : 0;
-          // Provider scoping: a caller with no provider filter sees
-          // only this provider's tasks. An explicit filter for another
-          // provider is honored only on an authenticated request.
+          // Provider scoping: a caller sees only this provider's
+          // tasks. The bearer token authenticates the caller as this
+          // provider — it never widens the scope, so an explicit
+          // filter for another provider is refused whether or not the
+          // request is authenticated.
           const requestedProvider = typeof params.providerAgentId === 'string' ? params.providerAgentId : undefined;
-          if (requestedProvider !== undefined && requestedProvider !== this.agentId && !rpcCtx.authenticated) {
-            return rpcError(id, A2A_ERRORS.UNAUTHORIZED, 'cross-provider listing requires an authenticated request', errorInfo('UNAUTHORIZED'));
+          if (requestedProvider !== undefined && requestedProvider !== this.agentId) {
+            return rpcError(id, A2A_ERRORS.UNAUTHORIZED, 'cross-provider listing is not allowed', errorInfo('UNAUTHORIZED'));
           }
           // The official @a2a-js/sdk serialises an unset status filter as
           // "UNRECOGNIZED" (and the proto zero value is TASK_STATE_UNSPECIFIED).
@@ -1530,7 +1568,7 @@ export class A2AServer {
               : params.status;
           const { records, total } = this.taskStore.list({
             contextId: params.contextId,
-            providerAgentId: requestedProvider ?? this.agentId,
+            providerAgentId: this.agentId,
             taskState: statusFilter,
             limit: pageSize,
             offset: safeOffset,

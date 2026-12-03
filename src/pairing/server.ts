@@ -293,20 +293,46 @@ function createApiHandler(deps: PairingServerDeps) {
   // A2A durable-task read API, mounted on the same store the A2A server
   // writes to. Built once here; the mount below delegates to it when no
   // full A2A server is mounted (the mounted server serves the same
-  // records from its own store handle). The mount is scoped to this
-  // server's default provider, and — when a session manager is wired —
+  // records from its own store handle). When a session manager is wired,
   // every read requires a live pairing bearer session (the same
-  // credential the dashboard holds after pairing). With no session
-  // manager wired there is no gate, as before; the production launcher
-  // always wires one.
+  // credential the dashboard holds after pairing), and the read scope
+  // is the agent bound to that session — never the caller-supplied
+  // filter, never the static default. With no session manager wired
+  // there is no gate, as before, and reads fall back to this server's
+  // default provider; the production launcher always wires one.
   const a2aTasksHandler = deps.a2aTasks
     ? createA2ATasksHandler(deps.a2aTasks, {
         providerAgentId: config.defaultAgentId,
+        // The scope is the agent bound to the live bearer session.
+        // No live session resolves (no manager wired, or no/invalid
+        // token — the gate above already answers 401 when one is
+        // wired) means no per-request identity, so the static default
+        // applies. A live session whose record carries no agent id
+        // denies the request instead of falling back.
+        resolveProvider: (req) => {
+          const session = resolveBearerSession(req, deps.sessions);
+          if (session === null) return undefined;
+          return session.agentId.length > 0 ? session.agentId : null;
+        },
         ...(deps.sessions
           ? { authorize: (req) => hasValidBearerSession(req, deps.sessions as SessionManager) }
           : {}),
       })
     : null;
+
+  /**
+   * Resolve the bearer session for this request, or null when there is
+   * no session manager, no bearer token, or no live session. The
+   * session record carries the agent the session is bound to, which is
+   * the provider scope for the mounted tasks read API.
+   */
+  function resolveBearerSession(req: IncomingMessage, sessions: SessionManager | undefined): SessionRecord | null {
+    if (!sessions) return null;
+    const token = bearerToken(req);
+    if (token === null) return null;
+    const resolved = sessions.resolveSession(token);
+    return resolved.ok ? resolved.session : null;
+  }
 
   /**
    * Pure session check for the mounted tasks read API: true only when
@@ -316,9 +342,7 @@ function createApiHandler(deps: PairingServerDeps) {
    */
   function hasValidBearerSession(req: IncomingMessage, sessions: SessionManager | undefined): boolean {
     if (!sessions) return false;
-    const token = bearerToken(req);
-    if (token === null) return false;
-    return sessions.resolveSession(token).ok;
+    return resolveBearerSession(req, sessions) !== null;
   }
 
   /**

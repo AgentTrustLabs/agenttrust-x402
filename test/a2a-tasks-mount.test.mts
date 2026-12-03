@@ -450,6 +450,15 @@ test('mount: discovery — AgentCard served through the pairing server', async (
     eq(missing.json['error'], 'task_not_found', 'unknown task id names task_not_found');
   });
 
+  test('mount: status — a foreign provider filter is refused even with no session gate wired', async () => {
+    if (!w.echoTaskId) throw new Error('echo task id missing (execution test must run first)');
+    const foreign = await getJson(w.origin, '/api/a2a/tasks?providerAgentId=1500');
+    eq(foreign.status, 403, 'foreign provider filter is 403');
+    const own = await getJson(w.origin, `/api/a2a/tasks?providerAgentId=${PROVIDER_AGENT_ID}`);
+    eq(own.status, 200, 'own-provider filter is still 200');
+    ok(((own.json['tasks'] as Array<Record<string, unknown>>)).some((r) => r['taskId'] === w.echoTaskId), 'own-provider filter still returns the mounted echo task');
+  });
+
   test('mount: settlement — paid skill settles through the pairing server, record visible on the mount', async () => {
     const before = {
       factory: w.factoryCalls.count,

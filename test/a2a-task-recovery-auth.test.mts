@@ -22,9 +22,11 @@
  *     idempotent);
  *   - access: the task API (JSON-RPC task methods + the durable-task
  *     read API) requires the configured bearer token, the AgentCard
- *     stays public, listing defaults to the server's own provider,
- *     and the pairing-server mount requires a live pairing session
- *     when one is wired.
+ *     stays public, every request is scoped to the authenticated
+ *     provider (a bearer token never widens the scope to another
+ *     provider, and a pairing session sees only its own agent's
+ *     tasks), and the pairing-server mount requires a live pairing
+ *     session when one is wired.
  *
  * No live chain: the facilitator is an in-process double (real preflight
  * on verify, idempotent settle on the payment digest) and the chain
@@ -923,7 +925,7 @@ test('access: listing defaults to the server provider; cross-provider listing ne
   }
 });
 
-test('access: an authenticated cross-provider filter is honored', async () => {
+test('access: an authenticated cross-provider filter is refused', async () => {
   const w = await buildWorld({ taskToken: TASK_TOKEN });
   try {
     w.taskStore.create({
@@ -940,16 +942,72 @@ test('access: an authenticated cross-provider filter is honored', async () => {
       paymentStatus: 'not_required',
     });
     const authed = createA2AClient({ baseUrl: w.baseUrl, taskToken: TASK_TOKEN });
-    const cross = await authed.listTasks({ providerAgentId: FOREIGN_PROVIDER_ID } as never);
-    ok(cross.tasks.some((t) => t.id === 'foreign-task-2'), 'authenticated cross-provider listing returns the foreign task');
+    // An authenticated listing for another provider is refused: the
+    // token authenticates the caller as this server's provider, it
+    // never widens the scope.
+    let threw = false;
+    let code: number | undefined;
+    try {
+      await authed.listTasks({ providerAgentId: FOREIGN_PROVIDER_ID } as never);
+    } catch (e) {
+      threw = true;
+      code = (e as { code?: number }).code;
+    }
+    ok(threw, 'authenticated cross-provider listing throws');
+    eq(code, -32005, 'authenticated cross-provider listing is -32005 (unauthorized)');
     const own = await authed.listTasks({});
     notOk(own.tasks.some((t) => t.id === 'foreign-task-2'), 'default listing still scopes to the own provider');
+    // Authenticated reads and cancels of another provider's task are
+    // refused the same way.
+    let getThrew = false;
+    try {
+      await authed.getTask('foreign-task-2');
+    } catch (e) {
+      getThrew = true;
+      code = (e as { code?: number }).code;
+    }
+    ok(getThrew, 'authenticated read of another provider task throws');
+    eq(code, -32001, 'authenticated read of another provider task is -32001 (not found)');
+    let cancelThrew = false;
+    try {
+      await authed.cancelTask('foreign-task-2');
+    } catch (e) {
+      cancelThrew = true;
+      code = (e as { code?: number }).code;
+    }
+    ok(cancelThrew, 'authenticated cancel of another provider task throws');
+    eq(code, -32001, 'authenticated cancel of another provider task is -32001 (not found)');
+    // The durable-task read API answers the same denials.
     const crossApi = await fetch(`${w.url}/api/a2a/tasks?providerAgentId=${FOREIGN_PROVIDER_ID}`, {
       headers: { authorization: `Bearer ${TASK_TOKEN}` },
     });
-    eq(crossApi.status, 200, 'authenticated cross-provider tasks API is 200');
-    const crossBody = (await crossApi.json()) as Record<string, unknown>;
-    ok(((crossBody['tasks'] as Array<Record<string, unknown>>) ?? []).some((r) => r['taskId'] === 'foreign-task-2'), 'authenticated cross-provider tasks API returns the foreign task');
+    eq(crossApi.status, 403, 'authenticated cross-provider tasks API is 403');
+    const crossDetail = await fetch(`${w.url}/api/a2a/tasks/foreign-task-2`, {
+      headers: { authorization: `Bearer ${TASK_TOKEN}` },
+    });
+    eq(crossDetail.status, 404, 'authenticated cross-provider task detail is 404');
+  } finally {
+    await w.close();
+  }
+});
+
+test('access: the owning provider can still cancel its own task', async () => {
+  const w = await buildWorld({ taskToken: TASK_TOKEN });
+  try {
+    const authed = createA2AClient({ baseUrl: w.baseUrl, taskToken: TASK_TOKEN });
+    // A paid task awaiting payment is non-terminal, so its owner can cancel it.
+    const first = await authed.sendMessage({
+      text: 'abc',
+      skillId: 'reverse_text',
+      callerAgentId: CALLER_AGENT_ID,
+      callerWalletId: w.callerWalletId,
+    });
+    ok('task' in first, 'paid task created');
+    eq(first.task.status.state, 'TASK_STATE_INPUT_REQUIRED', 'paid task awaits payment');
+    const canceled = await authed.cancelTask(first.task.id);
+    eq(canceled.status.state, 'TASK_STATE_CANCELED', 'own-provider cancel succeeds');
+    const again = await authed.getTask(first.task.id);
+    eq(again.status.state, 'TASK_STATE_CANCELED', 'canceled task stays canceled');
   } finally {
     await w.close();
   }
@@ -997,6 +1055,102 @@ test('access: the pairing mount requires a live session when sessions are wired'
     eq(authed.status, 200, 'mount with a live session is 200');
     const body = (await authed.json()) as Record<string, unknown>;
     ok(((body['tasks'] as Array<Record<string, unknown>>) ?? []).some((r) => r['taskId'] === 'mount-task-1'), 'mount with a live session returns the task');
+  } finally {
+    await new Promise<void>((resolve) => httpServer.close(() => resolve()));
+    taskStore.close();
+    sessions.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('access: the pairing mount scopes reads to the session agent', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'a2a-mount-scope-'));
+  const stateDbPath = join(dir, 'state.db');
+  const taskStore = new A2ATaskStore({ path: stateDbPath });
+  taskStore.create({
+    task: {
+      id: 'mount-task-a',
+      contextId: 'ctx-mount-a',
+      status: { state: 'TASK_STATE_COMPLETED', timestamp: new Date().toISOString() },
+      history: [],
+    },
+    callerAgentId: CALLER_AGENT_ID,
+    providerAgentId: PROVIDER_AGENT_ID,
+    walletId: 'w-1',
+    skillId: 'echo',
+    paymentStatus: 'not_required',
+  });
+  taskStore.create({
+    task: {
+      id: 'mount-task-b',
+      contextId: 'ctx-mount-b',
+      status: { state: 'TASK_STATE_COMPLETED', timestamp: new Date().toISOString() },
+      history: [],
+    },
+    callerAgentId: 'agent-9',
+    providerAgentId: FOREIGN_PROVIDER_ID,
+    walletId: 'w-2',
+    skillId: 'echo',
+    paymentStatus: 'not_required',
+  });
+  const sessions = new SessionManager();
+  const handler = createPairingHandler({
+    store: new PairingStore({ now: () => Date.now() }),
+    session: new WalletSession(),
+    sessions,
+    getAccountInfo: async () => null,
+    verifyAgentIdentity: async () => ({ trusted: true, verdict: 'TRUSTED' as const }),
+    config: { network: CAIP2, defaultAgentId: PROVIDER_AGENT_ID },
+    a2aTasks: taskStore,
+  });
+  const httpServer = createServer();
+  await new Promise<void>((resolve) => httpServer.listen(0, '127.0.0.1', () => resolve()));
+  const addr = httpServer.address() as { port: number };
+  const origin = `http://127.0.0.1:${addr.port}`;
+  httpServer.on('request', handler);
+  const { token: tokenA } = sessions.createSession({ walletAddress: OWNER, agentId: PROVIDER_AGENT_ID, network: CAIP2, pairingId: 'p1' });
+  const { token: tokenB, session: sessionB } = sessions.createSession({ walletAddress: OWNER, agentId: FOREIGN_PROVIDER_ID, network: CAIP2, pairingId: 'p2' });
+  const { token: tokenUnbound } = sessions.createSession({ walletAddress: OWNER, agentId: '', network: CAIP2, pairingId: 'p3' });
+  const listIds = async (token: string, query = ''): Promise<{ status: number; ids: string[] }> => {
+    const res = await fetch(`${origin}/api/a2a/tasks${query}`, { headers: { authorization: `Bearer ${token}` } });
+    const body = (await res.json()) as Record<string, unknown>;
+    return { status: res.status, ids: ((body['tasks'] as Array<Record<string, unknown>>) ?? []).map((r) => String(r['taskId'])) };
+  };
+  try {
+    // A session sees only its own provider's tasks by default.
+    const listB = await listIds(tokenB);
+    eq(listB.status, 200, 'session B list is 200');
+    ok(listB.ids.includes('mount-task-b'), 'session B list returns its own task');
+    notOk(listB.ids.includes('mount-task-a'), 'session B list never returns another provider task');
+    const listA = await listIds(tokenA);
+    eq(listA.status, 200, 'session A list is 200');
+    ok(listA.ids.includes('mount-task-a'), 'session A list returns its own task');
+    notOk(listA.ids.includes('mount-task-b'), 'session A list never returns another provider task');
+    // Naming another provider in the request does not widen the scope.
+    const crossB = await listIds(tokenB, `?providerAgentId=${PROVIDER_AGENT_ID}`);
+    eq(crossB.status, 403, 'session B listing the default provider is 403');
+    const crossA = await listIds(tokenA, `?providerAgentId=${FOREIGN_PROVIDER_ID}`);
+    eq(crossA.status, 403, 'session A listing the other provider is 403');
+    // Naming its own provider still works.
+    const ownB = await listIds(tokenB, `?providerAgentId=${FOREIGN_PROVIDER_ID}`);
+    eq(ownB.status, 200, 'session B listing its own provider is 200');
+    ok(ownB.ids.includes('mount-task-b'), 'session B own-provider filter returns its own task');
+    // Single-task reads are scoped the same way.
+    const detailB = await fetch(`${origin}/api/a2a/tasks/mount-task-b`, { headers: { authorization: `Bearer ${tokenB}` } });
+    eq(detailB.status, 200, 'session B detail of its own task is 200');
+    const detailCross = await fetch(`${origin}/api/a2a/tasks/mount-task-a`, { headers: { authorization: `Bearer ${tokenB}` } });
+    eq(detailCross.status, 404, 'session B detail of another provider task is 404');
+    const detailCrossA = await fetch(`${origin}/api/a2a/tasks/mount-task-b`, { headers: { authorization: `Bearer ${tokenA}` } });
+    eq(detailCrossA.status, 404, 'session A detail of another provider task is 404');
+    // A live session with no provider binding is denied, not defaulted.
+    const unboundList = await listIds(tokenUnbound);
+    eq(unboundList.status, 403, 'unbound session list is 403');
+    const unboundDetail = await fetch(`${origin}/api/a2a/tasks/mount-task-a`, { headers: { authorization: `Bearer ${tokenUnbound}` } });
+    eq(unboundDetail.status, 404, 'unbound session detail is 404');
+    // A revoked session is denied outright.
+    ok(sessions.revokeSession(sessionB.id), 'session B revokes');
+    const revoked = await listIds(tokenB);
+    eq(revoked.status, 401, 'revoked session list is 401');
   } finally {
     await new Promise<void>((resolve) => httpServer.close(() => resolve()));
     taskStore.close();
