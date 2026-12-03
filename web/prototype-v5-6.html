@@ -4847,7 +4847,7 @@
           </div>
         </div>
 
-        <!-- Task submission (JSON-RPC SendMessage; never pays by itself). -->
+        <!-- Task submission is disabled in the browser (no JSON-RPC from this page). -->
         <div class="inspector-card" id="a2a-submit-panel" style="margin-bottom:16px;">
           <div class="card-header">
             <div class="section-title-group">
@@ -4855,7 +4855,7 @@
             </div>
           </div>
           <p style="font-size:12.5px;color:var(--text-secondary);background:var(--bg-subtle);border:1px solid var(--border-hairline);padding:10px 12px;border-radius:var(--radius-xs);">
-            Sends a message to the provider agent. The free <code>echo</code> skill returns its input; the paid <code>reverse_text</code> skill returns a payment requirement instead of a result until its 1 microCCD charge is settled. This page never pays by itself — a paid task completes only after a payment is submitted through the x402 flow for an agent wallet authorized for this skill (see Agent Permissions).
+            Task execution from the browser is disabled — use the server-side client. Tasks are submitted by a server-side caller that holds the A2A bearer; this page only reads the resulting task records below. The free <code>echo</code> skill returns its input; the paid <code>reverse_text</code> skill returns a payment requirement instead of a result until its 1 microCCD charge is settled. This page never pays by itself — a paid task completes only after a payment is submitted through the x402 flow for an agent wallet authorized for this skill (see Agent Permissions).
           </p>
           <div class="form-grid">
             <div class="form-field">
@@ -5671,7 +5671,7 @@
     import { resolveApiConfig, apiUrlForPath, fetchJsonForPath } from './api-routing.mjs';
     import {
       fetchAgentCard, fetchGatewayCardRaw, sha256HexText, listA2ATasks, getA2ATask,
-      sendA2AMessage, getA2ATaskViaRpc, parsePaymentRequiredFromTask, parseReceiptsFromTask,
+      parsePaymentRequiredFromTask, parseReceiptsFromTask,
       taskArtifacts, taskState, taskIsTerminal, skillPaidState,
     } from './a2a-client.mjs';
 
@@ -5778,6 +5778,44 @@
       return walletConnection.authenticatedJson(path, init, timeoutMs);
     }
 
+    // Task execution from the browser is disabled: the browser holds no
+    // A2A bearer, so nothing on this page may submit a task or call the
+    // A2A JSON-RPC endpoint. The submit button stays disabled and this
+    // text is shown wherever a submission would have been offered.
+    const A2A_BROWSER_EXECUTION_DISABLED_TEXT = 'Task execution from the browser is disabled — use the server-side client.';
+
+    // Fetch-compatible wrapper around the session-authenticated pairing
+    // read above, for the A2A task-history reads. fetchJson hands its
+    // fetch implementation a full URL and expects a Response, while
+    // walletApiJson takes a same-origin path and returns { status, body },
+    // so the two cannot be wired directly: the wrapper converts the URL
+    // back to its path + query and wraps the parsed body as a
+    // Response-like object. The bearer still comes only from the live
+    // pairing session inside the wallet connection closure; when there
+    // is no live session walletApiJson throws 'session_unavailable'
+    // before any request is sent. Note: fetchJson masks a fetch-impl
+    // throw as 'api_unreachable', so callers must decide the no-session
+    // state with hasLivePairingSession() below BEFORE calling, instead
+    // of relying on that throw.
+    async function a2aSessionFetch(url, init) {
+      const u = new URL(url, window.location.href);
+      const { status, body } = await walletApiJson(u.pathname + u.search, init, 10000);
+      return { status, ok: status >= 200 && status < 300, json: async () => body };
+    }
+
+    // Whether the wallet connection currently holds a live pairing
+    // session credential. Read from the connection's own context (the
+    // credential itself never leaves the closure). Mount reads are only
+    // attempted when this is true.
+    function hasLivePairingSession() {
+      try {
+        const ctx = walletConnection ? walletConnection.getContext() : null;
+        return !!(ctx && ctx.hasCredential);
+      } catch {
+        return false;
+      }
+    }
+
     function errText(err) {
       const m = err && err.message ? String(err.message) : String(err || 'unknown error');
       if (m === 'api_unreachable') return 'Backend unreachable — the API could not be reached. No data shown.';
@@ -5801,6 +5839,7 @@
       if (m === 'a2a_tasks_unavailable') return 'The pairing server was built without the A2A task store — task records are unavailable on this deployment. No task data shown.';
       if (m === 'a2a_tasks_not_mounted') return 'This deployment predates the /api/a2a/tasks mount — the pairing server here does not serve task records yet. No task data shown.';
       if (m === 'task_not_found') return 'Task not found — no record with that id exists on this deployment.';
+      if (m === 'a2a_tasks_http_401' || m === 'a2a_task_http_401') return 'Session expired — reconnect wallet.';
       if (m.startsWith('a2a_tasks_http_')) return `The task list could not be fetched (HTTP ${m.slice('a2a_tasks_http_'.length)}). No task data shown.`;
       if (m.startsWith('a2a_task_http_')) return `The task could not be fetched (HTTP ${m.slice('a2a_task_http_'.length)}). No task data shown.`;
       if (m === 'a2a_tasks_malformed' || m === 'a2a_task_malformed') return 'The task records did not match the expected shape. No task data shown.';
@@ -9260,12 +9299,15 @@
     }
 
     /* =========================================================================
-       A2A (#/a2a) — LIVE: Agent Card + task history + submission.
-       The card and JSON-RPC come from the A2A server (the `a2a` entry of
-       the API config); task history comes from the pairing server's
-       GET /api/a2a/tasks (routed by web/api-routing.mjs). The A2A server
-       has no live push bus (SubscribeToTask sends one event and closes),
-       so a submitted task is refreshed by honest polling via GetTask.
+       A2A (#/a2a) — LIVE: Agent Card + task history. Task execution
+       from the browser is disabled: this page never submits a task and
+       never calls the A2A JSON-RPC endpoint. The card comes from the
+       A2A server (the `a2a` entry of the API config); task history
+       comes from the pairing server's GET /api/a2a/tasks (routed by
+       web/api-routing.mjs) and carries the live pairing session bearer
+       via the wallet connection. The A2A server has no live push bus
+       (SubscribeToTask sends one event and closes), so an open task
+       record is refreshed by polling the pairing mount read.
        Nothing here pays: a paid skill returns a payment requirement, and
        settlement evidence is shown only when the record carries it.
        ========================================================================= */
@@ -9331,6 +9373,13 @@
       if (submitPanel) submitPanel.hidden = false;
       if (historyPanel) historyPanel.hidden = false;
       if (refreshBtn) refreshBtn.hidden = false;
+      // Browser task execution is disabled (no A2A bearer in the
+      // browser): the submit button stays disabled with its explanation
+      // regardless of the card outcome below.
+      const submitBtn = document.getElementById('a2a-submit-btn');
+      if (submitBtn) submitBtn.disabled = true;
+      const submitStatus = document.getElementById('a2a-submit-status');
+      if (submitStatus) submitStatus.textContent = A2A_BROWSER_EXECUTION_DISABLED_TEXT;
       await loadA2ACard();
       await loadA2ATasks();
       if (subParam) await showA2ATaskDetail(subParam);
@@ -9401,25 +9450,38 @@
         const skillBtn = skillDd ? skillDd.querySelector('.at-dropdown-btn') : null;
         if (skillBtn) skillBtn.disabled = !card.skills.length;
       }
-      if (submitBtn) submitBtn.disabled = false;
+      if (submitBtn) submitBtn.disabled = true;
     }
 
     async function loadA2ATasks() {
       const statusEl = document.getElementById('a2a-tasks-status');
       const listEl = document.getElementById('a2a-tasks-list');
       if (!statusEl || !listEl) return;
+      // No live pairing session: show the connect state without sending
+      // any request (see hasLivePairingSession — the session fetch would
+      // throw before fetching, but fetchJson masks that as
+      // 'api_unreachable', so the state is decided here).
+      if (!hasLivePairingSession()) {
+        statusEl.textContent = 'connect wallet to view task history';
+        listEl.innerHTML = '';
+        return;
+      }
       statusEl.textContent = 'Loading tasks…';
       listEl.innerHTML = '';
       let res;
       try {
-        res = await listA2ATasks(fetch, a2aConfigOrThrow(), { limit: 50 });
+        res = await listA2ATasks(a2aSessionFetch, a2aConfigOrThrow(), { limit: 50 });
       } catch (err) {
+        if (err && err.message === 'a2a_tasks_http_401') {
+          statusEl.textContent = 'session expired — reconnect wallet';
+          return;
+        }
         statusEl.innerHTML = 'Task history unavailable — ' + escapeHtml(errText(err)) + ' No task data shown.';
         return;
       }
       const tasks = res.tasks || [];
       if (!tasks.length) {
-        statusEl.textContent = 'No A2A tasks yet — submit one above. The task store is empty on this deployment.';
+        statusEl.textContent = 'No A2A tasks yet — the task store is empty on this deployment.';
         return;
       }
       statusEl.textContent = res.total + ' task record' + (res.total === 1 ? '' : 's') + ' (showing ' + tasks.length + ').';
@@ -9486,14 +9548,29 @@
       panel.hidden = false;
       if (statusEl) statusEl.textContent = 'Loading task ' + taskId + '…';
       if (bodyEl) bodyEl.innerHTML = '';
+      // No live pairing session: show the connect state without sending
+      // any request (see loadA2ATasks for why this is decided here).
+      if (!hasLivePairingSession()) {
+        if (statusEl) statusEl.textContent = 'connect wallet to view task history';
+        return;
+      }
       let record;
       try {
-        record = await getA2ATask(fetch, a2aConfigOrThrow(), taskId);
+        record = await getA2ATask(a2aSessionFetch, a2aConfigOrThrow(), taskId);
       } catch (err) {
+        if (err && err.message === 'a2a_task_http_401') {
+          if (statusEl) statusEl.textContent = 'session expired — reconnect wallet';
+          return;
+        }
         if (statusEl) statusEl.innerHTML = 'Task detail unavailable — ' + escapeHtml(errText(err)) + ' No task data shown.';
         return;
       }
       renderA2ATaskDetail(record);
+      // A non-terminal record opened from history is polled via the
+      // pairing mount read (browser submission is disabled, so polling
+      // no longer starts from a submit).
+      const detailTask = record && record.task ? record.task : null;
+      if (detailTask && !taskIsTerminal(detailTask)) startA2APolling(taskId);
       panel.scrollIntoView({ behavior: 'instant' in window ? 'instant' : 'auto', block: 'start' });
     }
 
@@ -9526,41 +9603,14 @@
     }
 
     async function submitA2ATask() {
+      // Task execution from the browser is disabled: this page holds no
+      // A2A bearer and never calls the JSON-RPC endpoint. The submit
+      // button stays disabled; this guard only renders the explanation
+      // if the handler is ever invoked directly. No request is sent.
       const statusEl = document.getElementById('a2a-submit-status');
-      const resultEl = document.getElementById('a2a-submit-result');
-      const skillSelect = document.getElementById('a2a-skill-select');
-      const messageInput = document.getElementById('a2a-message-input');
-      const callerInput = document.getElementById('a2a-caller-agent-input');
+      if (statusEl) statusEl.textContent = A2A_BROWSER_EXECUTION_DISABLED_TEXT;
       const submitBtn = document.getElementById('a2a-submit-btn');
-      if (!statusEl || !resultEl) return;
-      const skillId = skillSelect ? skillSelect.value : 'echo';
-      const text = messageInput ? messageInput.value.trim() : '';
-      const callerAgentId = callerInput ? callerInput.value.trim() : '';
-      if (!text) { statusEl.textContent = 'Enter a message first — nothing was submitted.'; return; }
       if (submitBtn) submitBtn.disabled = true;
-      statusEl.textContent = 'Submitting task (skill ' + skillId + ')…';
-      resultEl.innerHTML = '';
-      stopA2APolling();
-      let result;
-      try {
-        const agentId = await resolveA2AAgentId();
-        if (!agentId) throw new Error('no default agent configured');
-        result = await sendA2AMessage(fetch, a2aConfigOrThrow(), agentId, text, skillId, { callerAgentId: callerAgentId || undefined }, a2aCardCache);
-      } catch (err) {
-        statusEl.innerHTML = 'Task submission failed — ' + escapeHtml(errText(err)) + ' No task was created.';
-        if (submitBtn) submitBtn.disabled = false;
-        return;
-      }
-      if (submitBtn) submitBtn.disabled = false;
-      const task = result && result.task ? result.task : null;
-      const taskId = task && task.id ? String(task.id) : '';
-      statusEl.textContent = taskId ? 'Task submitted — id ' + taskId + '.' : 'Task submitted.';
-      if (task) renderA2ASubmitResult(task);
-      else resultEl.innerHTML = '<p style="font-size:12.5px;color:var(--text-secondary);">The server returned a message, not a task. No task record was created.</p>';
-      await loadA2ATasks();
-      if (taskId && task && !taskIsTerminal(task)) {
-        startA2APolling(taskId);
-      }
     }
 
     function startA2APolling(taskId) {
@@ -9569,14 +9619,27 @@
       const note = document.getElementById('a2a-poll-note');
       const tick = async () => {
         if (!a2aPollTaskId) return;
-        let task;
-        try {
-          task = await getA2ATaskViaRpc(fetch, a2aConfigOrThrow(), a2aAgentId, a2aPollTaskId, a2aCardCache);
-        } catch (err) {
-          if (note) note.textContent = 'Polling paused — ' + errText(err);
+        // The session lapsed: pause with the reconnect state instead of
+        // polling unauthenticated (the timer keeps running, so a fresh
+        // session resumes polling on the next tick).
+        if (!hasLivePairingSession()) {
+          if (note) note.textContent = 'Polling paused — session expired — reconnect wallet.';
           return;
         }
-        if (note) note.textContent = 'Polling task status (every ' + (A2A_POLL_MS / 1000) + 's) — last checked ' + new Date().toLocaleTimeString() + '. The A2A server has no live push bus, so this page polls GetTask.';
+        let task;
+        try {
+          const record = await getA2ATask(a2aSessionFetch, a2aConfigOrThrow(), a2aPollTaskId);
+          task = record && record.task ? record.task : null;
+          if (!task) throw new Error('a2a_task_malformed');
+        } catch (err) {
+          if (note) {
+            note.textContent = err && err.message === 'a2a_task_http_401'
+              ? 'Polling paused — session expired — reconnect wallet.'
+              : 'Polling paused — ' + errText(err);
+          }
+          return;
+        }
+        if (note) note.textContent = 'Polling task status (every ' + (A2A_POLL_MS / 1000) + 's) — last checked ' + new Date().toLocaleTimeString() + '. The A2A server has no live push bus, so this page polls the task record.';
         renderA2ASubmitResult(task);
         await loadA2ATasks();
         if (taskIsTerminal(task)) {
@@ -9586,7 +9649,7 @@
         }
       };
       a2aPollTimer = setInterval(tick, A2A_POLL_MS);
-      if (note) note.textContent = 'Polling task status (every ' + (A2A_POLL_MS / 1000) + 's)… The A2A server has no live push bus, so this page polls GetTask.';
+      if (note) note.textContent = 'Polling task status (every ' + (A2A_POLL_MS / 1000) + 's)… The A2A server has no live push bus, so this page polls the task record.';
     }
 
     /* Identity page — live gateway Agent Card + SHA-256 integrity check.
@@ -11059,7 +11122,7 @@
 
       currentActiveRoute = baseRoute;
 
-      /* Leaving the A2A page stops its GetTask polling (the A2A server
+      /* Leaving the A2A page stops its task-record polling (the A2A server
          has no live push bus, so polling is the only refresh path). */
       if (baseRoute !== 'a2a') stopA2APolling();
 
