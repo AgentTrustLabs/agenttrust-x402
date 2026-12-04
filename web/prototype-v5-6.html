@@ -2685,6 +2685,202 @@
       overflow-wrap: anywhere;
     }
 
+    /* Wallet card (crypto-wallet layout): hero balance, address row,
+       Send / Receive actions, Assets, Activity, collapsible details.
+       The action row collapses to one column on narrow cards. */
+    .wallet-hero {
+      text-align: center;
+      padding: 6px 0 2px;
+    }
+
+    .wallet-hero-label {
+      font-size: 12px;
+      color: var(--text-muted);
+    }
+
+    .wallet-hero-balance {
+      font-size: clamp(28px, 7vw, 40px);
+      font-weight: 800;
+      line-height: 1.15;
+      overflow-wrap: anywhere;
+    }
+
+    .wallet-hero-sub {
+      font-size: 13px;
+      color: var(--text-secondary);
+      margin-top: 2px;
+      overflow-wrap: anywhere;
+    }
+
+    .wallet-address-row {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+      padding: 9px 11px;
+      border-radius: var(--radius-xs);
+      background: var(--bg-subtle);
+      border: 1px solid var(--border-hairline);
+      font-size: 13px;
+    }
+
+    .wallet-address-row code {
+      font-size: 13px;
+    }
+
+    .wallet-copy-btn {
+      padding: 3px 9px;
+      border-radius: var(--radius-pill);
+      background: var(--bg-base);
+      border: 1px solid var(--border-subtle);
+      color: var(--text-primary);
+      font-size: 11.5px;
+      font-weight: 600;
+      cursor: pointer;
+      font-family: inherit;
+    }
+
+    .wallet-actions {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 10px;
+    }
+
+    @media (max-width: 480px) {
+      .wallet-actions {
+        grid-template-columns: 1fr;
+      }
+    }
+
+    .wallet-send-btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      padding: 12px 16px;
+      border-radius: var(--radius-pill);
+      background: #F97316;
+      border: 1px solid #F97316;
+      color: #FFFFFF;
+      font-size: 15px;
+      font-weight: 700;
+      text-decoration: none;
+      cursor: pointer;
+      font-family: inherit;
+    }
+
+    .wallet-send-btn:hover {
+      background: #EA580C;
+      border-color: #EA580C;
+      color: #FFFFFF;
+    }
+
+    .wallet-receive-btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      padding: 12px 16px;
+      border-radius: var(--radius-pill);
+      background: transparent;
+      border: 1px solid var(--border-subtle);
+      color: var(--text-primary);
+      font-size: 15px;
+      font-weight: 700;
+      cursor: pointer;
+      font-family: inherit;
+    }
+
+    .wallet-receive-btn:hover {
+      border-color: var(--accent);
+      color: var(--accent);
+    }
+
+    .wallet-section-title {
+      font-size: 13px;
+      font-weight: 700;
+      color: var(--text-secondary);
+      text-align: center;
+      margin: 4px 0 0;
+    }
+
+    .wallet-asset-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 10px 12px;
+      border: 1px solid var(--border-hairline);
+      border-radius: var(--radius-xs);
+      background: var(--bg-subtle);
+    }
+
+    .wallet-activity-row {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      padding: 9px 2px;
+      border-bottom: 1px solid var(--border-hairline);
+      font-size: 13px;
+    }
+
+    .wallet-activity-row:last-child {
+      border-bottom: 0;
+    }
+
+    .wallet-activity-icon {
+      flex-shrink: 0;
+      width: 28px;
+      height: 28px;
+      border-radius: 50%;
+      background: var(--success-bg);
+      color: var(--success);
+      border: 1px solid var(--success);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 14px;
+      font-weight: 700;
+    }
+
+    .wallet-activity-icon-archive {
+      background: var(--bg-subtle);
+      color: var(--text-secondary);
+      border-color: var(--border-subtle);
+    }
+
+    .wallet-details {
+      border: 1px solid var(--border-hairline);
+      border-radius: var(--radius-xs);
+      background: var(--bg-subtle);
+      padding: 10px 12px;
+    }
+
+    .wallet-details summary {
+      cursor: pointer;
+      font-weight: 600;
+      font-size: 13.5px;
+      list-style: none;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+    }
+
+    .wallet-details summary::-webkit-details-marker {
+      display: none;
+    }
+
+    .wallet-details summary::after {
+      content: '\2304';
+      font-size: 16px;
+      color: var(--text-secondary);
+    }
+
+    .wallet-details[open] summary::after {
+      content: '\2303';
+    }
+
+
     .runtime-pipeline-bar {
       display: grid;
       grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
@@ -5871,7 +6067,8 @@
     async function refreshLiveBalances(wallets) {
       for (const w of wallets) {
         const spans = document.querySelectorAll('[data-live-balance-for="' + CSS.escape(w.walletId) + '"]');
-        if (!spans.length) continue;
+        const ccdSpans = document.querySelectorAll('[data-live-balance-ccd-for="' + CSS.escape(w.walletId) + '"]');
+        if (!spans.length && !ccdSpans.length) continue;
         let body = null;
         try {
           const res = await walletApiJson('/api/wallet/balance?walletId=' + encodeURIComponent(w.walletId), undefined, 10000);
@@ -5883,7 +6080,340 @@
           ? fmtMicroCcd(body.balanceMicroCcd) + (typeof body.balanceCcd === 'string' ? ' (' + body.balanceCcd + ' CCD)' : '')
           : 'Not available';
         spans.forEach((s) => { s.textContent = text; });
+        // The hero / Assets figure is CCD, from the same live read:
+        // a failed read shows 'Not available' here too — never the
+        // stored record balance, never a placeholder number.
+        const ccdText = body && body.ok === true && body.available === true
+          ? fmtCcdBalance(typeof body.balanceCcd === 'string' ? body.balanceCcd : null, typeof body.balanceMicroCcd === 'string' ? body.balanceMicroCcd : null)
+          : 'Not available';
+        ccdSpans.forEach((s) => { s.textContent = ccdText; });
       }
+    }
+
+    // Wallet balance in CCD from a live chain read: `balanceCcd`
+    // when the read carries one, else derived from the read's
+    // `balanceMicroCcd` (1 CCD = 1,000,000 µCCD), two decimals.
+    // 'Not available' when neither parses — never a placeholder
+    // number, never the stored record balance.
+    function fmtCcdBalance(balanceCcd, balanceMicroCcd) {
+      let n = null;
+      if (typeof balanceCcd === 'string' && balanceCcd.trim() !== '') {
+        const parsed = Number(balanceCcd);
+        if (Number.isFinite(parsed)) n = parsed;
+      }
+      if (n === null && balanceMicroCcd !== null && balanceMicroCcd !== undefined && balanceMicroCcd !== '') {
+        const micro = Number(balanceMicroCcd);
+        if (Number.isFinite(micro)) n = micro / 1000000;
+      }
+      if (n === null) return 'Not available';
+      return n.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) + ' CCD';
+    }
+
+    // Truncated account address for the wallet card address row
+    // (first 8 + last 6 characters).
+    function shortAccountAddress(address) {
+      if (typeof address !== 'string' || !address) return 'not available';
+      return address.length > 16 ? address.slice(0, 8) + '…' + address.slice(-6) : address;
+    }
+
+    // Change signature for one wallet card: every rendered value
+    // that can change — the record fields the card shows plus the
+    // identity panel's payment gate for this agent. Two renders
+    // with the same signature show the same card, so the list
+    // renderer can skip rebuilding the DOM.
+    function walletCardSignature(w, gate) {
+      if (!w || typeof w !== 'object') return 'null';
+      const g = gate && typeof gate === 'object' ? gate : null;
+      return JSON.stringify([
+        w.walletId, w.agentId, w.status, w.fundingStatus,
+        w.balanceMicroCcd, w.accountAddress,
+        w.signingPublicKeyHex, w.recoveryPublicKeyHex, w.createdAt,
+        w.deploymentStatus, w.credentialIndex, w.threshold,
+        w.recoveryCredentialStatus, w.paymentReady,
+        w.paymentReadinessMissing,
+        w.provisioning && typeof w.provisioning === 'object' ? [w.provisioning.state, w.provisioning.detail, w.provisioning.accountAddress] : null,
+        w.paymentReadiness && typeof w.paymentReadiness === 'object' ? w.paymentReadiness : null,
+        g ? [g.paymentReady, g.paymentReason, g.permissionExpiryUnknown] : null,
+      ]);
+    }
+
+    // Change signature for a whole wallet list, in render order.
+    function walletListSignature(wallets, gatesByAgent) {
+      const list = Array.isArray(wallets) ? wallets : [];
+      const gates = gatesByAgent && typeof gatesByAgent === 'object' ? gatesByAgent : {};
+      return JSON.stringify(list.map(w => walletCardSignature(w, gates[String(w && w.agentId)] || null)));
+    }
+
+    // Render a wallet list into a mount only when its content
+    // changed: `buildHtml` runs only on a rebuild, and a mount
+    // whose signature matches keeps its DOM — its listeners, focus,
+    // input text, and scroll position — instead of being destroyed
+    // and rebuilt. Returns true when the mount was rebuilt.
+    function renderWalletListInto(mount, signature, buildHtml) {
+      if (!mount) return false;
+      const prev = mount.dataset ? mount.dataset.walletListSignature : undefined;
+      if (prev === signature && typeof mount.innerHTML === 'string' && mount.innerHTML.trim() !== '') return false;
+      mount.innerHTML = buildHtml();
+      if (mount.dataset) mount.dataset.walletListSignature = signature;
+      return true;
+    }
+
+    // Activity rows for one wallet, from the facilitator's stored
+    // payment records (GET /api/payments — the same source as the
+    // Transactions table) plus the labelled historical archive.
+    // A record belongs to this wallet when it names the agent or the
+    // wallet, or its sender is this wallet's confirmed account.
+    // Only finalized records are rows; anything else is not a
+    // payment. The direction comes from the record: sender is this
+    // wallet → Sent, otherwise Received. Archive rows are a
+    // separate, clearly labelled section — never live payments.
+    function walletActivityHtml(payments, wallet, archiveRows) {
+      const w = wallet && typeof wallet === 'object' ? wallet : {};
+      const addr = confirmedAccountAddress(w);
+      const list = Array.isArray(payments) ? payments : [];
+      const mine = list.filter(p => {
+        if (!p || typeof p !== 'object' || p.state !== 'finalized') return false;
+        if (p.agentId !== null && p.agentId !== undefined && String(p.agentId) === String(w.agentId)) return true;
+        if (p.walletId !== null && p.walletId !== undefined && String(p.walletId) === String(w.walletId)) return true;
+        if (addr !== null && typeof p.sender === 'string' && p.sender === addr) return true;
+        return false;
+      });
+      mine.sort((a, b) => {
+        const ta = Number(a.updatedAt);
+        const tb = Number(b.updatedAt);
+        if (Number.isFinite(ta) && Number.isFinite(tb)) return tb - ta;
+        if (Number.isFinite(ta)) return -1;
+        if (Number.isFinite(tb)) return 1;
+        return 0;
+      });
+      const archive = Array.isArray(archiveRows) ? archiveRows.filter(r => r && typeof r === 'object'
+        && typeof r.provider === 'string' && r.provider.indexOf('Token #' + String(w.agentId)) !== -1) : [];
+      const liveRows = mine.map(p => {
+        const h = typeof p.transactionHash === 'string' && p.transactionHash ? p.transactionHash : '';
+        const id = h || (typeof p.paymentDigest === 'string' ? p.paymentDigest : '');
+        const short = id ? escapeHtml(id.slice(0, 8)) + '…' + escapeHtml(id.slice(-8)) : 'not available';
+        const link = h ? '<a class="tx-link" target="_blank" rel="noopener" href="' + escapeHtml(ccdscanTxUrl(h)) + '">' + short + ' ↗</a>' : short;
+        const sent = addr !== null && typeof p.sender === 'string' && p.sender === addr;
+        const when = formatLiveTxTime(p.updatedAt);
+        return '<div class="wallet-activity-row">'
+          + '<span class="wallet-activity-icon">' + (sent ? '↑' : '↓') + '</span>'
+          + '<div style="flex:1;min-width:0;"><div style="font-weight:700;">' + (sent ? 'Sent ' : 'Received ') + escapeHtml(formatLiveAmount(p)) + '</div>'
+          + '<div style="font-size:12px;color:var(--text-secondary);">' + link + '</div></div>'
+          + '<div style="text-align:right;flex-shrink:0;"><span class="badge-live">Finalized</span>'
+          + '<div style="font-size:12px;color:var(--text-secondary);margin-top:2px;">' + escapeHtml(when) + '</div></div>'
+          + '</div>';
+      }).join('');
+      const archiveRowsHtml = archive.map(r => {
+        const h = typeof r.hash === 'string' ? r.hash : '';
+        const short = h ? escapeHtml(h.slice(0, 8)) + '…' + escapeHtml(h.slice(-8)) : 'not available';
+        const link = h && typeof r.url === 'string' && r.url
+          ? '<a class="tx-link" target="_blank" rel="noopener" href="' + escapeHtml(r.url) + '">' + short + ' ↗</a>'
+          : short;
+        return '<div class="wallet-activity-row">'
+          + '<span class="wallet-activity-icon wallet-activity-icon-archive">↓</span>'
+          + '<div style="flex:1;min-width:0;"><div style="font-weight:700;">Received ' + escapeHtml(typeof r.amount === 'string' && r.amount ? r.amount : '1 µCCD') + '</div>'
+          + '<div style="font-size:12px;color:var(--text-secondary);">' + link + '</div></div>'
+          + '<div style="text-align:right;flex-shrink:0;"><span class="badge-inconclusive">Archive</span>'
+          + '<div style="font-size:12px;color:var(--text-secondary);margin-top:2px;">' + escapeHtml(typeof r.timestamp === 'string' && r.timestamp ? r.timestamp : 'not recorded') + '</div></div>'
+          + '</div>';
+      }).join('');
+      const archiveSection = archiveRowsHtml
+        ? '<div style="margin-top:8px;"><div style="font-size:12px;color:var(--text-secondary);font-weight:700;margin-bottom:2px;">Historical archive — finality not confirmed</div>'
+          + archiveRowsHtml
+          + '<div style="font-size:12px;color:var(--text-secondary);margin-top:4px;">Archive records are not counted as live payments.</div></div>'
+        : '';
+      if (!liveRows && !archiveSection) {
+        return '<p style="font-size:12.5px;color:var(--text-secondary);margin:0;">No finalized payments recorded for this wallet yet.</p>';
+      }
+      return (liveRows || '<p style="font-size:12.5px;color:var(--text-secondary);margin:0;">No finalized payments recorded for this wallet yet.</p>') + archiveSection;
+    }
+
+    // One wallet card in the crypto-wallet layout, shared by the My
+    // Agents list, the wallet detail view, and the Wallet page list,
+    // so the three places always show the same wallet the same way:
+    // a hero balance from the live chain read, the truncated
+    // address with copy + explorer link, Send / Receive, the Assets
+    // row, Activity from the payment records, and every diagnostic
+    // field inside a Wallet details section that starts closed.
+    // `extraAfterDetails` is caller-owned HTML rendered after the
+    // details section (controls, the send form, event history).
+    // The hero figure is the live read only: while it loads it says
+    // so, and when the read fails it says 'Not available' — the
+    // µCCD line under it is the funding observation from the wallet
+    // record, labelled as such, never a chain read.
+    // Identity helpers shared by the wallet card. These duplicate
+    // the per-token identity helpers (same names, same behaviour);
+    // the combined tree keeps a single copy of each.
+    function fundedEvidence(w) {
+      if (!w || typeof w !== 'object') return false;
+      if (w.fundingStatus === 'funded') return true;
+      const b = w.balanceMicroCcd;
+      if (typeof b === 'number') return b > 0;
+      if (typeof b === 'string') return /[1-9]/.test(b);
+      return false;
+    }
+
+    function noAccountProven(w) {
+      if (!w || typeof w !== 'object') return false;
+      if (fundedEvidence(w)) return false;
+      const p = w.provisioning && typeof w.provisioning === 'object' ? w.provisioning : null;
+      if (p && typeof p.state === 'string' && p.state) {
+        return p.state === 'not_started' || p.state === 'prepared';
+      }
+      if (typeof w.deploymentStatus === 'string' && w.deploymentStatus) {
+        return w.deploymentStatus === 'not_deployed';
+      }
+      return false;
+    }
+
+    let latestAgentIdentities = null;
+    let latestIdentityGates = null;
+
+    function panelPaymentGateFor(agentId) {
+      if (!latestIdentityGates || !latestAgentIdentities) return null;
+      const panelAgent = latestAgentIdentities.tokenId;
+      if (typeof panelAgent !== 'string' || !panelAgent) return null;
+      if (panelAgent !== String(agentId ?? '')) return null;
+      return latestIdentityGates;
+    }
+
+    function agentWalletCardHtml(w, panelGate, extraAfterDetails) {
+      const confirmedAddress = confirmedAccountAddress(w);
+      const statusBadge = w.status === 'active' ? '<span class="badge-live">ACTIVE</span>'
+        : w.status === 'paused' ? '<span class="badge-inconclusive">PAUSED</span>'
+        : w.status === 'revoked' ? '<span class="badge-failed">REVOKED</span>'
+        : w.status === 'recovery_required' ? '<span class="badge-failed">RECOVERY REQUIRED</span>'
+        : '<span class="badge-inconclusive">' + escapeHtml(String(w.status).toUpperCase()) + '</span>';
+      const fundingObservation = w.balanceMicroCcd !== null && w.balanceMicroCcd !== undefined && w.balanceMicroCcd !== ''
+        ? escapeHtml(fmtMicroCcd(w.balanceMicroCcd)) + ' — funding observation from the wallet record, not a chain read'
+        : 'funding observation not reported';
+      const addressRow = confirmedAddress
+        ? '<div class="wallet-address-row"><span style="color:var(--text-muted);">Address:</span><code>' + escapeHtml(shortAccountAddress(confirmedAddress)) + '</code>'
+          + '<button type="button" class="wallet-copy-btn" data-copy-address="' + escapeHtml(confirmedAddress) + '">Copy</button>'
+          + '<a target="_blank" rel="noopener" href="' + escapeHtml(explorerAccountUrl(confirmedAddress)) + '">View on explorer ↗</a></div>'
+        : '<div class="wallet-address-row">' + (noAccountProven(w) ? 'No confirmed on-chain account yet' : 'No confirmed on-chain account reported') + '</div>';
+      const receivePanel = '<div data-wallet-receive-panel-for="' + escapeHtml(String(w.walletId)) + '" hidden style="padding:10px 12px;border:1px solid var(--border-hairline);border-radius:var(--radius-xs);background:var(--bg-subtle);font-size:12.5px;color:var(--text-secondary);">'
+        + (confirmedAddress
+          ? 'Receive CCD at <code>' + escapeHtml(confirmedAddress) + '</code> · <a target="_blank" rel="noopener" href="' + escapeHtml(explorerAccountUrl(confirmedAddress)) + '">View account on CCDExplorer →</a>'
+            + '<div style="margin-top:8px;">Fund this wallet: request Testnet CCD from the faucet — <a target="_blank" rel="noopener" href="' + escapeHtml(faucetUrlFor(confirmedAddress)) + '">faucet for ' + escapeHtml(confirmedAddress.slice(0, 10)) + '…</a> — or transfer CCD to <code>' + escapeHtml(confirmedAddress) + '</code> from your owner wallet.</div>'
+          : (noAccountProven(w)
+            ? 'No confirmed on-chain account yet — credential deployment pending. Funding is not possible until the account exists.'
+            : 'No confirmed on-chain account reported — the API did not report a provisioning state, so funding readiness is not established from this record.'))
+        + '</div>';
+      return `
+        <div class="agent-runtime-card">
+          <div class="disc-top">
+            <div>
+              <div class="provider-name-line" style="margin-bottom:4px;">
+                <span>Agent #${escapeHtml(String(w.agentId))}</span>
+                ${statusBadge}
+              </div>
+              <span class="provider-cat">CIS-8004 token #${escapeHtml(String(w.agentId))} · Wallet <code>${escapeHtml(w.walletId)}</code> · Concordium Testnet</span>
+            </div>
+            <span class="badge-live">Concordium Testnet</span>
+          </div>
+          <div class="wallet-hero">
+            <div class="wallet-hero-label">Balance · live chain read</div>
+            <div class="wallet-hero-balance"><span data-live-balance-ccd-for="${escapeHtml(w.walletId)}">Loading live balance…</span></div>
+            <div class="wallet-hero-sub">${fundingObservation}</div>
+          </div>
+          ${addressRow}
+          <div class="wallet-actions">
+            <a class="wallet-send-btn" href="#/agents/${escapeHtml(w.walletId)}">↗ Send</a>
+            <button type="button" class="wallet-receive-btn" data-receive-for="${escapeHtml(w.walletId)}">↓ Receive</button>
+          </div>
+          ${receivePanel}
+          <div class="wallet-section-title">Assets</div>
+          <div class="wallet-asset-row">
+            <div><div style="font-weight:700;">Concordium CCD</div><div style="font-size:12px;color:var(--text-secondary);">Concordium Native</div></div>
+            <div style="font-weight:700;"><span data-live-balance-ccd-for="${escapeHtml(w.walletId)}">Loading live balance…</span></div>
+          </div>
+          <div class="wallet-section-title">Activity</div>
+          <div data-wallet-activity-for="${escapeHtml(w.walletId)}">Loading payment activity…</div>
+          <details class="wallet-details">
+            <summary>Wallet details</summary>
+            <div class="runtime-pipeline-bar" style="margin-top:10px;">
+              <div><span style="color:var(--text-muted)">ACCOUNT:</span> ${confirmedAddress ? '<code>' + escapeHtml(confirmedAddress) + '</code>' : (noAccountProven(w) ? 'No confirmed on-chain account yet' : 'No confirmed on-chain account reported')}</div>
+              <div><span style="color:var(--text-muted)">FUNDING:</span> ${escapeHtml(w.fundingStatus)} · Balance: <span data-live-balance-for="${escapeHtml(w.walletId)}">Loading live balance…</span></div>
+              <div><span style="color:var(--text-muted)">SIGNING KEY:</span> <code>${escapeHtml(shortKeyHex(w.signingPublicKeyHex))}</code></div>
+              <div><span style="color:var(--text-muted)">RECOVERY PUBLIC KEY:</span> <code>${escapeHtml(shortKeyHex(w.recoveryPublicKeyHex))}</code></div>
+              <div><span style="color:var(--text-muted)">CREATED:</span> ${w.createdAt ? escapeHtml(new Date(w.createdAt).toLocaleString()) : 'not recorded'}</div>
+              ${walletReadinessHtml(w, panelGate)}
+            </div>
+          </details>
+          ${extraAfterDetails || ''}
+        </div>
+      `;
+    }
+
+    // Fill every wallet-activity mount in place from a single
+    // GET /api/payments read (the same source as the Transactions
+    // table). A failed read renders an honest unavailable state in
+    // each mount — never placeholder rows — and never rebuilds the
+    // cards themselves, so activity loading cannot move the page.
+    async function fillWalletActivity(wallets) {
+      const list = Array.isArray(wallets) ? wallets : [];
+      if (!list.length) return;
+      let payments = null;
+      let error = null;
+      try {
+        payments = await fetchPaymentList();
+      } catch (err) {
+        error = err;
+      }
+      const archive = (typeof realTransactionsData !== 'undefined' && Array.isArray(realTransactionsData)) ? realTransactionsData : [];
+      list.forEach(w => {
+        const mounts = document.querySelectorAll('[data-wallet-activity-for="' + CSS.escape(w.walletId) + '"]');
+        mounts.forEach(mount => {
+          mount.innerHTML = error
+            ? '<p style="font-size:12.5px;color:var(--text-secondary);margin:0;">Payment activity unavailable — ' + escapeHtml(errText(error)) + '. No activity shown.</p>'
+            : walletActivityHtml(payments, w, archive);
+        });
+      });
+    }
+
+    // Bind the per-card Copy / Receive buttons inside `root`.
+    // Called only after a rebuild: a skipped rebuild keeps the
+    // bindings on the untouched DOM. Copy uses the clipboard when
+    // available and falls back to a selection copy.
+    function bindWalletCardActions(root) {
+      if (!root || typeof root.querySelectorAll !== 'function') return;
+      root.querySelectorAll('.wallet-copy-btn').forEach(btn => {
+        if (btn.dataset.copyBound) return;
+        btn.dataset.copyBound = '1';
+        btn.addEventListener('click', () => {
+          const value = btn.dataset.copyAddress || '';
+          const done = () => {
+            const label = btn.textContent;
+            btn.textContent = 'Copied';
+            setTimeout(() => { btn.textContent = label; }, 1500);
+          };
+          if (typeof navigator !== 'undefined' && navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+            navigator.clipboard.writeText(value).then(done, () => { btn.textContent = 'Copy failed'; });
+          } else if (typeof document !== 'undefined' && document.execCommand) {
+            const ta = document.createElement('textarea');
+            ta.value = value;
+            document.body.appendChild(ta);
+            ta.select();
+            try { document.execCommand('copy'); done(); } catch { btn.textContent = 'Copy failed'; }
+            document.body.removeChild(ta);
+          } else {
+            btn.textContent = 'Copy unavailable';
+          }
+        });
+      });
+      root.querySelectorAll('.wallet-receive-btn').forEach(btn => {
+        if (btn.dataset.receiveBound) return;
+        btn.dataset.receiveBound = '1';
+        btn.addEventListener('click', () => {
+          const card = btn.closest ? btn.closest('.agent-runtime-card') : null;
+          const scope = card || document;
+          const panel = scope.querySelector('[data-wallet-receive-panel-for="' + CSS.escape(btn.dataset.receiveFor || '') + '"]');
+          if (!panel) return;
+          panel.hidden = !panel.hidden;
+          btn.textContent = panel.hidden ? '↓ Receive' : '↑ Hide receive';
+        });
+      });
     }
 
     /** CCDExplorer Testnet account URL for a confirmed address (public chain data). */
@@ -8962,12 +9492,9 @@
       if (emptyEl) emptyEl.hidden = true;
       setAgentsBadge('LIVE — BACKEND', 'badge-live');
       if (statusEl) statusEl.textContent = wallets.length + ' agent wallet' + (wallets.length === 1 ? '' : 's') + ' for owner ' + owner.account + ' (' + owner.network + ').';
-      grid.innerHTML = wallets.map(w => {
-        const statusBadge = w.status === 'active' ? '<span class="badge-live">ACTIVE</span>'
-          : w.status === 'paused' ? '<span class="badge-inconclusive">PAUSED</span>'
-          : w.status === 'revoked' ? '<span class="badge-failed">REVOKED</span>'
-          : w.status === 'recovery_required' ? '<span class="badge-failed">RECOVERY REQUIRED</span>'
-          : '<span class="badge-inconclusive">' + escapeHtml(String(w.status).toUpperCase()) + '</span>';
+      const gatesByAgent = latestAgentIdentities && latestIdentityGates ? { [String(latestAgentIdentities.tokenId)]: latestIdentityGates } : {};
+      const listSignature = walletListSignature(wallets, gatesByAgent);
+      const rebuilt = renderWalletListInto(grid, listSignature, () => wallets.map(w => {
         const canControl = w.status !== 'revoked' && w.status !== 'recovery_required';
         // The account address is shown ONLY when confirmed (Workstream A
         // rule): `confirmedAccountAddress` reads the provisioning
@@ -8975,42 +9502,27 @@
         // `payment_ready`. A prepared build's expected address is never
         // shown as an account.
         const confirmedAddress = confirmedAccountAddress(w);
-        return `
-        <div class="agent-runtime-card">
-          <div class="disc-top">
-            <div>
-              <div class="provider-name-line" style="margin-bottom:4px;">
-                <span>Agent #${escapeHtml(String(w.agentId))}</span>
-                ${statusBadge}
-              </div>
-              <span class="provider-cat">CIS-8004 token #${escapeHtml(String(w.agentId))} · Wallet <code>${escapeHtml(w.walletId)}</code></span>
-            </div>
-            <span class="badge-live">LIVE</span>
-          </div>
-          <div class="runtime-pipeline-bar">
-            <div><span style="color:var(--text-muted)">ACCOUNT:</span> ${confirmedAddress ? '<code>' + escapeHtml(confirmedAddress) + '</code>' : 'No confirmed on-chain account yet'}</div>
-            <div><span style="color:var(--text-muted)">FUNDING:</span> ${escapeHtml(w.fundingStatus)} · Balance: <span data-live-balance-for="${escapeHtml(w.walletId)}">Loading live balance…</span></div>
-            <div><span style="color:var(--text-muted)">SIGNING KEY:</span> <code>${escapeHtml(shortKeyHex(w.signingPublicKeyHex))}</code></div>
-            <div><span style="color:var(--text-muted)">CREATED:</span> ${w.createdAt ? escapeHtml(new Date(w.createdAt).toLocaleString()) : 'not recorded'}</div>
-            ${walletReadinessHtml(w)}
-          </div>
-          ${confirmedAddress ? `<div style="margin-top:8px;font-size:12.5px;color:var(--text-secondary);">Receive: <code>${escapeHtml(confirmedAddress)}</code> · <a target="_blank" rel="noopener" href="${escapeHtml(explorerAccountUrl(confirmedAddress))}">View account on CCDExplorer →</a></div>` : ''}
-          ${w.status === 'recovery_required' ? '<p style="font-size:12.5px;color:var(--text-secondary);">Recovery requires a backend re-provision path — not yet available. This wallet cannot pay until the backend provides one.</p>' : ''}
-          ${w.status === 'revoked' ? '<p style="font-size:12.5px;color:var(--text-secondary);">This wallet was revoked. It cannot pay. Recovery requires a backend re-provision path — not yet available.</p>' : ''}
-          ${!confirmedAddress ? '<p style="font-size:12.5px;color:var(--text-secondary);">No confirmed on-chain account yet — credential deployment pending. NEXT ACTION: run the step-1 dry run then the step-1 broadcast for wallet <code>' + escapeHtml(String(w.walletId)) + '</code> with scripts/deploy-agent-credential.mts; funding is impossible until the account exists on chain.</p>' : ''}
-          <div class="disc-bottom" style="padding-top:8px;">
-            ${canControl && w.status === 'paused' ? `<button type="button" class="btn-sm-accent agent-control-btn" data-wallet="${escapeHtml(w.walletId)}" data-agent="${escapeHtml(String(w.agentId))}" data-action="resume">Resume</button>` : ''}
-            ${canControl && w.status !== 'paused' ? `<button type="button" class="btn-sm-ghost agent-control-btn" data-wallet="${escapeHtml(w.walletId)}" data-agent="${escapeHtml(String(w.agentId))}" data-action="pause">Pause</button>` : ''}
-            ${canControl ? `<button type="button" class="btn-sm-ghost agent-control-btn" data-wallet="${escapeHtml(w.walletId)}" data-agent="${escapeHtml(String(w.agentId))}" data-action="revoke">Revoke</button>` : ''}
-            <a href="#/agents/${escapeHtml(w.walletId)}" class="btn-sm-ghost">Wallet Detail →</a>
-            <a href="#/permissions" class="btn-sm-ghost">Spending Policy →</a>
-          </div>
-        </div>
-      `; }).join('');
+        const notes = ''
+          + (w.status === 'recovery_required' ? '<p style="font-size:12.5px;color:var(--text-secondary);">Recovery requires a backend re-provision path — not yet available. This wallet cannot pay until the backend provides one.</p>' : '')
+          + (w.status === 'revoked' ? '<p style="font-size:12.5px;color:var(--text-secondary);">This wallet was revoked. It cannot pay. Recovery requires a backend re-provision path — not yet available.</p>' : '')
+          + (!confirmedAddress && noAccountProven(w) ? '<p style="font-size:12.5px;color:var(--text-secondary);">No confirmed on-chain account yet — credential deployment pending. NEXT ACTION: run the step-1 dry run then the step-1 broadcast for wallet <code>' + escapeHtml(String(w.walletId)) + '</code> with scripts/deploy-agent-credential.mts; funding is impossible until the account exists on chain.</p>' : !confirmedAddress ? '<p style="font-size:12.5px;color:var(--text-secondary);">No confirmed on-chain account reported — the API did not report a provisioning state, so account existence is not established from this record.</p>' : '');
+        const controls = '<div class="disc-bottom" style="padding-top:8px;">'
+          + (canControl && w.status === 'paused' ? `<button type="button" class="btn-sm-accent agent-control-btn" data-wallet="${escapeHtml(w.walletId)}" data-agent="${escapeHtml(String(w.agentId))}" data-action="resume">Resume</button>` : '')
+          + (canControl && w.status !== 'paused' ? `<button type="button" class="btn-sm-ghost agent-control-btn" data-wallet="${escapeHtml(w.walletId)}" data-agent="${escapeHtml(String(w.agentId))}" data-action="pause">Pause</button>` : '')
+          + (canControl ? `<button type="button" class="btn-sm-ghost agent-control-btn" data-wallet="${escapeHtml(w.walletId)}" data-agent="${escapeHtml(String(w.agentId))}" data-action="revoke">Revoke</button>` : '')
+          + `<a href="#/agents/${escapeHtml(w.walletId)}" class="btn-sm-ghost">Wallet Detail →</a>`
+          + '<a href="#/permissions" class="btn-sm-ghost">Spending Policy →</a>'
+          + '</div>';
+        return agentWalletCardHtml(w, panelPaymentGateFor(w.agentId), notes + controls);
+      }).join(''));
+      if (rebuilt) {
+        grid.querySelectorAll('.agent-control-btn').forEach(btn => {
+          btn.addEventListener('click', () => walletControl(btn.dataset.wallet, btn.dataset.action, btn.dataset.agent));
+        });
+        bindWalletCardActions(grid);
+      }
       void refreshLiveBalances(wallets);
-      grid.querySelectorAll('.agent-control-btn').forEach(btn => {
-        btn.addEventListener('click', () => walletControl(btn.dataset.wallet, btn.dataset.action, btn.dataset.agent));
-      });
+      void fillWalletActivity(wallets);
       if (detailId) await showAgentWalletDetail(detailId);
       else {
         const detailPanel = document.getElementById('agent-wallet-detail-panel');
@@ -9048,24 +9560,30 @@
       if (!owner || owner.state !== 'session-active') {
         statusEl.textContent = 'No active owner session — connect your Concordium Wallet from the header to see wallet detail.';
         bodyEl.innerHTML = '';
+        delete bodyEl.dataset.walletListSignature;
         return;
       }
       statusEl.textContent = 'Loading wallet detail…';
-      bodyEl.innerHTML = '';
       let data;
       try {
         data = await fetchAgentWallet(walletId);
       } catch (err) {
         statusEl.innerHTML = 'Wallet detail unavailable — ' + escapeHtml(errText(err)) + ' No wallet data shown.';
+        bodyEl.innerHTML = '';
+        delete bodyEl.dataset.walletListSignature;
         return;
       }
       const w = data.wallet;
       if (w.walletId !== walletId) {
         statusEl.textContent = 'Wallet detail mismatch — the API returned a different wallet. Nothing shown.';
+        bodyEl.innerHTML = '';
+        delete bodyEl.dataset.walletListSignature;
         return;
       }
       if (w.ownerWalletAddress !== owner.account) {
         statusEl.textContent = 'This wallet does not belong to the connected owner. Nothing shown.';
+        bodyEl.innerHTML = '';
+        delete bodyEl.dataset.walletListSignature;
         return;
       }
       statusEl.textContent = 'Agent #' + escapeHtml(String(w.agentId)) + ' · Wallet ' + escapeHtml(w.walletId) + ' · Owner ' + escapeHtml(w.ownerWalletAddress) + ' · ' + escapeHtml(w.network);
@@ -9075,17 +9593,7 @@
       const eventsHtml = events.length
         ? '<div style="margin-top:12px;"><div style="font-weight:700;font-size:13px;margin-bottom:6px;">Audit events (' + events.length + ')</div><ul style="margin:0;padding-left:18px;font-size:12.5px;color:var(--text-secondary);">' + events.map(e => '<li>' + escapeHtml(e.event || 'event') + (e.detail ? ' — ' + escapeHtml(String(e.detail)) : '') + (typeof e.at === 'number' ? ' · ' + escapeHtml(new Date(e.at * 1000).toLocaleString()) : '') + '</li>').join('') + '</ul></div>'
         : '<p style="font-size:12.5px;color:var(--text-secondary);">No audit events recorded for this wallet.</p>';
-      bodyEl.innerHTML = `
-        <div class="runtime-pipeline-bar">
-          <div><span style="color:var(--text-muted)">ACCOUNT:</span> ${confirmedAddress ? '<code>' + escapeHtml(confirmedAddress) + '</code>' : 'No confirmed on-chain account yet'}</div>
-          <div><span style="color:var(--text-muted)">STATUS:</span> ${escapeHtml(w.status)} · <span style="color:var(--text-muted)">FUNDING:</span> ${escapeHtml(w.fundingStatus)} · Balance: <span data-live-balance-for="${escapeHtml(w.walletId)}">Loading live balance…</span></div>
-          <div><span style="color:var(--text-muted)">SIGNING KEY (public):</span> <code>${escapeHtml(shortKeyHex(w.signingPublicKeyHex))}</code></div>
-          <div><span style="color:var(--text-muted)">RECOVERY PUBLIC KEY:</span> <code>${escapeHtml(shortKeyHex(w.recoveryPublicKeyHex))}</code></div>
-          <div><span style="color:var(--text-muted)">CREATED:</span> ${w.createdAt ? escapeHtml(new Date(w.createdAt).toLocaleString()) : 'not recorded'}</div>
-          ${walletReadinessHtml(w)}
-        </div>
-        ${confirmedAddress ? `<div style="margin-top:8px;font-size:12.5px;color:var(--text-secondary);">Receive: <code>${escapeHtml(confirmedAddress)}</code> · <a target="_blank" rel="noopener" href="${escapeHtml(explorerAccountUrl(confirmedAddress))}">View account on CCDExplorer →</a></div>` : ''}
-        ${confirmedAddress && w.status === 'active' ? `
+      const sendForm = confirmedAddress && w.status === 'active' ? `
         <div style="margin-top:12px;padding:10px 12px;border:1px solid var(--border-hairline);border-radius:var(--radius-xs);background:var(--bg-subtle);">
           <div style="font-weight:700;font-size:13px;margin-bottom:6px;">Send CCD (x402 checkout)</div>
           <p style="font-size:12.5px;color:var(--text-secondary);margin:0 0 8px;">Sends CCD from this agent wallet to the recipient below. The payment is prepared on the server, approved by you in the Agent Wallet Approval frame, signed by this wallet's key, and settled through the facilitator. Only a provider-confirmed finalized transaction counts as paid — any other outcome is reported with its own status, never as success.</p>
@@ -9095,25 +9603,35 @@
             <button type="button" class="btn-sm-accent" id="agent-send-btn">Prepare &amp; Send</button>
           </div>
           <div id="agent-send-status" role="status" aria-live="polite" style="font-size:12.5px;color:var(--text-secondary);margin-top:8px;"></div>
-        </div>` : ''}
-        ${w.status === 'recovery_required' ? '<p style="font-size:12.5px;color:var(--text-secondary);">Recovery requires a backend re-provision path — not yet available. This wallet cannot pay until the backend provides one.</p>' : ''}
-        ${w.status === 'revoked' ? '<p style="font-size:12.5px;color:var(--text-secondary);">This wallet was revoked. It cannot pay. Recovery requires a backend re-provision path — not yet available.</p>' : ''}
-        ${w.status === 'paused' ? '<p style="font-size:12.5px;color:var(--text-secondary);">Paused — off-chain suspension only. AgentTrust signing is stopped, but the key can still be used directly on chain until the owner drains the balance and contains the account on chain (Transfer + UpdateCredentials, signed by the recovery credential). On-chain revocation is claimed only with chain evidence, never from this pause.</p>' : ''}
-        ${eventsHtml}
-        <div class="disc-bottom" style="padding-top:8px;">
-          ${canControl && w.status === 'paused' ? `<button type="button" class="btn-sm-accent agent-control-btn" data-wallet="${escapeHtml(w.walletId)}" data-agent="${escapeHtml(String(w.agentId))}" data-action="resume">Resume</button>` : ''}
-          ${canControl && w.status !== 'paused' ? `<button type="button" class="btn-sm-ghost agent-control-btn" data-wallet="${escapeHtml(w.walletId)}" data-agent="${escapeHtml(String(w.agentId))}" data-action="pause">Pause</button>` : ''}
-          ${canControl ? `<button type="button" class="btn-sm-ghost agent-control-btn" data-wallet="${escapeHtml(w.walletId)}" data-agent="${escapeHtml(String(w.agentId))}" data-action="revoke">Revoke</button>` : ''}
-          <a href="#/agents" class="btn-sm-ghost">← All Agents</a>
-        </div>
-      `;
-      bodyEl.querySelectorAll('.agent-control-btn').forEach(btn => {
-        btn.addEventListener('click', () => walletControl(btn.dataset.wallet, btn.dataset.action, btn.dataset.agent));
-      });
-      const sendBtn = document.getElementById('agent-send-btn');
-      if (sendBtn) sendBtn.addEventListener('click', () => runAgentCheckout(w));
+        </div>` : '';
+      const detailNotes = ''
+        + (w.status === 'recovery_required' ? '<p style="font-size:12.5px;color:var(--text-secondary);">Recovery requires a backend re-provision path — not yet available. This wallet cannot pay until the backend provides one.</p>' : '')
+        + (w.status === 'revoked' ? '<p style="font-size:12.5px;color:var(--text-secondary);">This wallet was revoked. It cannot pay. Recovery requires a backend re-provision path — not yet available.</p>' : '')
+        + (w.status === 'paused' ? '<p style="font-size:12.5px;color:var(--text-secondary);">Paused — off-chain suspension only. AgentTrust signing is stopped, but the key can still be used directly on chain until the owner drains the balance and contains the account on chain (Transfer + UpdateCredentials, signed by the recovery credential). On-chain revocation is claimed only with chain evidence, never from this pause.</p>' : '');
+      const detailControls = '<div class="disc-bottom" style="padding-top:8px;">'
+        + (canControl && w.status === 'paused' ? `<button type="button" class="btn-sm-accent agent-control-btn" data-wallet="${escapeHtml(w.walletId)}" data-agent="${escapeHtml(String(w.agentId))}" data-action="resume">Resume</button>` : '')
+        + (canControl && w.status !== 'paused' ? `<button type="button" class="btn-sm-ghost agent-control-btn" data-wallet="${escapeHtml(w.walletId)}" data-agent="${escapeHtml(String(w.agentId))}" data-action="pause">Pause</button>` : '')
+        + (canControl ? `<button type="button" class="btn-sm-ghost agent-control-btn" data-wallet="${escapeHtml(w.walletId)}" data-agent="${escapeHtml(String(w.agentId))}" data-action="revoke">Revoke</button>` : '')
+        + '<a href="#/agents" class="btn-sm-ghost">← All Agents</a>'
+        + '</div>';
+      // The detail card keeps its DOM (and any typed recipient /
+      // amount) when the record has not changed; only a changed
+      // record rebuilds it. Scrolling to the panel happens only on
+      // a rebuild, so a background refresh never yanks the page.
+      const detailSignature = walletCardSignature(w, panelPaymentGateFor(w.agentId)) + '|' + events.length + '|' + JSON.stringify(events.map(e => [e.event, e.detail, e.at]));
+      const detailRebuilt = renderWalletListInto(bodyEl, detailSignature, () => agentWalletCardHtml(w, panelPaymentGateFor(w.agentId), sendForm + detailNotes + eventsHtml + detailControls));
+      if (detailRebuilt) {
+        bodyEl.querySelectorAll('.agent-control-btn').forEach(btn => {
+          btn.addEventListener('click', () => walletControl(btn.dataset.wallet, btn.dataset.action, btn.dataset.agent));
+        });
+        const sendBtn = document.getElementById('agent-send-btn');
+        if (sendBtn) sendBtn.addEventListener('click', () => runAgentCheckout(w));
+        bindWalletCardActions(bodyEl);
+        panel.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      }
       void refreshLiveBalances([w]);
-      panel.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      void fillWalletActivity([w]);
+
     }
 
     /** Convert a CCD decimal string to microCCD (decimal string), or null when invalid. */
@@ -9997,41 +10515,13 @@
       }
       if (badgeEl) { badgeEl.textContent = 'LIVE — BACKEND'; badgeEl.className = 'badge-live'; }
       if (statusEl) statusEl.textContent = wallets.length + ' agent wallet' + (wallets.length === 1 ? '' : 's') + ' for owner ' + owner.account + '. Balances are read live from the chain per wallet (GET /api/wallet/balance); when the read fails the balance shows Not available, never a stored or placeholder value.';
-      mount.innerHTML = wallets.map(w => {
-        // Faucet / funding links use the CONFIRMED account address only
-        // (Workstream A rule) — a prepared build's expected address is
-        // never shown as an account, and never linked to the faucet.
-        const confirmedAddress = confirmedAccountAddress(w);
-        const funding = confirmedAddress
-          ? `<div style="margin-top:8px;font-size:12.5px;color:var(--text-secondary);">Fund this wallet: request Testnet CCD from the faucet — <a target="_blank" rel="noopener" href="${escapeHtml(faucetUrlFor(confirmedAddress))}">faucet for ${escapeHtml(confirmedAddress.slice(0, 10))}…</a> — or transfer CCD to <code>${escapeHtml(confirmedAddress)}</code> from your owner wallet.</div>`
-          : `<div style="margin-top:8px;font-size:12.5px;color:var(--text-secondary);">No confirmed on-chain account yet — credential deployment pending. Funding is not possible until the account exists.</div>`;
-        const receive = confirmedAddress
-          ? `<div style="margin-top:8px;font-size:12.5px;color:var(--text-secondary);">Receive: <code>${escapeHtml(confirmedAddress)}</code> · <a target="_blank" rel="noopener" href="${escapeHtml(explorerAccountUrl(confirmedAddress))}">View account on CCDExplorer →</a></div>`
-          : '';
-        return `
-        <div class="agent-runtime-card" style="margin-bottom:12px;">
-          <div class="disc-top">
-            <div>
-              <div class="provider-name-line" style="margin-bottom:4px;">
-                <span>Agent #${escapeHtml(String(w.agentId))}</span>
-                <span class="badge-live">LIVE</span>
-              </div>
-              <span class="provider-cat">Wallet <code>${escapeHtml(w.walletId)}</code> · ${escapeHtml(w.network)}</span>
-            </div>
-            <span class="badge-inconclusive">${escapeHtml(String(w.status).toUpperCase())}</span>
-          </div>
-          <div class="runtime-pipeline-bar">
-            <div><span style="color:var(--text-muted)">ACCOUNT:</span> ${confirmedAddress ? '<code>' + escapeHtml(confirmedAddress) + '</code>' : 'No confirmed on-chain account yet'}</div>
-            <div><span style="color:var(--text-muted)">FUNDING:</span> ${escapeHtml(w.fundingStatus)} · Balance: <span data-live-balance-for="${escapeHtml(w.walletId)}">Loading live balance…</span></div>
-            <div><span style="color:var(--text-muted)">SIGNING KEY:</span> <code>${escapeHtml(shortKeyHex(w.signingPublicKeyHex))}</code></div>
-            ${walletReadinessHtml(w)}
-          </div>
-          ${funding}
-          ${receive}
-          ${confirmedAddress ? `<div style="margin-top:8px;"><a href="#/agents/${escapeHtml(w.walletId)}" class="btn-sm-ghost">Send CCD →</a></div>` : ''}
-        </div>
-      `; }).join('');
+      const gatesByAgent = latestAgentIdentities && latestIdentityGates ? { [String(latestAgentIdentities.tokenId)]: latestIdentityGates } : {};
+      const listSignature = walletListSignature(wallets, gatesByAgent);
+      const rebuilt = renderWalletListInto(mount, listSignature, () => wallets.map(w => agentWalletCardHtml(w, panelPaymentGateFor(w.agentId), '')).join(''));
+      if (rebuilt) bindWalletCardActions(mount);
       void refreshLiveBalances(wallets);
+      void fillWalletActivity(wallets);
+
     }
     document.getElementById('refresh-agent-wallets-btn').addEventListener('click', () => loadAgentWallets());
     loadAgentWallets();

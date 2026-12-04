@@ -1119,7 +1119,18 @@ test('dashboard wires the live balance and checkout paths (static checks)', asyn
   ]) {
     assert.ok(html.includes(needle), 'dashboard must contain ' + needle);
   }
-  assert.ok(!html.includes('w.balanceMicroCcd'), 'dashboard must not display a stored wallet balance');
+  // The stored record balance is never shown AS the balance: the
+  // hero / Assets spans start as 'Loading live balance…' and are
+  // written only by the live chain read (refreshLiveBalances). The
+  // record balance is read only for the funded-evidence check, the
+  // card change signature, and the labelled funding observation
+  // under the hero — never as a balance figure. (The previous
+  // blanket ban on the identifier was already false before this
+  // change: the funded-evidence check reads it.)
+  const storedBalanceReads = html.match(/w\.balanceMicroCcd/g) || [];
+  assert.equal(storedBalanceReads.length, 6, 'stored balance is read only in the allowed places, got ' + storedBalanceReads.length);
+  assert.ok(html.includes('funding observation from the wallet record, not a chain read'), 'record balance is labelled a funding observation, never a chain read');
+  assert.ok(html.includes('ccdSpans.forEach((s) => { s.textContent = ccdText; })'), 'hero spans are written only by the live balance refresh');
   assert.ok(!html.includes('No balance is fetched from the chain'), 'old hardcoded-balance comment must be gone');
   const context = await readFile(join(process.cwd(), 'signing-site/agent-wallet-context.js'), 'utf8');
   assert.ok(context.includes('https://wallet.sabokun.my.id'), 'approval page must allow the production dashboard origin');

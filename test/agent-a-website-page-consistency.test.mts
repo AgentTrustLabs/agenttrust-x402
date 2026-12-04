@@ -175,6 +175,17 @@ const pageSession = new CapabilityFreeSession({
     extractFunctionSource('formatMicroCcd'),
     extractFunctionSource('ccdscanTxUrl'),
     extractFunctionSource('errText'),
+    extractFunctionSource('fmtMicroCcd'),
+    extractFunctionSource('fmtCcdBalance'),
+    extractFunctionSource('shortAccountAddress'),
+    extractFunctionSource('walletCardSignature'),
+    extractFunctionSource('walletListSignature'),
+    extractFunctionSource('renderWalletListInto'),
+    extractFunctionSource('walletActivityHtml'),
+    extractFunctionSource('agentWalletCardHtml'),
+    extractFunctionSource('explorerAccountUrl'),
+    extractFunctionSource('faucetUrlFor'),
+    extractFunctionSource('shortKeyHex'),
   ],
   exports: [
     'enrichLiveTxRows', 'shortAddr', 'formatLiveAmount', 'formatLiveFee',
@@ -184,7 +195,9 @@ const pageSession = new CapabilityFreeSession({
     'liveTxTableSignature', 'readinessStateLabel', 'readinessDetailHtml',
     'confirmedAccountAddress', 'provisioningHtml', 'recoveryGuaranteeHtml',
     'walletReadinessHtml', 'escapeHtml', 'formatMicroCcd', 'ccdscanTxUrl',
-    'errText',
+    'errText', 'fmtMicroCcd', 'fmtCcdBalance', 'shortAccountAddress', 'walletCardSignature',
+    'walletListSignature', 'renderWalletListInto', 'walletActivityHtml',
+    'agentWalletCardHtml', 'explorerAccountUrl', 'faucetUrlFor', 'shortKeyHex',
   ],
   data: { TESTNET_NETWORK_LABELS, READINESS_MISSING_PLAIN },
   free: ['apiJsonTimeout', 'liveTxDetailCache'],
@@ -253,7 +266,15 @@ const page = {
   confirmedAccountAddress: (w: unknown) => pageCallSync('confirmedAccountAddress', w).value as string | null,
   provisioningHtml: (w: unknown) => pageCallSync('provisioningHtml', w).value as string,
   recoveryGuaranteeHtml: (w: unknown) => pageCallSync('recoveryGuaranteeHtml', w).value as string,
-  walletReadinessHtml: (w: unknown) => pageCallSync('walletReadinessHtml', w).value as string,
+  walletReadinessHtml: (w: unknown, gate?: unknown) => gate === undefined
+    ? pageCallSync('walletReadinessHtml', w).value as string
+    : pageCallSync('walletReadinessHtml', w, gate).value as string,
+  fmtCcdBalance: (ccd: unknown, micro: unknown) => pageCallSync('fmtCcdBalance', ccd, micro).value as string,
+  shortAccountAddress: (addr: unknown) => pageCallSync('shortAccountAddress', addr).value as string,
+  walletCardSignature: (w: unknown, gate?: unknown) => pageCallSync('walletCardSignature', w, gate ?? null).value as string,
+  walletListSignature: (wallets: unknown, gates?: unknown) => pageCallSync('walletListSignature', wallets, gates ?? {}).value as string,
+  walletActivityHtml: (payments: unknown, wallet: unknown, archive?: unknown) => pageCallSync('walletActivityHtml', payments, wallet, archive ?? []).value as string,
+  agentWalletCardHtml: (w: unknown, gate?: unknown, extra?: unknown) => pageCallSync('agentWalletCardHtml', w, gate ?? null, extra ?? '').value as string,
 };
 
 /** The API-shaped wallet object the page consumes (as `serialiseWallet` returns it). */
@@ -522,6 +543,322 @@ test('28. wallet card fields collapse by card width and long values wrap', () =>
   const rolesRule = cssRule('#identity-roles > div,\n    #identity-gates > div');
   ok(rolesRule.includes('overflow-wrap: anywhere'), 'identity role/gate lines wrap');
 });
+
+
+// ── Wallet redesign: render-once, hero, activity, details ───────────────
+// The four finalized settlements, as recorded live (hashes + blocks +
+// UTC slot times from the submission evidence): three 25 Nov 2026, one
+// demo 30 Nov 2026, 1 µCCD each. The mockup's placeholder hashes
+// (0x3f9a…, 0x8d12…, 0x1a4e…) are NEVER used here.
+const ADDR_1004 = '32VsMpTYVive9NbxYWdZw8AE5YYxNbkxmXfqocvUJaU7XdDU2E';
+const TX_1004_A = 'fe610c1604d8cd23ae5dd02db49342423acb4dcbdf6bcc1187d0ba2b7eb13a81';
+const TX_1500_A = '6422a24186745847f17f5d74722013181ff6012116c2e45481e1bc9987755251';
+const TX_1500_B = 'bc3e0a8365a94d7d8937d5511d5525fbd5a28e95b39b4a52c0531b1bad2a9603';
+const TX_1004_DEMO = '3cbc613941396ed5cca29757d2a7e2abdd2bfd726660c6c4bb7a9a197c28aa2e';
+
+/** The live wallet record shape: funded, no provisioning state reported. */
+function liveWallet1004(over: Record<string, unknown> = {}): Record<string, unknown> {
+  return {
+    walletId: 'w_10d170ca7938666a2fcf26e4',
+    agentId: '1004',
+    ownerWalletAddress: OWNER,
+    network: CAIP2,
+    accountAddress: ADDR_1004,
+    signingPublicKeyHex: AGENT_KEY,
+    recoveryPublicKeyHex: '22'.repeat(32),
+    status: 'active',
+    fundingStatus: 'funded',
+    balanceMicroCcd: '18131047160',
+    createdAt: '2026-11-25T03:03:17.000Z',
+    ...over,
+  };
+}
+
+function liveWallet1500(over: Record<string, unknown> = {}): Record<string, unknown> {
+  return {
+    walletId: 'w_1500fixture',
+    agentId: '1500',
+    ownerWalletAddress: OWNER,
+    network: CAIP2,
+    accountAddress: null,
+    signingPublicKeyHex: AGENT_KEY,
+    recoveryPublicKeyHex: '22'.repeat(32),
+    status: 'active',
+    fundingStatus: 'funded',
+    balanceMicroCcd: '1000000',
+    createdAt: '2026-11-25T07:48:52.000Z',
+    ...over,
+  };
+}
+
+function paymentRow(over: Record<string, unknown> = {}): Record<string, unknown> {
+  return {
+    paymentDigest: 'd1'.repeat(32),
+    transactionHash: TX_1004_A,
+    state: 'finalized',
+    amount: '1',
+    asset: 'CCD',
+    agentId: '1004',
+    walletId: 'w_10d170ca7938666a2fcf26e4',
+    sender: ADDR_1004,
+    recipient: OWNER,
+    blockHeight: '51258594',
+    updatedAt: Date.UTC(2026, 10, 25, 3, 3, 17),
+    ...over,
+  };
+}
+
+const FOUR_PAYMENTS = [
+  paymentRow(),
+  paymentRow({ paymentDigest: 'd2'.repeat(32), transactionHash: TX_1500_A, agentId: '1500', walletId: 'w_1500fixture', sender: undefined, blockHeight: '51267157', updatedAt: Date.UTC(2026, 10, 25, 7, 48, 52) }),
+  paymentRow({ paymentDigest: 'd3'.repeat(32), transactionHash: TX_1500_B, agentId: '1500', walletId: 'w_1500fixture', sender: undefined, blockHeight: '51268084', updatedAt: Date.UTC(2026, 10, 25, 8, 19, 46) }),
+  paymentRow({ paymentDigest: 'd4'.repeat(32), transactionHash: TX_1004_DEMO, agentId: '1004', walletId: 'w_10d170ca7938666a2fcf26e4', sender: ADDR_1004, blockHeight: '51496776', updatedAt: Date.UTC(2026, 10, 30, 15, 30, 32) }),
+  paymentRow({ paymentDigest: 'f0'.repeat(32), transactionHash: 'f0'.repeat(32), state: 'outcome_unknown', updatedAt: Date.UTC(2026, 10, 26, 0, 0, 0) }),
+];
+
+const ARCHIVE_ROWS = [
+  {
+    rank: 1,
+    hash: 'b271dc8b69fcd0296b4087c01cb308646d7bc55c22f35001fb9702b6eddcfdbb',
+    shortHash: 'b271dc8b...eddcfdbb',
+    block: '50652456',
+    amount: '1 µCCD',
+    fee: '4.620843 CCD',
+    timestamp: '11 Nov 2026 09:16 WIB',
+    provider: 'AgentTrust Gateway (Token #1004 Testnet)',
+    service: 'Sponsored x402 Settlement #1',
+    url: 'https://testnet.ccdscan.io/?dcount=1&dentity=transaction&dhash=b271dc8b69fcd0296b4087c01cb308646d7bc55c22f35001fb9702b6eddcfdbb',
+  },
+];
+
+// renderWalletListInto takes a builder function, which cannot cross
+// into the vm as a host value — so the harness defines the builder
+// inside the vm and counts its runs there.
+function makeListRenderHarness() {
+  const session = new CapabilityFreeSession({
+    sources: [
+      `
+const __counters = { builds: 0 };
+function renderOnce(mount, signature, html) {
+  return renderWalletListInto(mount, signature, function () { __counters.builds++; return html; });
+}
+function __snapshot() { return { builds: __counters.builds }; }
+`,
+      extractFunctionSource('renderWalletListInto'),
+    ],
+    exports: ['renderOnce'],
+    data: {},
+    free: ['renderWalletListInto'],
+  });
+  const render = (mount: Record<string, unknown>, signature: string, html: string) => {
+    const r = session.callSync('renderOnce', [mount, signature, html]);
+    return {
+      rebuilt: r.value as boolean,
+      mount: r.args[0] as Record<string, unknown>,
+      builds: (r.snapshot as { builds: number }).builds,
+    };
+  };
+  return { render };
+}
+
+// refreshLiveBalances needs a document stub whose spans persist across
+// calls, plus a stubbed balance read — both live inside the vm.
+function makeBalanceHarness() {
+  const session = new CapabilityFreeSession({
+    sources: [
+      `
+const __spans = {};
+const document = {
+  querySelectorAll: function (sel) {
+    const key = String(sel);
+    for (const id of (__state.spanWallets || [])) {
+      for (const attr of ['data-live-balance-for', 'data-live-balance-ccd-for']) {
+        const k = '[' + attr + '="' + id + '"]';
+        if (!__spans[k]) __spans[k] = [{ textContent: '' }];
+      }
+    }
+    if (!__spans[key]) __spans[key] = [];
+    return __spans[key];
+  },
+};
+const CSS = { escape: function (s) { return String(s); } };
+async function walletApiJson(path) {
+  const m = String(path).match(/walletId=([^&]*)/);
+  const id = m ? decodeURIComponent(m[1]) : '';
+  const entry = (__state.balanceTable || {})[id];
+  if (entry === null || entry === undefined) return { status: 500, body: null };
+  if (entry.__error === true) throw new Error(entry.message || 'api_unreachable');
+  return entry;
+}
+function __snapshot() {
+  const out = {};
+  for (const id of (__state.spanWallets || [])) {
+    for (const attr of ['data-live-balance-for', 'data-live-balance-ccd-for']) {
+      const k = '[' + attr + '="' + id + '"]';
+      out[k] = (__spans[k] || []).map(s => s.textContent);
+    }
+  }
+  return { spans: out };
+}
+`,
+      extractFunctionSource('fmtMicroCcd'),
+      extractFunctionSource('fmtCcdBalance'),
+      ('async ' + extractFunctionSource('refreshLiveBalances')),
+    ],
+    exports: ['refreshLiveBalances'],
+    data: {},
+    free: ['document', 'CSS', 'walletApiJson', 'fmtMicroCcd', 'fmtCcdBalance'],
+  });
+  const run = async (wallets: unknown[], balanceTable: Record<string, unknown>, spanWallets: string[]) => {
+    session.setState({ balanceTable, spanWallets });
+    await session.callAsync('refreshLiveBalances', [wallets]);
+    const snap = session.snapshot() as { spans: Record<string, string[]> };
+    return snap.spans;
+  };
+  return { run };
+}
+
+test('29. wallet lists rebuild only when the signature changes', () => {
+  const h = makeListRenderHarness();
+  const first = h.render({ dataset: {}, innerHTML: '' }, 'sig-a', '<div>card A</div>');
+  eq(first.rebuilt, true, 'first render rebuilds');
+  eq(first.builds, 1, 'builder ran once');
+  eq(first.mount.innerHTML as string, '<div>card A</div>', 'mount holds the built html');
+  const second = h.render(first.mount, 'sig-a', '<div>card A changed</div>');
+  eq(second.rebuilt, false, 'same signature skips the rebuild');
+  eq(second.builds, 1, 'builder did not run again');
+  eq(second.mount.innerHTML as string, '<div>card A</div>', 'untouched DOM keeps its content');
+  const third = h.render(second.mount, 'sig-b', '<div>card B</div>');
+  eq(third.rebuilt, true, 'changed signature rebuilds');
+  eq(third.builds, 2, 'builder ran for the rebuild');
+  eq(third.mount.innerHTML as string, '<div>card B</div>', 'mount holds the new html');
+  const fourth = h.render({ dataset: { walletListSignature: 'sig-b' }, innerHTML: '' }, 'sig-b', '<div>card B</div>');
+  eq(fourth.rebuilt, true, 'empty mount rebuilds even with a matching signature');
+});
+
+test('30. wallet list signature tracks record fields and the panel gate', () => {
+  const w = liveWallet1004();
+  const a = page.walletListSignature([w], {});
+  eq(page.walletListSignature([liveWallet1004()], {}), a, 'identical records share a signature');
+  notOk(page.walletListSignature([{ ...w, balanceMicroCcd: '18119091738' }], {}) === a, 'balance change changes the signature');
+  notOk(page.walletListSignature([{ ...w, status: 'paused' }], {}) === a, 'status change changes the signature');
+  const gateReady = { '1004': { paymentReady: true, paymentReason: 'delegate_authorized', permissionExpiryUnknown: false } };
+  const gateNotReady = { '1004': { paymentReady: false, paymentReason: 'permission_denied', permissionExpiryUnknown: false } };
+  notOk(page.walletListSignature([w], gateReady) === a, 'panel gate resolving changes the signature');
+  notOk(page.walletListSignature([w], gateReady) === page.walletListSignature([w], gateNotReady), 'gate decision change changes the signature');
+  eq(page.walletListSignature([w], gateReady), page.walletListSignature([liveWallet1004()], gateReady), 'same record plus same gate shares a signature');
+});
+
+test('31. hero balance formats the live read and says Not available on failure', async () => {
+  eq(page.fmtCcdBalance('18119.091738', '18119091738'), '18,119.09 CCD', 'live read formats to 2 decimals');
+  eq(page.fmtCcdBalance(null, '18131047160'), '18,131.05 CCD', 'micro-only read derives CCD');
+  eq(page.fmtCcdBalance('not-a-number', null), 'Not available', 'unparsable read is honest');
+  eq(page.fmtCcdBalance(null, null), 'Not available', 'absent read is honest');
+  const card = page.agentWalletCardHtml(liveWallet1004(), null);
+  eq(card.split('data-live-balance-ccd-for="w_10d170ca7938666a2fcf26e4"').length - 1, 2, 'hero and Assets share the live CCD span');
+  ok(card.includes('Loading live balance…'), 'hero starts loading, not a placeholder number');
+  ok(card.includes('18,131,047,160 µCCD — funding observation from the wallet record, not a chain read'), 'µCCD line is labelled a funding observation');
+  const h = makeBalanceHarness();
+  const walletArg = [{ walletId: 'w_10d170ca7938666a2fcf26e4' }];
+  const okSpans = await h.run(walletArg, { 'w_10d170ca7938666a2fcf26e4': { status: 200, body: { ok: true, available: true, balanceMicroCcd: '18119091738', balanceCcd: '18119.091738' } } }, ['w_10d170ca7938666a2fcf26e4']);
+  eq(okSpans['[data-live-balance-ccd-for="w_10d170ca7938666a2fcf26e4"]'][0], '18,119.09 CCD', 'live read fills the hero CCD span');
+  eq(okSpans['[data-live-balance-for="w_10d170ca7938666a2fcf26e4"]'][0], '18,119,091,738 µCCD (18119.091738 CCD)', 'live read fills the legacy span');
+  const badSpans = await h.run(walletArg, { 'w_10d170ca7938666a2fcf26e4': { status: 503, body: null } }, ['w_10d170ca7938666a2fcf26e4']);
+  eq(badSpans['[data-live-balance-ccd-for="w_10d170ca7938666a2fcf26e4"]'][0], 'Not available', 'failed read shows Not available in the hero');
+  eq(badSpans['[data-live-balance-for="w_10d170ca7938666a2fcf26e4"]'][0], 'Not available', 'failed read shows Not available in the legacy span');
+});
+
+test('32. activity shows the real finalized payments, never a placeholder', () => {
+  const html1004 = page.walletActivityHtml(FOUR_PAYMENTS, liveWallet1004(), []);
+  ok(html1004.includes('fe610c16…7eb13a81'), '1004 row shows the 25 Nov hash');
+  ok(html1004.includes('3cbc6139…7c28aa2e'), '1004 row shows the 30 Nov demo hash');
+  ok(html1004.includes('https://testnet.ccdscan.io/?dcount=1&amp;dentity=transaction&amp;dhash=fe610c1604d8cd23ae5dd02db49342423acb4dcbdf6bcc1187d0ba2b7eb13a81'), '1004 row links the full hash');
+  ok(html1004.includes('25 Nov 2026'), '1004 row shows the real 25 Nov date');
+  ok(html1004.includes('30 Nov 2026'), '1004 row shows the real 30 Nov date');
+  ok(html1004.includes('Sent 1 µCCD'), '1004 rows are sends from this wallet');
+  ok(html1004.includes('Finalized'), '1004 rows carry the Finalized label');
+  notOk(html1004.includes('6422a241'), '1500 payments do not appear on the 1004 card');
+  notOk(html1004.includes('bc3e0a83'), '1500 second payment does not appear on the 1004 card');
+  notOk(html1004.includes('f0f0f0f0'), 'outcome_unknown records are not payments');
+  notOk(html1004.includes('0x3f9a'), 'mockup placeholder hash never appears');
+  const html1500 = page.walletActivityHtml(FOUR_PAYMENTS, liveWallet1500(), []);
+  ok(html1500.includes('6422a241…87755251'), '1500 row shows the first 25 Nov hash');
+  ok(html1500.includes('bc3e0a83…ad2a9603'), '1500 row shows the second 25 Nov hash');
+  ok(html1500.includes('Received 1 µCCD'), '1500 rows are receipts for that wallet');
+  notOk(html1500.includes('fe610c16'), '1004 payments do not appear on the 1500 card');
+  eq(page.walletActivityHtml([], liveWallet1004(), []), '<p style="font-size:12.5px;color:var(--text-secondary);margin:0;">No finalized payments recorded for this wallet yet.</p>', 'empty activity is an honest empty state');
+});
+
+test('33. archive rows stay labelled archive, never live payments', () => {
+  const html = page.walletActivityHtml([], liveWallet1004(), ARCHIVE_ROWS);
+  ok(html.includes('Historical archive — finality not confirmed'), 'archive section is labelled');
+  ok(html.includes('b271dc8b…eddcfdbb'), 'archive row shows its real hash');
+  ok(html.includes('11 Nov 2026'), 'archive row shows its real date');
+  ok(html.includes('Archive'), 'archive rows carry the Archive label');
+  ok(html.includes('Archive records are not counted as live payments.'), 'archive is excluded from live counts');
+  notOk(html.includes('Finalized'), 'no Finalized label on archive-only activity');
+});
+
+test('34. wallet details start closed and keep every diagnostic field', () => {
+  const gate = { paymentReady: true, paymentReason: 'delegate_authorized', permissionExpiryUnknown: true };
+  const card = page.agentWalletCardHtml(liveWallet1004(), gate);
+  ok(card.includes('<details class="wallet-details">'), 'details section present');
+  notOk(card.includes('<details class="wallet-details" open'), 'details start closed');
+  ok(card.includes('Wallet details'), 'details summary labelled');
+  ok(card.includes(ADDR_1004), 'full account address inside details');
+  ok(card.includes('FUNDING:</span> funded'), 'funding value kept');
+  ok(card.includes('PROVISIONING:</span> not reported'), 'provisioning wording kept');
+  ok(card.includes('RECOVERY:</span>'), 'recovery line kept');
+  ok(card.includes('RECOVERY GUARANTEE:</span>'), 'recovery guarantee kept');
+  ok(card.includes('DEPLOYMENT:</span>'), 'deployment line kept');
+  ok(card.includes('PAYMENT READY'), 'payment decision follows the panel gate');
+  ok(card.includes('CREATED:</span>'), 'created line kept');
+  ok(card.includes('32VsMpTY…XdDU2E'), 'address row truncates as designed');
+  ok(card.includes('data-copy-address="' + ADDR_1004 + '"'), 'copy button carries the full address');
+  ok(card.includes('https://ccdexplorer.io/testnet/account/' + ADDR_1004), 'explorer link uses the full address');
+  ok(card.includes('<a class="wallet-send-btn" href="#/agents/w_10d170ca7938666a2fcf26e4">'), 'Send opens the wallet detail send form');
+  ok(card.includes('class="wallet-receive-btn"'), 'Receive button present');
+  ok(card.includes('Concordium CCD'), 'Assets row names the asset');
+  ok(card.includes('data-wallet-activity-for="w_10d170ca7938666a2fcf26e4"'), 'Activity mount present');
+  const noGate = page.agentWalletCardHtml(liveWallet1004(), null);
+  ok(noGate.includes('NOT REPORTED'), 'no panel gate means NOT REPORTED, never not-ready');
+});
+
+test('35. all three render sites share the card and fill activity in place', () => {
+  for (const name of ['loadAgentWallets', 'loadAgentsPage', 'showAgentWalletDetail']) {
+    const fnSrc = extractFunctionSource(name);
+    ok(fnSrc.includes('agentWalletCardHtml(w, panelPaymentGateFor(w.agentId)'), name + ' renders the shared card');
+    ok(fnSrc.includes('renderWalletListInto'), name + ' renders through the render-once gate');
+    ok(fnSrc.includes('void fillWalletActivity('), name + ' fills activity in place');
+    ok(fnSrc.includes('bindWalletCardActions'), name + ' binds card actions after a rebuild');
+  }
+  notOk(extractFunctionSource('loadAgentWallets').includes('mount.innerHTML = wallets.map'), 'wallet list no longer rebuilds from the map');
+  notOk(extractFunctionSource('loadAgentsPage').includes('grid.innerHTML = wallets.map'), 'agents list no longer rebuilds from the map');
+  const detail = extractFunctionSource('showAgentWalletDetail');
+  ok(detail.includes('if (detailRebuilt)'), 'detail scrolls only on a rebuild');
+  ok(detail.includes('panel.scrollIntoView'), 'detail still scrolls on a rebuild');
+  const balances = extractFunctionSource('refreshLiveBalances');
+  ok(balances.includes('data-live-balance-ccd-for'), 'balance refresh updates the hero CCD spans');
+  ok(balances.includes("'Not available'"), 'balance refresh stays honest on failure');
+  ok(balances.includes('spans.forEach((s) => { s.textContent = text; })'), 'balance refresh updates values in place');
+});
+
+test('36. wallet card styles: hero, orange Send, collapsible details, narrow action row', () => {
+  const heroRule = cssRule('.wallet-hero-balance');
+  ok(heroRule.includes('font-size: clamp(28px, 7vw, 40px)'), 'hero balance is large');
+  const sendRule = cssRule('.wallet-send-btn');
+  ok(sendRule.includes('background: #F97316'), 'Send is the orange call to action');
+  ok(sendRule.includes('color: #FFFFFF'), 'Send text stays readable on orange');
+  ok(cssRule('.wallet-details').includes('border: 1px solid var(--border-hairline)'), 'details section is a bordered panel');
+  ok(cssRule('.wallet-details summary').includes('cursor: pointer'), 'details summary is clickable');
+  const actionsRule = cssRule('.wallet-actions');
+  ok(actionsRule.includes('grid-template-columns: 1fr 1fr'), 'actions sit side by side on wide cards');
+  const narrow = html.slice(html.indexOf('@media (max-width: 480px)'));
+  ok(narrow.includes('.wallet-actions'), 'actions collapse below 480px');
+  ok(narrow.includes('grid-template-columns: 1fr'), 'actions stack to one column when narrow');
+  ok(cssRule('.runtime-pipeline-bar').includes('grid-template-columns: repeat(auto-fit, minmax(220px, 1fr))'), 'diagnostic bar still collapses by card width');
+});
+
 // ═══ runner ═════════════════════════════════════════════════════════════
 
 let failed = 0;
