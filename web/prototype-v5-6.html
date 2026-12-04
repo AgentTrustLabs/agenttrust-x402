@@ -4966,6 +4966,18 @@
               </div>
             </div>
 
+            <!-- Dual identity: pairing signer, registry owner,
+                 provisioning authorizer (delegate) and payment sender are
+                 shown as separate roles with separate gates. State comes
+                 from GET /api/config, the live registry, GET
+                 /api/owner/authorization (one record per identity) and
+                 GET /api/permission — never from local browser state. -->
+            <div id="identity-panel" hidden style="margin-top:12px;padding:10px 12px;border:1px solid var(--border-hairline);border-radius:var(--radius-xs);background:var(--bg-subtle);">
+              <div style="font-size:12px;color:var(--text-secondary);margin-bottom:6px;">Identities (resolved from the registry, the session, server config and the agent wallet record)</div>
+              <div id="identity-roles" style="font-size:12.5px;"></div>
+              <div id="identity-gates" style="font-size:12.5px;margin-top:6px;"></div>
+            </div>
+
             <!-- Separate owner authorization. Visible only when the wallet
                  actually connected to this site is the configured owner
                  account on Testnet. State comes from GET
@@ -5668,6 +5680,7 @@
   <script type="module">
     import * as THREE from 'three';
     import { bindWalletUI, headerWalletView } from './wallet-connect.mjs';
+    import { resolveAgentIdentities, evaluateIdentityGates, identityRoleRows } from './agent-identity.mjs';
     import { resolveApiConfig, apiUrlForPath, fetchJsonForPath } from './api-routing.mjs';
     import {
       fetchAgentCard, fetchGatewayCardRaw, sha256HexText, listA2ATasks, getA2ATask,
@@ -6054,6 +6067,33 @@
             ${missingLine}`;
     }
 
+    // Dual-identity display (pure — no DOM reads, no fetch). `rows` is
+    // the identityRoleRows() output, `gates` the
+    // evaluateIdentityGates() output. Each role and each gate is shown
+    // under its own label, so a single presented account can never
+    // borrow another role's state on screen.
+    function identityRolesHtml(rows) {
+      const list = Array.isArray(rows) ? rows : [];
+      const items = list.map(r => {
+        const account = r && typeof r.account === 'string' && r.account ? escapeHtml(r.account) : 'not resolved';
+        const role = r && typeof r.role === 'string' ? escapeHtml(r.role) : 'unknown role';
+        return '<div><span style="color:var(--text-muted)">' + role + ':</span> <code>' + account + '</code></div>';
+      }).join('');
+      return items || '<div>No identities resolved.</div>';
+    }
+
+    function identityGatesHtml(gates) {
+      const g = gates && typeof gates === 'object' ? gates : {};
+      const badge = (on, onText, offText) => on
+        ? '<span class="badge-live">' + onText + '</span>'
+        : '<span class="badge-inconclusive">' + offText + '</span>';
+      const sessionLine = '<div><span style="color:var(--text-muted)">SESSION:</span> ' + badge(g.sessionActive === true, 'SESSION ACTIVE', 'NO SESSION') + ' <span style="font-size:12px;color:var(--text-secondary)">(' + escapeHtml(String(g.sessionReason || 'unknown')) + ' — evaluated against the pairing signer only)</span></div>';
+      const ownerLine = '<div><span style="color:var(--text-muted)">OWNER AUTHORIZATION:</span> ' + badge(g.ownerAuthorized === true, 'AUTHORIZED', 'NOT AUTHORIZED') + ' <span style="font-size:12px;color:var(--text-secondary)">(' + escapeHtml(String(g.ownerReason || 'unknown')) + ' — evaluated against the registry owner only; the delegate grant never counts here)</span></div>';
+      const delegateLine = '<div><span style="color:var(--text-muted)">DELEGATE AUTHORIZATION:</span> ' + badge(g.delegateAuthorized === true, 'AUTHORIZED', 'NOT AUTHORIZED') + ' <span style="font-size:12px;color:var(--text-secondary)">(' + escapeHtml(String(g.delegateReason || 'unknown')) + ' — provisioning authorizer, the live provisioning/permission gate key)</span></div>';
+      const paymentLine = '<div><span style="color:var(--text-muted)">PAYMENT:</span> ' + badge(g.paymentReady === true, 'PAYMENT READY', 'NOT PAYMENT READY') + ' <span style="font-size:12px;color:var(--text-secondary)">(' + escapeHtml(String(g.paymentReason || 'unknown')) + (g.permissionExpiryUnknown === true ? ' — the server does not report the permission expiry, so expiry is enforced at payment time, not shown here' : '') + ')</span></div>';
+      return sessionLine + ownerLine + delegateLine + paymentLine;
+    }
+
     // Sign a server-issued challenge message with the connected Browser
     // Wallet, using the same official helper the wallet state machine
     // uses. This is an owner-authorization signature (agent provisioning,
@@ -6074,6 +6114,125 @@
         return await provider.signMessage(owner.account, message);
       } catch {
         throw new Error('signature_rejected');
+      }
+    }
+
+    // Dual-identity resolution for one agent, from verified sources
+    // only — never from an address literal:
+    //   registry owner: the CIS-8004 owner for the token, from the
+    //     live registry services (provider.ownerAccount);
+    //   pairing signer: the account the live session names, else the
+    //     connected account;
+    //   provisioning authorizer (delegate / operator): the registry
+    //     owner for the token, resolved per token by the launcher
+    //     from GET /api/config?agentId=<token> (provisioningAuthorizer).
+    //     The live provisioning/permission gate keys on this account,
+    //     so that keying stays — it is shown as a separate delegate
+    //     row because the permission gate reads the delegate's record,
+    //     even though for this token it names the same account as the
+    //     registry owner;
+    //   payment sender: the agent wallet's own account from
+    //     GET /api/wallets.
+    // Concordium account addresses are case-sensitive base58: the
+    // resolved identities are normalized (lowercased) for display and
+    // comparison only, so every API query below uses the raw addresses
+    // — a lowercased address fails the server's address validation and
+    // reads back as no record.
+    // Authorization is fetched once per identity — one account's grant
+    // is never reused for another. The resolved identities are handed
+    // to the wallet state machine so its account-switch rule can tell
+    // a known identity from an unrelated account.
+    let latestAgentIdentities = null;
+    let latestIdentityGates = null;
+
+    async function resolvePageIdentities(targetAgentId, ctx) {
+      const cfgRes = await apiJsonTimeout('/api/config?agentId=' + encodeURIComponent(targetAgentId));
+      if (!cfgRes.body || !cfgRes.body.ok) throw new Error('config unavailable');
+      const cfg = cfgRes.body;
+      const delegate = typeof cfg.provisioningAuthorizer === 'string' ? cfg.provisioningAuthorizer : null;
+      let registryOwner = null;
+      try {
+        const services = await fetchRegistryServices();
+        const svc = Array.isArray(services)
+          ? services.find(s => s && s.provider && Number(s.provider.tokenId) === Number(targetAgentId))
+          : undefined;
+        if (svc && typeof svc.provider.ownerAccount === 'string' && svc.provider.ownerAccount) registryOwner = svc.provider.ownerAccount;
+      } catch { /* registry owner stays unresolved — never guessed */ }
+      const signer = ctx && ctx.session && typeof ctx.session.walletAddress === 'string' ? ctx.session.walletAddress
+        : ctx && ctx.wallet && typeof ctx.wallet.account === 'string' ? ctx.wallet.account : null;
+      let sender = null;
+      try {
+        const wallets = await fetchOwnerWallets();
+        const w = Array.isArray(wallets) ? wallets.find(x => String(x.agentId) === String(targetAgentId)) : undefined;
+        if (w && typeof w.accountAddress === 'string' && w.accountAddress) sender = w.accountAddress;
+      } catch { /* payment sender stays unresolved without a session */ }
+      const identities = resolveAgentIdentities({
+        tokenId: String(targetAgentId),
+        registryOwner,
+        pairingSigner: signer,
+        configuredAuthorizer: delegate,
+        paymentSender: sender,
+      });
+      const fetchAuth = async (account) => {
+        if (!account) return null;
+        const r = await apiJsonTimeout('/api/owner/authorization?walletAddress=' + encodeURIComponent(account) + '&agentId=' + encodeURIComponent(targetAgentId));
+        return r.body && r.body.ok ? r.body : null;
+      };
+      const ownerAuth = await fetchAuth(registryOwner);
+      const delegateAuth = await fetchAuth(delegate);
+      let permission = null;
+      try {
+        if (delegate) {
+          const pr = await apiJsonTimeout('/api/permission?wallet=' + encodeURIComponent(delegate) + '&agent=' + encodeURIComponent(targetAgentId), undefined, 10000);
+          if (pr.status === 200 && pr.body && pr.body.ok) permission = pr.body.permission;
+        }
+      } catch { /* permission stays null — payment-ready reads not ready */ }
+      const session = ctx && ctx.session
+        ? { active: latestWalletState === 'session-active' || ctx.session.status === 'active', walletAddress: ctx.session.walletAddress }
+        : null;
+      const gates = evaluateIdentityGates(identities, { session, ownerAuthorization: ownerAuth, delegateAuthorization: delegateAuth, permission });
+      latestAgentIdentities = identities;
+      latestIdentityGates = gates;
+      if (walletConnection) walletConnection.setAgentIdentities(identities);
+      return { identities, gates, ownerAuth, delegateAuth, permission, cfg };
+    }
+
+    // The role of the connected account under the resolved identities,
+    // for honest status wording. Falls back to 'this account' when the
+    // identities have not resolved yet.
+    function roleNameFor(account) {
+      if (!account || !latestAgentIdentities) return 'this account';
+      const id = latestAgentIdentities;
+      if (typeof account === 'string' && id.owner && account.toLowerCase() === id.owner) return 'registry owner';
+      if (typeof account === 'string' && id.delegate && account.toLowerCase() === id.delegate) return 'provisioning authorizer (delegate)';
+      if (typeof account === 'string' && id.signer && account.toLowerCase() === id.signer) return 'pairing signer';
+      if (typeof account === 'string' && id.sender && account.toLowerCase() === id.sender) return 'payment sender';
+      return 'this account';
+    }
+
+    // Render the identity panel (roles + split gates) on the Wallet
+    // page from SERVER state. Never infer any gate from the browser
+    // connection alone: session-active comes from the session record,
+    // owner authorization from the registry owner's record, payment
+    // readiness from the delegate's record plus the delegate-keyed
+    // permission.
+    async function renderIdentityPanel(state, ctx) {
+      const panel = document.getElementById('identity-panel');
+      const rolesEl = document.getElementById('identity-roles');
+      const gatesEl = document.getElementById('identity-gates');
+      if (!panel || !rolesEl || !gatesEl) return;
+      if (!ctx || !ctx.wallet || state === 'disconnected' || state === 'connecting') {
+        panel.hidden = true;
+        return;
+      }
+      const targetAgentId = formAgentId() || String(ctx.wallet.agentId || '');
+      try {
+        const { identities, gates } = await resolvePageIdentities(targetAgentId, ctx);
+        panel.hidden = false;
+        rolesEl.innerHTML = identityRolesHtml(identityRoleRows(identities));
+        gatesEl.innerHTML = identityGatesHtml(gates);
+      } catch {
+        panel.hidden = true;
       }
     }
 
@@ -8801,37 +8960,28 @@
       return parts[0] === 'agents' && parts[1] ? parts[1] : null;
     }
 
-    // Owner authorization and provider identity are DIFFERENT roles. This
-    // summary never labels the provider as owner or the owner as a sender.
+    // The four identities are DIFFERENT roles, shown under their own
+    // labels with their own gates. The registry owner comes from the
+    // live registry (per-agent lookup by token id), the pairing signer
+    // from the session, the provisioning authorizer from server config,
+    // and the payment sender from the agent wallet record — never from
+    // a config field or a literal, and never relabeled as each other.
+    // The delegate's grant is the live provisioning/permission gate's
+    // key; it is never presented as the owner's authorization.
     async function renderAgentRoleSummary(owner, wallets) {
       const el = document.getElementById('agent-role-summary');
       if (!el) return;
       try {
         const targetAgentId = formAgentId() || String(owner.agentId || '');
-        const cfgRes = await apiJsonTimeout('/api/config');
-        const authRes = await apiJsonTimeout('/api/owner/authorization?walletAddress=' + encodeURIComponent(owner.account) + '&agentId=' + encodeURIComponent(targetAgentId));
-        if (!cfgRes.body || !cfgRes.body.ok || !authRes.body || !authRes.body.ok) throw new Error('role summary unavailable');
-        const cfg = cfgRes.body;
-        const primary = String(cfg.ownerPrimaryAccount ?? owner.account);
-        const authorized = authRes.body.authorized === true;
-        // Provider identity comes from the live registry (per-agent
-        // lookup by token id), never from a config field or a literal:
-        // /api/config carries no provider account by design.
-        let provider = 'not configured';
-        try {
-          const services = await fetchRegistryServices();
-          const svc = Array.isArray(services)
-            ? services.find(s => s && s.provider && Number(s.provider.tokenId) === Number(targetAgentId))
-            : undefined;
-          if (svc && typeof svc.provider.ownerAccount === 'string' && svc.provider.ownerAccount) {
-            provider = svc.provider.ownerAccount;
-          }
-        } catch { /* provider stays 'not configured' */ }
-        const agentA = Array.isArray(wallets) ? wallets.find(w => String(w.agentId) === String(targetAgentId) && String(w.ownerWalletAddress || w.owner) === owner.account) : undefined;
+        const ctx = { wallet: { account: owner.account, agentId: targetAgentId, network: owner.network }, session: owner.session || null };
+        const { identities, gates } = await resolvePageIdentities(targetAgentId, ctx);
+        const agentWallet = Array.isArray(wallets)
+          ? wallets.find(w => String(w.agentId) === String(targetAgentId) && String(w.ownerWalletAddress || w.owner) === owner.account)
+          : undefined;
         el.innerHTML =
-          'Provider identity (CIS-8004 #' + escapeHtml(targetAgentId) + '): <code>' + escapeHtml(provider) + '</code> — identity/payment recipient, not the owner. ' +
-          'Owner authorization (agent #' + escapeHtml(targetAgentId) + '): <span class="' + (authorized ? 'badge-live' : 'badge-inconclusive') + '">' + (authorized ? 'AUTHORIZED' : 'NOT AUTHORIZED') + '</span> <code>' + escapeHtml(primary) + '</code>. ' +
-          'Agent #' + escapeHtml(targetAgentId) + ' wallet: ' + (agentA ? '<code>' + escapeHtml(String(agentA.walletId)) + '</code> (dedicated account)' : 'not provisioned') + '.';
+          identityRolesHtml(identityRoleRows(identities)) +
+          identityGatesHtml(gates) +
+          '<div><span style="color:var(--text-muted)">Agent #' + escapeHtml(targetAgentId) + ' wallet:</span> ' + (agentWallet ? '<code>' + escapeHtml(String(agentWallet.walletId)) + '</code> (dedicated account)' : 'not provisioned') + '.</div>';
       } catch {
         el.textContent = 'Role summary unavailable. Provider identity, owner authorization and Agent A wallet state are shown separately when the launcher reports them.';
       }
@@ -10676,6 +10826,9 @@
       // Owner authorization is role-specific and server-derived. Refresh it
       // on every wallet state transition; the function hides the control
       // unless the connected account is the configured owner on Testnet.
+      // The identity panel shows the four roles and the split gates
+      // alongside it, from the same server state.
+      void renderIdentityPanel(state, ctx);
       void renderWalletOwnerAuthorization(state, ctx);
     }
 
