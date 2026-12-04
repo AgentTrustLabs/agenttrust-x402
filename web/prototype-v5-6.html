@@ -5881,30 +5881,75 @@
     //   deploymentStatus: 'not_deployed' | 'step1_deployed' | 'step2_deployed' | 'failed'
     //   credentialIndex: number | null
     //   threshold: number | null
-    //   paymentReady: boolean (computed at read time)
+    //   paymentReady: boolean (the wallet record's own verdict, when
+    //     the backend reports one — the live record carries no such
+    //     field, so an absent field is NEVER a not-ready verdict)
     //   paymentReadinessMissing: string[]
-    // A field that is absent (pre-B API) renders as "not available" —
-    // never invented. A wallet is shown PAYMENT READY only when
-    // paymentReady === true; anything else is NOT PAYMENT READY, with
-    // the missing prerequisites listed when the API provides them.
-    // Confirmed-only account address (Workstream A rule, Workstream E):
+    // A field that is absent renders as "not available" — never
+    // invented. PAYMENT: the record's own verdict when the backend
+    // reports a paymentReady boolean; otherwise the identity panel's
+    // permission gate for the same agent, when the panel has resolved
+    // it; otherwise NOT REPORTED. An absent verdict is unknown, not
+    // not-ready.
+    // Confirmed-only account address:
     // the provisioning summary reports an address ONLY for `confirmed`
     // / `payment_ready`. A `prepared` build carries an *expected*
     // address, not an account — it is never shown as if it were one.
-    // Older API responses without `provisioning` fall back to the
-    // record address, but only when the deployment status is a deployed
-    // one (the deploy script records the address together with
-    // step1_deployed, i.e. only after on-chain confirmation).
+    // When the provisioning summary carries no address, the record
+    // address is used, but only when the deployment status is a
+    // deployed one (the deploy script records the address together
+    // with step1_deployed, i.e. only after on-chain confirmation),
+    // or when the record itself carries funding evidence for that
+    // address (fundedEvidence): a funded address is an on-chain
+    // account, not an expectation. Without either, the record address
+    // proves nothing and no account is shown.
+    // Funding evidence for the record address: the backend observed a
+    // positive on-chain balance at this address (fundingStatus
+    // `funded`, set only when the observed balance is > 0) or the
+    // record carries a positive stored balance. Either proves the
+    // account exists on chain — a transfer to a nonexistent account
+    // cannot land.
+    function fundedEvidence(w) {
+      if (!w || typeof w !== 'object') return false;
+      if (w.fundingStatus === 'funded') return true;
+      const b = w.balanceMicroCcd;
+      if (typeof b === 'number') return b > 0;
+      if (typeof b === 'string') return /[1-9]/.test(b);
+      return false;
+    }
+
     function confirmedAccountAddress(w) {
       if (!w || typeof w !== 'object') return null;
       const p = w.provisioning;
-      if (p && typeof p === 'object') {
-        return typeof p.accountAddress === 'string' && p.accountAddress ? p.accountAddress : null;
+      if (p && typeof p === 'object' && typeof p.accountAddress === 'string' && p.accountAddress) {
+        return p.accountAddress;
       }
       if (w.deploymentStatus === 'step1_deployed' || w.deploymentStatus === 'step2_deployed') {
         return typeof w.accountAddress === 'string' && w.accountAddress ? w.accountAddress : null;
       }
+      if (typeof w.accountAddress === 'string' && w.accountAddress && fundedEvidence(w)) return w.accountAddress;
       return null;
+    }
+
+    // True only when the API REPORTS a state that means no on-chain
+    // account exists yet for this wallet: provisioning `not_started` /
+    // `prepared` (nothing submitted), or the older deployment status
+    // `not_deployed`. A missing provisioning/deployment state is NOT
+    // proof of absence — it only means the API did not report one —
+    // and a `submitted` / `failed` state leaves the outcome unknown.
+    // Only this may justify "no confirmed account yet" / "funding is
+    // not possible until the account exists".
+    function noAccountProven(w) {
+      if (!w || typeof w !== 'object') return false;
+      if (fundedEvidence(w)) return false;
+      const p = w.provisioning && typeof w.provisioning === 'object' ? w.provisioning : null;
+      if (p && typeof p.state === 'string' && p.state) {
+        return p.state === 'not_started' || p.state === 'prepared';
+      }
+      if (typeof w.deploymentStatus === 'string' && w.deploymentStatus) {
+        return w.deploymentStatus === 'not_deployed';
+      }
+      return false;
     }
 
     // Provisioning state line for one agent wallet. The state comes
@@ -5918,7 +5963,7 @@
     function provisioningHtml(w) {
       const p = w && w.provisioning && typeof w.provisioning === 'object' ? w.provisioning : null;
       if (!p || typeof p.state !== 'string' || !p.state) {
-        return '<div><span style="color:var(--text-muted)">PROVISIONING:</span> not available — the API did not report a provisioning state. Nothing is assumed provisioned.</div>';
+        return '<div><span style="color:var(--text-muted)">PROVISIONING:</span> not reported — the API did not report a provisioning state. Nothing is assumed provisioned.</div>';
       }
       const label = p.state === 'not_started' ? 'not started — no provisioning attempt recorded'
         : p.state === 'prepared' ? 'prepared — build ready, nothing submitted, no account yet'
@@ -6030,7 +6075,7 @@
       return '<div><span style="color:var(--text-muted)">RECOVERY GUARANTEE:</span> none — no verified owner recovery credential. The owner cannot drain or contain a compromised agent key on chain.</div>';
     }
 
-    function walletReadinessHtml(w) {
+    function walletReadinessHtml(w, panelGate) {
       const rec = w.recoveryCredentialStatus;
       const recLabel = rec === 'verified' ? 'verified'
         : rec === 'installed' ? 'installed — not verified'
@@ -6049,12 +6094,31 @@
         : 'not available';
       const idx = typeof w.credentialIndex === 'number' ? String(w.credentialIndex) : 'not available';
       const thr = typeof w.threshold === 'number' ? String(w.threshold) : 'not available';
-      const ready = w.paymentReady === true;
-      const missing = Array.isArray(w.paymentReadinessMissing) ? w.paymentReadinessMissing.filter(m => typeof m === 'string' && m.length) : [];
-      const readyBadge = ready
+      // PAYMENT: the wallet record's own verdict when the backend
+      // reports a paymentReady boolean; otherwise the identity
+      // panel's permission gate for this same agent (panelGate),
+      // when the panel has resolved it; otherwise NOT REPORTED. An
+      // absent verdict is unknown, never not-ready: a definite NOT
+      // PAYMENT READY needs a reported false, or a panel gate that
+      // says so. The backend does not currently report paymentReady
+      // on the wallet record, so without a panel gate this line
+      // stays NOT REPORTED instead of contradicting the panel.
+      const backendReady = typeof w.paymentReady === 'boolean' ? w.paymentReady : null;
+      const gate = panelGate && typeof panelGate === 'object' ? panelGate : null;
+      const gateReady = gate && typeof gate.paymentReady === 'boolean' ? gate.paymentReady : null;
+      const gateReason = gate && typeof gate.paymentReason === 'string' ? gate.paymentReason : null;
+      const ready = backendReady !== null ? backendReady : gateReady;
+      const readyBadge = ready === true
         ? '<span class="badge-live">PAYMENT READY</span>'
-        : '<span class="badge-inconclusive">NOT PAYMENT READY</span>';
-      const missingLine = !ready && missing.length
+        : ready === false
+          ? '<span class="badge-inconclusive">NOT PAYMENT READY</span>'
+          : '<span class="badge-inconclusive">NOT REPORTED</span>';
+      const readyNote = backendReady !== null ? ''
+        : gateReady !== null
+          ? ' (' + escapeHtml(gateReason || 'unknown') + (gate.permissionExpiryUnknown === true ? ' — the server does not report the permission expiry, so expiry is enforced at payment time, not shown here' : '') + ')'
+          : ' (not reported — the wallet API did not report a payment-readiness verdict; the identity panel permission gate is the payment verdict for this agent)';
+      const missing = backendReady === false && Array.isArray(w.paymentReadinessMissing) ? w.paymentReadinessMissing.filter(m => typeof m === 'string' && m.length) : [];
+      const missingLine = backendReady === false && missing.length
         ? '<div style="margin-top:4px;font-size:12.5px;color:var(--text-secondary);">Why not ready:<ul style="margin:4px 0 0;padding-left:18px;">' + missing.map(m => '<li>' + escapeHtml(READINESS_MISSING_PLAIN[m] || ('Unmet prerequisite: ' + m)) + ' <code>' + escapeHtml(m) + '</code></li>').join('') + '</ul></div>'
         : '';
       return `
@@ -6062,7 +6126,7 @@
             <div><span style="color:var(--text-muted)">RECOVERY:</span> ${escapeHtml(recLabel)} ${recBadge}</div>
             ${typeof recoveryGuaranteeHtml === 'function' ? recoveryGuaranteeHtml(w) : ''}
             <div><span style="color:var(--text-muted)">DEPLOYMENT:</span> ${escapeHtml(depLabel)} · Credential index: ${escapeHtml(idx)} · Threshold: ${escapeHtml(thr)}</div>
-            <div><span style="color:var(--text-muted)">PAYMENT:</span> ${readyBadge}</div>
+            <div><span style="color:var(--text-muted)">PAYMENT:</span> ${readyBadge}${readyNote}</div>
             ${readinessDetailHtml(w)}
             ${missingLine}`;
     }
@@ -6119,8 +6183,10 @@
 
     // Dual-identity resolution for one agent, from verified sources
     // only — never from an address literal:
-    //   registry owner: the CIS-8004 owner for the token, from the
-    //     live registry services (provider.ownerAccount);
+    //   registry owner: the CIS-8004 owner for the token, primarily
+    //     from GET /api/agent (registry.ownerAccount, accepted only
+    //     when the response names this token), falling back to the
+    //     live registry services listing (provider.ownerAccount);
     //   pairing signer: the account the live session names, else the
     //     connected account;
     //   provisioning authorizer (delegate / operator): the registry
@@ -6145,19 +6211,39 @@
     let latestAgentIdentities = null;
     let latestIdentityGates = null;
 
-    async function resolvePageIdentities(targetAgentId, ctx) {
-      const cfgRes = await apiJsonTimeout('/api/config?agentId=' + encodeURIComponent(targetAgentId));
-      if (!cfgRes.body || !cfgRes.body.ok) throw new Error('config unavailable');
-      const cfg = cfgRes.body;
-      const delegate = typeof cfg.provisioningAuthorizer === 'string' ? cfg.provisioningAuthorizer : null;
-      let registryOwner = null;
+    // Registry owner for one token, from verified sources only —
+    // never from an address literal:
+    //   primary: GET /api/agent (serves the default agent — accepted
+    //     only when body.agentId names this token, so a response for
+    //     another agent never resolves this token's owner);
+    //   fallback: the live registry services listing
+    //     (provider.ownerAccount for the token).
+    // Null when neither source names an owner — never guessed.
+    async function fetchRegistryOwner(targetAgentId) {
+      try {
+        const res = await apiJsonTimeout('/api/agent', undefined, 10000);
+        const body = res && res.body ? res.body : null;
+        if (body && body.ok === true && String(body.agentId) === String(targetAgentId)
+            && body.registry && typeof body.registry.ownerAccount === 'string' && body.registry.ownerAccount) {
+          return body.registry.ownerAccount;
+        }
+      } catch { /* fall through to the listing */ }
       try {
         const services = await fetchRegistryServices();
         const svc = Array.isArray(services)
           ? services.find(s => s && s.provider && Number(s.provider.tokenId) === Number(targetAgentId))
           : undefined;
-        if (svc && typeof svc.provider.ownerAccount === 'string' && svc.provider.ownerAccount) registryOwner = svc.provider.ownerAccount;
+        if (svc && typeof svc.provider.ownerAccount === 'string' && svc.provider.ownerAccount) return svc.provider.ownerAccount;
       } catch { /* registry owner stays unresolved — never guessed */ }
+      return null;
+    }
+
+    async function resolvePageIdentities(targetAgentId, ctx) {
+      const cfgRes = await apiJsonTimeout('/api/config?agentId=' + encodeURIComponent(targetAgentId));
+      if (!cfgRes.body || !cfgRes.body.ok) throw new Error('config unavailable');
+      const cfg = cfgRes.body;
+      const delegate = typeof cfg.provisioningAuthorizer === 'string' ? cfg.provisioningAuthorizer : null;
+      const registryOwner = await fetchRegistryOwner(targetAgentId);
       const signer = ctx && ctx.session && typeof ctx.session.walletAddress === 'string' ? ctx.session.walletAddress
         : ctx && ctx.wallet && typeof ctx.wallet.account === 'string' ? ctx.wallet.account : null;
       let sender = null;
@@ -6197,6 +6283,20 @@
       return { identities, gates, ownerAuth, delegateAuth, permission, cfg };
     }
 
+    // The identity panel's payment gate for one wallet's agent, when
+    // the panel has resolved gates for that same agent — the
+    // permission evidence the panel and the wallet card must agree
+    // on. Null when the panel has not resolved, or resolved another
+    // agent: the card then reports its own verdict as not reported,
+    // never as not ready.
+    function panelPaymentGateFor(agentId) {
+      if (!latestIdentityGates || !latestAgentIdentities) return null;
+      const panelAgent = latestAgentIdentities.tokenId;
+      if (typeof panelAgent !== 'string' || !panelAgent) return null;
+      if (panelAgent !== String(agentId ?? '')) return null;
+      return latestIdentityGates;
+    }
+
     // The role of the connected account under the resolved identities,
     // for honest status wording. Falls back to 'this account' when the
     // identities have not resolved yet.
@@ -6231,6 +6331,13 @@
         panel.hidden = false;
         rolesEl.innerHTML = identityRolesHtml(identityRoleRows(identities));
         gatesEl.innerHTML = identityGatesHtml(gates);
+        // The wallet cards read the panel's payment gate for the same
+        // agent (one verdict per agent, not two): re-render the lists
+        // now that the gates have resolved, so a card rendered before
+        // the panel no longer shows its verdict as not reported.
+        const route = (window.location.hash || '').replace(/^#\/?/, '').split('/')[0] || 'dashboard';
+        if (route === 'wallet') void loadAgentWallets();
+        else if (route === 'agents') void loadAgentsPage();
       } catch {
         panel.hidden = true;
       }
@@ -8258,7 +8365,7 @@
       }
       const senderAddress = confirmedAccountAddress(wallet);
       if (!senderAddress) {
-        openModalHtml('Pay with x402 — ' + svc.name, '<p>Agent wallet <code>' + escapeHtml(wallet.walletId) + '</code> has no on-chain account yet (status: ' + escapeHtml(wallet.status) + '). It cannot receive or send CCD until credential deployment creates its Concordium account. No payment attempted.</p>', 'NOT PAID');
+        openModalHtml('Pay with x402 — ' + svc.name, '<p>Agent wallet <code>' + escapeHtml(wallet.walletId) + '</code> has no confirmed on-chain account (status: ' + escapeHtml(wallet.status) + '). It cannot receive or send CCD until its Concordium account is confirmed. No payment attempted.</p>', 'NOT PAID');
         return;
       }
       if (wallet.status === 'paused' || wallet.status === 'revoked') {
@@ -9103,16 +9210,16 @@
             <span class="badge-live">LIVE</span>
           </div>
           <div class="runtime-pipeline-bar">
-            <div><span style="color:var(--text-muted)">ACCOUNT:</span> ${confirmedAddress ? '<code>' + escapeHtml(confirmedAddress) + '</code>' : 'No confirmed on-chain account yet'}</div>
+            <div><span style="color:var(--text-muted)">ACCOUNT:</span> ${confirmedAddress ? '<code>' + escapeHtml(confirmedAddress) + '</code>' : (noAccountProven(w) ? 'No confirmed on-chain account yet' : 'No confirmed on-chain account reported')}</div>
             <div><span style="color:var(--text-muted)">FUNDING:</span> ${escapeHtml(w.fundingStatus)} · Balance: <span data-live-balance-for="${escapeHtml(w.walletId)}">Loading live balance…</span></div>
             <div><span style="color:var(--text-muted)">SIGNING KEY:</span> <code>${escapeHtml(shortKeyHex(w.signingPublicKeyHex))}</code></div>
             <div><span style="color:var(--text-muted)">CREATED:</span> ${w.createdAt ? escapeHtml(new Date(w.createdAt).toLocaleString()) : 'not recorded'}</div>
-            ${walletReadinessHtml(w)}
+            ${walletReadinessHtml(w, panelPaymentGateFor(w.agentId))}
           </div>
           ${confirmedAddress ? `<div style="margin-top:8px;font-size:12.5px;color:var(--text-secondary);">Receive: <code>${escapeHtml(confirmedAddress)}</code> · <a target="_blank" rel="noopener" href="${escapeHtml(explorerAccountUrl(confirmedAddress))}">View account on CCDExplorer →</a></div>` : ''}
           ${w.status === 'recovery_required' ? '<p style="font-size:12.5px;color:var(--text-secondary);">Recovery requires a backend re-provision path — not yet available. This wallet cannot pay until the backend provides one.</p>' : ''}
           ${w.status === 'revoked' ? '<p style="font-size:12.5px;color:var(--text-secondary);">This wallet was revoked. It cannot pay. Recovery requires a backend re-provision path — not yet available.</p>' : ''}
-          ${!confirmedAddress ? '<p style="font-size:12.5px;color:var(--text-secondary);">No confirmed on-chain account yet — credential deployment pending. NEXT ACTION: run the step-1 dry run then the step-1 broadcast for wallet <code>' + escapeHtml(String(w.walletId)) + '</code> with scripts/deploy-agent-credential.mts; funding is impossible until the account exists on chain.</p>' : ''}
+          ${!confirmedAddress && noAccountProven(w) ? '<p style="font-size:12.5px;color:var(--text-secondary);">No confirmed on-chain account yet — credential deployment pending. NEXT ACTION: run the step-1 dry run then the step-1 broadcast for wallet <code>' + escapeHtml(String(w.walletId)) + '</code> with scripts/deploy-agent-credential.mts; funding is impossible until the account exists on chain.</p>' : !confirmedAddress ? '<p style="font-size:12.5px;color:var(--text-secondary);">No confirmed on-chain account reported — the API did not report a provisioning state, so account existence is not established from this record.</p>' : ''}
           <div class="disc-bottom" style="padding-top:8px;">
             ${canControl && w.status === 'paused' ? `<button type="button" class="btn-sm-accent agent-control-btn" data-wallet="${escapeHtml(w.walletId)}" data-agent="${escapeHtml(String(w.agentId))}" data-action="resume">Resume</button>` : ''}
             ${canControl && w.status !== 'paused' ? `<button type="button" class="btn-sm-ghost agent-control-btn" data-wallet="${escapeHtml(w.walletId)}" data-agent="${escapeHtml(String(w.agentId))}" data-action="pause">Pause</button>` : ''}
@@ -9192,12 +9299,12 @@
         : '<p style="font-size:12.5px;color:var(--text-secondary);">No audit events recorded for this wallet.</p>';
       bodyEl.innerHTML = `
         <div class="runtime-pipeline-bar">
-          <div><span style="color:var(--text-muted)">ACCOUNT:</span> ${confirmedAddress ? '<code>' + escapeHtml(confirmedAddress) + '</code>' : 'No confirmed on-chain account yet'}</div>
+          <div><span style="color:var(--text-muted)">ACCOUNT:</span> ${confirmedAddress ? '<code>' + escapeHtml(confirmedAddress) + '</code>' : (noAccountProven(w) ? 'No confirmed on-chain account yet' : 'No confirmed on-chain account reported')}</div>
           <div><span style="color:var(--text-muted)">STATUS:</span> ${escapeHtml(w.status)} · <span style="color:var(--text-muted)">FUNDING:</span> ${escapeHtml(w.fundingStatus)} · Balance: <span data-live-balance-for="${escapeHtml(w.walletId)}">Loading live balance…</span></div>
           <div><span style="color:var(--text-muted)">SIGNING KEY (public):</span> <code>${escapeHtml(shortKeyHex(w.signingPublicKeyHex))}</code></div>
           <div><span style="color:var(--text-muted)">RECOVERY PUBLIC KEY:</span> <code>${escapeHtml(shortKeyHex(w.recoveryPublicKeyHex))}</code></div>
           <div><span style="color:var(--text-muted)">CREATED:</span> ${w.createdAt ? escapeHtml(new Date(w.createdAt).toLocaleString()) : 'not recorded'}</div>
-          ${walletReadinessHtml(w)}
+          ${walletReadinessHtml(w, panelPaymentGateFor(w.agentId))}
         </div>
         ${confirmedAddress ? `<div style="margin-top:8px;font-size:12.5px;color:var(--text-secondary);">Receive: <code>${escapeHtml(confirmedAddress)}</code> · <a target="_blank" rel="noopener" href="${escapeHtml(explorerAccountUrl(confirmedAddress))}">View account on CCDExplorer →</a></div>` : ''}
         ${confirmedAddress && w.status === 'active' ? `
@@ -10119,7 +10226,9 @@
         const confirmedAddress = confirmedAccountAddress(w);
         const funding = confirmedAddress
           ? `<div style="margin-top:8px;font-size:12.5px;color:var(--text-secondary);">Fund this wallet: request Testnet CCD from the faucet — <a target="_blank" rel="noopener" href="${escapeHtml(faucetUrlFor(confirmedAddress))}">faucet for ${escapeHtml(confirmedAddress.slice(0, 10))}…</a> — or transfer CCD to <code>${escapeHtml(confirmedAddress)}</code> from your owner wallet.</div>`
-          : `<div style="margin-top:8px;font-size:12.5px;color:var(--text-secondary);">No confirmed on-chain account yet — credential deployment pending. Funding is not possible until the account exists.</div>`;
+          : noAccountProven(w)
+            ? `<div style="margin-top:8px;font-size:12.5px;color:var(--text-secondary);">No confirmed on-chain account yet — credential deployment pending. Funding is not possible until the account exists.</div>`
+            : `<div style="margin-top:8px;font-size:12.5px;color:var(--text-secondary);">No confirmed on-chain account reported — the API did not report a provisioning state, so funding readiness is not established from this record.</div>`;
         const receive = confirmedAddress
           ? `<div style="margin-top:8px;font-size:12.5px;color:var(--text-secondary);">Receive: <code>${escapeHtml(confirmedAddress)}</code> · <a target="_blank" rel="noopener" href="${escapeHtml(explorerAccountUrl(confirmedAddress))}">View account on CCDExplorer →</a></div>`
           : '';
@@ -10136,10 +10245,10 @@
             <span class="badge-inconclusive">${escapeHtml(String(w.status).toUpperCase())}</span>
           </div>
           <div class="runtime-pipeline-bar">
-            <div><span style="color:var(--text-muted)">ACCOUNT:</span> ${confirmedAddress ? '<code>' + escapeHtml(confirmedAddress) + '</code>' : 'No confirmed on-chain account yet'}</div>
+            <div><span style="color:var(--text-muted)">ACCOUNT:</span> ${confirmedAddress ? '<code>' + escapeHtml(confirmedAddress) + '</code>' : (noAccountProven(w) ? 'No confirmed on-chain account yet' : 'No confirmed on-chain account reported')}</div>
             <div><span style="color:var(--text-muted)">FUNDING:</span> ${escapeHtml(w.fundingStatus)} · Balance: <span data-live-balance-for="${escapeHtml(w.walletId)}">Loading live balance…</span></div>
             <div><span style="color:var(--text-muted)">SIGNING KEY:</span> <code>${escapeHtml(shortKeyHex(w.signingPublicKeyHex))}</code></div>
-            ${walletReadinessHtml(w)}
+            ${walletReadinessHtml(w, panelPaymentGateFor(w.agentId))}
           </div>
           ${funding}
           ${receive}

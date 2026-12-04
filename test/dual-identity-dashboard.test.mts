@@ -646,6 +646,103 @@ test('23. pairing page shows all four roles and switches accounts by known ident
   ok(pairHtml.includes('resolved per token from the registry record'), 'pairing page states the authorizer is the per-token registry owner');
 });
 
+
+// ── H. Registry owner source: GET /api/agent first, listing fallback ────
+//
+// The page resolves the registry owner primarily from GET /api/agent
+// (registry.ownerAccount, accepted only when body.agentId names the
+// token) and falls back to the live registry services listing. The
+// listing is unavailable on staging (503), so the primary source is
+// what keeps the owner gate authorized for 1004. Fixture data only —
+// no chain, no broadcast.
+
+// Stub sources live INSIDE the capability-free session: apiJsonTimeout
+// answers /api/agent from __state.agent, fetchRegistryServices from
+// __state.services; either may be an { __error: true } entry to throw.
+const ownerPreamble = `
+async function apiJsonTimeout(path) {
+  const entry = __state.agent;
+  if (entry !== undefined && entry !== null && entry.__error === true) throw new Error(entry.message || 'api_unreachable');
+  if (!entry) throw new Error('api_unreachable');
+  return entry;
+}
+async function fetchRegistryServices() {
+  const entry = __state.services;
+  if (entry !== undefined && entry !== null && entry.__error === true) throw new Error(entry.message || 'registry_http_503');
+  if (!entry) throw new Error('registry_http_503');
+  return entry;
+}
+`;
+const ownerSession = new CapabilityFreeSession({
+  sources: [ownerPreamble, 'async ' + extractFrom(html, 'fetchRegistryOwner')],
+  exports: ['fetchRegistryOwner'],
+  data: {},
+  free: ['apiJsonTimeout', 'fetchRegistryServices'],
+});
+const resolveOwner = async (agent: unknown, services: unknown) => {
+  ownerSession.setState({ agent, services });
+  return (await ownerSession.callAsync('fetchRegistryOwner', ['1004'])).value as string | null;
+};
+const agentBody = (agentId: string, owner: string | null) => ({
+  status: 200, body: { ok: true, agentId, registry: { ownerAccount: owner, status: 'Active' } },
+});
+const servicesFor = (owner: string) => [{ provider: { tokenId: 1004, ownerAccount: owner } }];
+const failEntry = (message: string) => ({ __error: true, message });
+
+test('24. registry owner comes from GET /api/agent when it names the token', async () => {
+  eq(await resolveOwner(agentBody('1004', OWNER_1004), failEntry('registry_http_503')), OWNER_1004, 'primary source wins while the listing fails');
+  eq(await resolveOwner(agentBody('1004', OWNER_1004), servicesFor(OWNER_1500)), OWNER_1004, 'primary source wins over a listing that names another owner');
+});
+
+test('25. /api/agent for another agent never resolves this token; the listing fallback is used', async () => {
+  eq(await resolveOwner(agentBody('1500', OWNER_1500), servicesFor(OWNER_1004)), OWNER_1004, 'other-agent response falls back to the listing');
+  eq(await resolveOwner(agentBody('1004', null), servicesFor(OWNER_1004)), OWNER_1004, 'empty primary owner falls back to the listing');
+  eq(await resolveOwner({ status: 200, body: { ok: false, error: 'discovery_unavailable' } }, servicesFor(OWNER_1004)), OWNER_1004, 'failed primary falls back to the listing');
+  eq(await resolveOwner(failEntry('api_unreachable'), servicesFor(OWNER_1004)), OWNER_1004, 'unreachable primary falls back to the listing');
+});
+
+test('26. both sources failing leaves the owner unresolved — never guessed', async () => {
+  eq(await resolveOwner(failEntry('api_unreachable'), failEntry('registry_http_503')), null, 'both failing resolves nothing');
+  eq(await resolveOwner({ status: 200, body: { ok: false, error: 'discovery_unavailable' } }, []), null, 'failed primary plus empty listing resolves nothing');
+  eq(await resolveOwner(agentBody('1500', OWNER_1500), []), null, 'other-agent response plus empty listing resolves nothing');
+});
+
+test('27. owner resolved from /api/agent authorizes the owner gate for 1004', async () => {
+  const owner = await resolveOwner(agentBody('1004', OWNER_1004), failEntry('registry_http_503'));
+  const gates = evaluateIdentityGates(resolveAgentIdentities({
+    tokenId: '1004', registryOwner: owner, pairingSigner: OWNER_1004,
+    configuredAuthorizer: DELEGATE_1004, paymentSender: SENDER_1004,
+  }), {
+    session: null,
+    ownerAuthorization: authRecord(OWNER_1004),
+    delegateAuthorization: authRecord(DELEGATE_1004),
+    permission: livePermission1004(),
+  }, NOW_1004);
+  ok(gates.ownerAuthorized, 'owner gate authorized on the /api/agent owner');
+  ok(gates.paymentReady, 'payment ready on the delegate + permission');
+  const unresolved = evaluateIdentityGates(resolveAgentIdentities({
+    tokenId: '1004', registryOwner: null, pairingSigner: OWNER_1004,
+    configuredAuthorizer: DELEGATE_1004, paymentSender: SENDER_1004,
+  }), {
+    session: null,
+    ownerAuthorization: authRecord(OWNER_1004),
+    delegateAuthorization: authRecord(DELEGATE_1004),
+    permission: livePermission1004(),
+  }, NOW_1004);
+  notOk(unresolved.ownerAuthorized, 'unresolved owner authorizes nothing');
+  eq(unresolved.ownerReason, 'identity_unresolved', 'unresolved owner reason is honest');
+});
+
+test('28. page wires the new source: resolvePageIdentities reads /api/agent first', () => {
+  ok(html.includes("apiJsonTimeout('/api/agent'"), 'page fetches /api/agent for the registry owner');
+  const resolver = extractFrom(html, 'resolvePageIdentities');
+  ok(resolver.includes('fetchRegistryOwner(targetAgentId)'), 'page resolution calls the owner helper');
+  notOk(resolver.includes('fetchRegistryServices'), 'page resolution no longer reads the listing directly');
+  ok(html.includes('primarily\n    //     from GET /api/agent (registry.ownerAccount'), 'comment documents the primary source');
+  const helper = extractFrom(html, 'fetchRegistryOwner');
+  ok(helper.includes('String(body.agentId) === String(targetAgentId)'), 'helper accepts the response only for this token');
+});
+
 // ── runner ──────────────────────────────────────────────────────────────
 
 let failed = 0;
