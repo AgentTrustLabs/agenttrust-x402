@@ -337,6 +337,25 @@ test('06. a non-404 re-authentication challenge failure fails closed without fal
 
 // ── 4. dashboard buttons + header ────────────────────────────────────────────
 
+test('06b. a config without a default agent id fails the connect instead of falling back to a hardcoded agent', async () => {
+  const fake = fakeProvider(makeTestKey(SIGNER), SIGNER);
+  const fetchFn = async (url: string, init?: any) => {
+    const u = new URL(url, 'http://127.0.0.1');
+    if (u.pathname === '/api/config') {
+      // The backend answers, but names no default agent: the client
+      // must fail closed, never silently pair to a hardcoded agent.
+      return new Response(JSON.stringify({ ok: true, network: CAIP2 }), { status: 200 });
+    }
+    return new Response(JSON.stringify({ ok: false, error: 'not_found' }), { status: 404 });
+  };
+  const conn = createWalletConnection({ fetchFn, detectProvider: async () => fake.provider });
+  eq(await conn.connect(), false, 'connect fails');
+  eq(conn.getState(), 'error', 'error state');
+  eq(conn.getContext().lastError, WalletErrors.API_UNREACHABLE, 'unreachable reason');
+  eq(fake.signCalls.length, 0, 'no signature');
+  conn.dispose();
+});
+
 function fakeEl() {
   const handlers = new Map<string, (...args: any[]) => unknown>();
   return {

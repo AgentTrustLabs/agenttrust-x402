@@ -520,10 +520,19 @@ export function createWalletConnection(opts = {}) {
       setState('disconnected', WalletErrors.WRONG_NETWORK);
       return false;
     }
+    // The agent id comes from the backend (/api/config) only: a
+    // missing or malformed value fails the connect, never falls back
+    // to a hardcoded agent — pairing the operator's wallet to a
+    // different agent than the backend configured would be a silent
+    // identity mismatch.
+    if (typeof config.defaultAgentId !== 'string' || config.defaultAgentId.length === 0) {
+      setState('error', WalletErrors.API_UNREACHABLE);
+      return false;
+    }
     wallet = {
       account,
       chain,
-      agentId: typeof config.defaultAgentId === 'string' ? config.defaultAgentId : '1004',
+      agentId: config.defaultAgentId,
       network: config.network,
     };
     subscribeEvents();
