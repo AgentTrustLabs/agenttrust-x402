@@ -76,18 +76,22 @@ export function buildAgentTrustAgentCard(opts: BuildAgentTrustAgentCardOptions):
   const agentId = opts.agentId;
   const origin = opts.origin.replace(/\/+$/, '');
   const jsonRpcUrl = a2aAgentJsonRpcUrl(origin, agentId);
-  const skills: AgentSkill[] = A2A_SKILLS.filter((s) => opts.payTo !== null || !isPaidSkill(s)).map(
-    (s) => ({
-      id: s.id,
-      name: s.name,
-      description: s.description,
-      tags: [...s.tags],
-    }),
-  );
+  // A paid skill is advertised only when there is somewhere to pay
+  // (see the filter below); the description must say the same thing
+  // the skill list says, not promise paid skills that are not there.
+  const advertisedSkillDefs = A2A_SKILLS.filter((s) => opts.payTo !== null || !isPaidSkill(s));
+  const hasPaidSkill = advertisedSkillDefs.some(isPaidSkill);
+  const skills: AgentSkill[] = advertisedSkillDefs.map((s) => ({
+    id: s.id,
+    name: s.name,
+    description: s.description,
+    tags: [...s.tags],
+  }));
   return {
     name: `AgentTrust Agent #${agentId}`,
-    description:
-      'AgentTrust autonomous agent on Concordium Testnet: executes text skills over A2A v1.0; paid skills settle via x402 (exact scheme, CCD) from the calling agent\'s dedicated wallet.',
+    description: hasPaidSkill
+      ? 'AgentTrust autonomous agent on Concordium Testnet: executes text skills over A2A v1.0; paid skills settle via x402 (exact scheme, CCD) from the calling agent\'s dedicated wallet.'
+      : 'AgentTrust autonomous agent on Concordium Testnet: executes free text skills over A2A v1.0; no paid skill is registered at the moment.',
     supportedInterfaces: [
       { url: jsonRpcUrl, protocolBinding: 'JSONRPC', protocolVersion: A2A_VERSION },
     ],
