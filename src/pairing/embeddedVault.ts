@@ -391,11 +391,55 @@ export class VaultKeyStore implements WalletKeyStore {
 
   /** Hold the unlock passphrase in memory. Overwrites any previous one. */
   unlock(passphrase: string | Uint8Array): void {
-    this.lock();
-    this.passphrase = Buffer.from(
+    const candidate = Buffer.from(
       typeof passphrase === 'string' ? Buffer.from(passphrase, 'utf8') : passphrase,
     );
+    // Validate before replacing anything: when sealed vault files exist,
+    // the passphrase must open at least one of them, or the call refuses
+    // without touching the current state. A wrong passphrase never
+    // replaces a good one and never wipes staged keys or loaded signers.
+    // With no sealed file yet there is nothing to check against, so any
+    // passphrase is accepted — provisioning seals the first file with it.
+    try {
+      if (!this.passphraseOpensAnyVaultFile(candidate)) {
+        throw vaultError('vault_decrypt_failed', 'passphrase does not open any sealed vault file');
+      }
+    } catch (e) {
+      wipeBytes(candidate);
+      throw e;
+    }
+    this.lock();
+    this.passphrase = candidate;
     this.touchActivity();
+  }
+
+  /**
+   * True when the passphrase opens at least one sealed vault file, or
+   * when no sealed vault file exists yet. A file that cannot be read or
+   * opened is skipped, not fatal: one damaged file must not lock the
+   * operator out while another file still opens. Only active vault
+   * files (`*.vault.json`) are checked; pending, retired, and state
+   * files are skipped.
+   */
+  private passphraseOpensAnyVaultFile(passphrase: Uint8Array): boolean {
+    let names: string[];
+    try {
+      names = readdirSync(this.root).filter((name) => /\.vault\.json$/.test(name));
+    } catch {
+      return true;
+    }
+    if (names.length === 0) return true;
+    for (const name of names) {
+      try {
+        const file = parseVaultFile(readFileSync(join(this.root, name), 'utf8'));
+        const opened = openVaultEntry(file, passphrase);
+        wipeBytes(opened.privateKeySeed);
+        return true;
+      } catch {
+        /* this file does not open with the passphrase; try the next one */
+      }
+    }
+    return false;
   }
 
   /** Wipe the passphrase, staged keys, and every decrypted seed. */
