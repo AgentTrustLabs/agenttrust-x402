@@ -24,6 +24,22 @@ export type FacilitatorMode = 'ok' | 'reject' | 'settle-fail' | 'settle-nohash';
  * The "transaction" is derived locally from payTo:amount:asset — it is NOT a
  * chain hash and is never submitted. Labelled as simulated throughout.
  */
+/**
+ * The payer a mock receipt may name: the transaction's sender, and
+ * only the sender. The recipient (payTo) is never the payer, and the
+ * sponsor (extra.feePayer) pays the fee, never the payment itself. A
+ * payload that names no sender — or names one in another role — yields
+ * no payer at all: the mock cannot know who paid, so it says nothing
+ * rather than attributing the payment to the wrong account.
+ */
+function receiptPayer(sender: unknown, r?: PaymentRequirements): string | undefined {
+  if (typeof sender !== 'string' || sender.length === 0) return undefined;
+  if (r !== undefined && sender === r.payTo) return undefined;
+  const feePayer = (r as { extra?: Record<string, unknown> } | undefined)?.extra?.['feePayer'];
+  if (typeof feePayer === 'string' && sender === feePayer) return undefined;
+  return sender;
+}
+
 export function mockFacilitator(mode: FacilitatorMode): ConsumerFacilitator & { calls: string[] } {
   const calls: string[] = [];
   const fakeTx = (r: PaymentRequirements) => {
@@ -39,7 +55,7 @@ export function mockFacilitator(mode: FacilitatorMode): ConsumerFacilitator & { 
     // settlements as simulated: no spending is recorded from them and
     // no receipt carries an explorer URL for the derived hash.
     simulated: true,
-    async verify(payload: PaymentPayload) {
+    async verify(payload: PaymentPayload, r?: PaymentRequirements) {
       calls.push('verify');
       if (mode === 'reject') {
         return { isValid: false, invalidReason: 'sender_signature_invalid', invalidMessage: 'mock rejection' };
@@ -48,7 +64,10 @@ export function mockFacilitator(mode: FacilitatorMode): ConsumerFacilitator & { 
       if (!signed || signed.version !== 1) {
         return { isValid: false, invalidReason: 'invalid_transaction_format' };
       }
-      return { isValid: true, payer: signed?.header?.sender };
+      // The payer is the transaction's sender — but only when the
+      // payload actually names one in no other role (see receiptPayer).
+      const payer = receiptPayer(signed?.header?.sender, r);
+      return { isValid: true, ...(payer ? { payer } : {}) };
     },
     async settle(p: PaymentPayload, r: PaymentRequirements) {
       calls.push('settle');
@@ -58,11 +77,10 @@ export function mockFacilitator(mode: FacilitatorMode): ConsumerFacilitator & { 
       if (mode === 'settle-nohash') {
         return { success: true, transaction: '', network: r.network };
       }
-      // The payer is the transaction's sender, never the recipient: a
-      // payload with no signed sender names no payer at all, so the
-      // receipt omits it instead of falling back to the recipient.
+      // The payer is the transaction's sender, never the recipient and
+      // never the sponsor (see receiptPayer above).
       const sender = (p.payload as any)?.signedTransaction?.header?.sender;
-      const payer = typeof sender === 'string' && sender.length > 0 ? sender : undefined;
+      const payer = receiptPayer(sender, r);
       return { success: true, transaction: fakeTx(r), network: r.network, ...(payer ? { payer } : {}) };
     },
     async getSupported() {
@@ -71,7 +89,7 @@ export function mockFacilitator(mode: FacilitatorMode): ConsumerFacilitator & { 
   };
 }
 
-/** Structural client payload. Contains a placeholder signature — never a real one. */
+/** Structural client payload. Contains a placeholder signature — never a real one. It names no sender and no sponsor: the sender is whoever signs the real transaction. */
 export function structuralPayload(requirements: PaymentRequirements): PaymentPayload {
   return {
     x402Version: X402_VERSION,
@@ -80,12 +98,16 @@ export function structuralPayload(requirements: PaymentRequirements): PaymentPay
       signedTransaction: {
         version: 1,
         header: {
-          sender: requirements.payTo,
+          // No sender and no sponsor: this payload is structural only
+          // (a placeholder signature, never a real one). Naming the
+          // recipient as the sender would make every mock receipt
+          // attribute the payment to the account being paid.
+          sender: '',
           nonce: 1,
           expiry: Math.floor(Date.now() / 1000) + 300,
           executionEnergyAmount: 300,
           numSignatures: 1,
-          sponsor: { account: requirements.payTo, numSignatures: 1 },
+          sponsor: { account: '', numSignatures: 1 },
         },
         payload: { type: 'transfer', toAddress: requirements.payTo, amount: requirements.amount },
         signatures: { sender: { '0': { '0': '00' } }, sponsor: {} },
