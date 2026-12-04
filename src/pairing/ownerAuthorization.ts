@@ -355,6 +355,20 @@ export class OwnerAuthorizationStore {
   }
 
   /**
+   * The revoked grant for (wallet, agent, network), if one exists.
+   * Reporting only — a revoked row authorizes nothing, and unlike an
+   * expired grant it can never be renewed into the same row: the read
+   * path uses it to say "revoked" instead of "never authorized".
+   */
+  getRevoked(walletAddress: string, agentId: string, network: string): OwnerAuthorizationRow | null {
+    const row = this.db.prepare(
+      "SELECT * FROM owner_authorizations WHERE wallet_address = ? AND agent_id = ? AND network = ? AND state = 'revoked'",
+    ).get(walletAddress, agentId, network) as Record<string, unknown> | undefined;
+    if (row === undefined) return null;
+    return rowToRecord(row);
+  }
+
+  /**
    * The superseded grant for (wallet, agent, network), if one exists.
    * Reporting only — a superseded row authorizes nothing and, unlike an
    * expired grant, can never be renewed into the same row: the read path

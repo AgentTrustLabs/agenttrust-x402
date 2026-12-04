@@ -228,7 +228,9 @@ async function main(): Promise<void> {
   // either unless the vault is unlocked again — signing stays
   // blocked until then.
   const stateDbPath = resolveStateDbPath(join(STATIC_ROOT, '..'));
-  const stores = createPersistentStores(join(STATIC_ROOT, '..'));
+  const stores = createPersistentStores(join(STATIC_ROOT, '..'), {
+    ownerAuthorizationAllowedOwner: (process.env.AGENTTRUST_OWNER_PRIMARY_ACCOUNT ?? '').trim() || OWNER_PRIMARY_WALLET,
+  });
   const store = stores.store;
   // Durable A2A task store on the SAME state DB file the standalone A2A
   // server writes to (WAL + busy_timeout, mirroring the pairing stores):
@@ -410,6 +412,7 @@ async function main(): Promise<void> {
       verifyAgentIdentity,
       resolveAgentOwner: (agentId, network) => resolveRegistryOwner(discoverAgent, agentId, network),
       permissions,
+      ownerAuthorizations: stores.ownerAuthorizations,
       a2aTasks,
       walletManager,
       vault,

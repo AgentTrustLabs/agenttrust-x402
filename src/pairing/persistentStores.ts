@@ -188,6 +188,14 @@ export interface PersistentStoresOptions {
    * gate remains the backstop) and existing callers are unchanged.
    */
   verifyWallet?: PermissionManagerOptions['verifyWallet'];
+  /**
+   * Expected owner primary account for the owner-authorization store.
+   * When set, only this account may hold an owner authorization grant
+   * (the store refuses any other wallet with `owner_account_mismatch`).
+   * When unset the store keeps its legacy behaviour (any wallet may be
+   * authorized). The launcher passes the configured primary account.
+   */
+  ownerAuthorizationAllowedOwner?: string;
 }
 
 /**
@@ -250,7 +258,12 @@ export function createPersistentStores(stateDir: string, opts: PersistentStoresO
   }
   let ownerAuthorizations: OwnerAuthorizationStore;
   try {
-    ownerAuthorizations = new OwnerAuthorizationStore({ path: stateDbPath });
+    ownerAuthorizations = new OwnerAuthorizationStore({
+      path: stateDbPath,
+      ...(opts.ownerAuthorizationAllowedOwner !== undefined
+        ? { allowedOwner: opts.ownerAuthorizationAllowedOwner }
+        : {}),
+    });
   } catch (e) {
     sessionBackend.close();
     permissionBackend.close();
