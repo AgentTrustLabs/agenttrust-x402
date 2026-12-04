@@ -1,6 +1,5 @@
 /**
- * Agent A website evidence (Workstream E, Testnet Agent Wallet Activation
- * & First Autonomous x402 Payment sprint, 2026-11-23).
+ * Agent A website evidence.
  *
  * What the website shows for Agent A today, verified against the page
  * itself: the page functions are extracted VERBATIM from

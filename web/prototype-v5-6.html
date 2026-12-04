@@ -5700,7 +5700,7 @@
     };
 
     /* =========================================================================
-       1b. CONTROL PLANE — real backend wiring (Workstream C)
+       1b. CONTROL PLANE — real backend wiring
 
        The pages below read and write the real pairing-server and
        resource-server APIs. Nothing here fabricates agents, balances,
@@ -5862,8 +5862,7 @@
     }
 
     // Recovery + payment-readiness display for one agent wallet
-    // (Integration Closure Sprint, Workstream D; the fields land from
-    // Workstream B via GET /api/wallets and GET /api/wallet):
+    // (the fields land from GET /api/wallets and GET /api/wallet):
     //   recoveryCredentialStatus: 'not_installed' | 'pending' | 'installed' | 'verified'
     //   deploymentStatus: 'not_deployed' | 'step1_deployed' | 'step2_deployed' | 'failed'
     //   credentialIndex: number | null
@@ -5874,7 +5873,7 @@
     // never invented. A wallet is shown PAYMENT READY only when
     // paymentReady === true; anything else is NOT PAYMENT READY, with
     // the missing prerequisites listed when the API provides them.
-    // Confirmed-only account address (Workstream A rule, Workstream E):
+    // Confirmed-only account address:
     // the provisioning summary reports an address ONLY for `confirmed`
     // / `payment_ready`. A `prepared` build carries an *expected*
     // address, not an account — it is never shown as if it were one.
@@ -5972,7 +5971,7 @@
     }
 
     // One line per readiness condition from the full `paymentReadiness`
-    // object (Workstream D's 10-condition model), each with its live
+    // object (the 10-condition model), each with its live
     // state — so the user sees WHICH conditions hold, not just the
     // missing ones. Absent object (older API) renders nothing.
     function readinessDetailHtml(w) {
@@ -6394,7 +6393,7 @@
     /* =========================================================================
        2. SHARED DATA MODELS (EXACT VALUES & 64-HEX HASHES PRESERVED)
        ========================================================================= */
-    // NOTE (Workstream C): the demo provider catalog (topProvidersData /
+    // NOTE: the demo provider catalog (topProvidersData /
     // discoveryData) was removed. All provider surfaces now render from the
     // live registry (GET /api/services). The historical settlement archive
     // below (realTransactionsData) is real Testnet data and stays.
@@ -8025,7 +8024,7 @@
     }
 
     /* =========================================================================
-       REAL x402 PAY FLOW (Workstream C)
+       REAL x402 PAY FLOW
 
        The website never signs or submits a payment itself. It asks the
        pairing server (POST /api/x402/access) to run the agent payment
@@ -8106,7 +8105,7 @@
         openModalHtml('Pay with x402 — ' + svc.name, '<p>Agent wallet is ' + escapeHtml(wallet.status) + '. Resume it on the My Agents page first. No payment attempted.</p>', 'NOT PAID');
         return;
       }
-      // Pre-check 1b: the wallet's own readiness verdict (Workstream B
+      // Pre-check 1b: the wallet's own readiness verdict (backend
       // fields, when the backend provides them). paymentReady === false
       // refuses with the missing prerequisites from
       // paymentReadinessMissing; an absent field changes nothing — the
@@ -8934,8 +8933,8 @@
           : w.status === 'recovery_required' ? '<span class="badge-failed">RECOVERY REQUIRED</span>'
           : '<span class="badge-inconclusive">' + escapeHtml(String(w.status).toUpperCase()) + '</span>';
         const canControl = w.status !== 'revoked' && w.status !== 'recovery_required';
-        // The account address is shown ONLY when confirmed (Workstream A
-        // rule): `confirmedAccountAddress` reads the provisioning
+        // The account address is shown ONLY when confirmed:
+        // `confirmedAccountAddress` reads the provisioning
         // summary, which reports an address only for `confirmed` /
         // `payment_ready`. A prepared build's expected address is never
         // shown as an account.
@@ -9964,7 +9963,7 @@
       if (statusEl) statusEl.textContent = wallets.length + ' agent wallet' + (wallets.length === 1 ? '' : 's') + ' for owner ' + owner.account + '. Balances are read live from the chain per wallet (GET /api/wallet/balance); when the read fails the balance shows Not available, never a stored or placeholder value.';
       mount.innerHTML = wallets.map(w => {
         // Faucet / funding links use the CONFIRMED account address only
-        // (Workstream A rule) — a prepared build's expected address is
+        // — a prepared build's expected address is
         // never shown as an account, and never linked to the faucet.
         const confirmedAddress = confirmedAccountAddress(w);
         const funding = confirmedAddress
