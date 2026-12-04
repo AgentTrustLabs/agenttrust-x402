@@ -671,6 +671,7 @@ export function createWalletConnection(opts = {}) {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({
+        agentId: wallet.agentId,
         challengeId: challengeRes.body.challengeId,
         walletAddress: wallet.account,
         signature,

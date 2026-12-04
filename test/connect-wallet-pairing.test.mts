@@ -841,6 +841,133 @@ test('40. a signature from another key submitted to pair is rejected', async () 
   }
 });
 
+// ── 7. standalone ownership check: purpose + agent binding ───────────────
+// The standalone check answers only for the flow that issued the
+// challenge. A re-authentication challenge, or a challenge issued for
+// another agent, must not verify here — the same binding the pairing
+// path enforces. A refused check never consumes the challenge.
+
+test('41. a re-auth challenge does not verify as ownership', async () => {
+  const s = await startSessionServer();
+  try {
+    const paired = await pairOverHttp(s.port, s.signerKey, '1004');
+    eq(paired.status, 200, 'paired');
+    const ch = await api(s.port, '/api/reauth/challenge', { agentId: '1004' });
+    eq(ch.status, 200, 're-auth challenge status');
+    const sig = await signMessage(AccountAddress.fromBase58(SENDER), ch.json.message, s.signerKey.signer as never);
+    const ver = await api(s.port, '/api/verify', {
+      challengeId: ch.json.challengeId,
+      walletAddress: SENDER,
+      signature: sig,
+    });
+    eq(ver.status, 422, 'verify refused');
+    eq(ver.json.error, 'wrong_challenge_purpose', 'reason');
+    // The refused check did not burn the challenge: the same signature
+    // still re-authenticates.
+    const reauth = await api(s.port, '/api/reauth', {
+      agentId: '1004',
+      challengeId: ch.json.challengeId,
+      walletAddress: SENDER,
+      signature: sig,
+    });
+    eq(reauth.status, 200, 're-auth still works');
+    eq(reauth.json.ok, true, 'session issued');
+  } finally {
+    await s.close();
+  }
+});
+
+test('42. a challenge for another agent does not verify for this agent', async () => {
+  const s = await startSessionServer();
+  try {
+    const ch = await api(s.port, '/api/challenge', { agentId: '1005' });
+    eq(ch.status, 200, 'challenge status');
+    const sig = await signMessage(AccountAddress.fromBase58(SENDER), ch.json.message, s.signerKey.signer as never);
+    const wrong = await api(s.port, '/api/verify', {
+      agentId: '1004',
+      challengeId: ch.json.challengeId,
+      walletAddress: SENDER,
+      signature: sig,
+    });
+    eq(wrong.status, 422, 'verify refused');
+    eq(wrong.json.error, 'challenge_agent_mismatch', 'reason');
+    const right = await api(s.port, '/api/verify', {
+      agentId: '1005',
+      challengeId: ch.json.challengeId,
+      walletAddress: SENDER,
+      signature: sig,
+    });
+    eq(right.status, 200, 'correct agent verifies');
+    eq(right.json.ok, true, 'verified');
+    eq(right.json.verified, true, 'verified flag');
+    // The check never consumes the challenge: the pairing still goes through.
+    const pair = await api(s.port, '/api/pair', {
+      agentId: '1005',
+      challengeId: ch.json.challengeId,
+      walletAddress: SENDER,
+      signature: sig,
+    });
+    eq(pair.status, 200, 'correct agent pairs');
+    eq(pair.json.ok, true, 'paired');
+  } finally {
+    await s.close();
+  }
+});
+
+test('43. a pairing challenge verifies without an agent in the request', async () => {
+  const s = await startSessionServer();
+  try {
+    const ch = await api(s.port, '/api/challenge', { agentId: '1004' });
+    eq(ch.status, 200, 'challenge status');
+    const sig = await signMessage(AccountAddress.fromBase58(SENDER), ch.json.message, s.signerKey.signer as never);
+    const ver = await api(s.port, '/api/verify', {
+      challengeId: ch.json.challengeId,
+      walletAddress: SENDER,
+      signature: sig,
+    });
+    eq(ver.status, 200, 'verify status');
+    eq(ver.json.ok, true, 'verified');
+    eq(ver.json.verified, true, 'verified flag');
+  } finally {
+    await s.close();
+  }
+});
+
+test('44. an unknown challenge is refused with 404', async () => {
+  const s = await startSessionServer();
+  try {
+    const r = await api(s.port, '/api/verify', {
+      agentId: '1004',
+      challengeId: 'd'.repeat(64),
+      walletAddress: SENDER,
+      signature: {},
+    });
+    eq(r.status, 404, 'not found');
+    eq(r.json.error, 'unknown challenge', 'reason');
+  } finally {
+    await s.close();
+  }
+});
+
+test('45. a signature from another key is rejected', async () => {
+  const s = await startSessionServer();
+  try {
+    const ch = await api(s.port, '/api/challenge', { agentId: '1004' });
+    eq(ch.status, 200, 'challenge status');
+    const sig = await signMessage(AccountAddress.fromBase58(SENDER), ch.json.message, s.otherKey.signer as never);
+    const r = await api(s.port, '/api/verify', {
+      agentId: '1004',
+      challengeId: ch.json.challengeId,
+      walletAddress: SENDER,
+      signature: sig,
+    });
+    eq(r.status, 422, 'verify refused');
+    eq(r.json.error, 'invalid_signature', 'reason');
+  } finally {
+    await s.close();
+  }
+});
+
 // ── runner ───────────────────────────────────────────────────────────────────
 let failed = 0;
 for (const [name, fn] of tests) {
