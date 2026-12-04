@@ -32,7 +32,7 @@
  * appears in output or in an error.
  *
  * Run as the pairing service user only:
- *   sudo -n -u agenttrust-pairing bash -c 'set -a; source <env file>; set +a; exec <tsx> scripts/rotate-vault-passphrase.mts --confirm --wallet-db <path>'
+ *   sudo -n -u agenttrust-pairing <tsx> scripts/rotate-vault-passphrase.mts --confirm --env-file <env file> --wallet-db <path>
  * The wallets database path is required: pass `--wallet-db <path>` or
  * set `AGENTTRUST_WALLET_DB`. There is no guessed default.
  */
