@@ -73,11 +73,12 @@
  *                                loopback http://127.0.0.1:<port> and
  *                                http://localhost:<port>.
  *   AGENTTRUST_OWNER_PRIMARY_ACCOUNT
- *                                default OWNER_PRIMARY_WALLET (3o2g…) — the
- *                                owner primary account shown by the page.
+ *                                the owner primary account shown by the page.
  *                                Display/role value only; authorization
  *                                always uses the pairing record's wallet
- *                                address.
+ *                                address. When unset, /api/config reports
+ *                                no owner (null, fail closed) instead of
+ *                                a static default.
  *   AGENTTRUST_VAULT_DIR         default <repo>/agent-vault — the encrypted
  *                                key vault root (0700). Never a shared or
  *                                world-readable directory.
@@ -402,15 +403,32 @@ async function main(): Promise<void> {
   };
   const verifyAgentIdentity = createAgentIdentityVerifier({ discoverAgent });
 
+  // The configured owner for the default agent: the operator-supplied
+  // env value, or nothing — never a static default. An empty value
+  // reports null in /api/config (fail closed) instead of naming
+  // another account as the owner.
+  const configuredOwner = (process.env.AGENTTRUST_OWNER_PRIMARY_ACCOUNT ?? '').trim();
+
   const handler = createPairingHandler(
     {
       store,
       session,
       sessions: stores.sessions,
-      config: { network: NETWORK, defaultAgentId: DEFAULT_AGENT_ID, host: HOST, port: PORT, genesisHash: TESTNET_GENESIS_HASH, ownerPrimaryAccount: (process.env.AGENTTRUST_OWNER_PRIMARY_ACCOUNT ?? '').trim() || OWNER_PRIMARY_WALLET },
+      config: { network: NETWORK, defaultAgentId: DEFAULT_AGENT_ID, host: HOST, port: PORT, genesisHash: TESTNET_GENESIS_HASH, ownerPrimaryAccount: configuredOwner || undefined, provisioningAuthorizer: configuredOwner || undefined },
       getAccountInfo: (address) => accountProvider.getAccountInfo(address, NETWORK),
       verifyAgentIdentity,
       resolveAgentOwner: (agentId, network) => resolveRegistryOwner(discoverAgent, agentId, network),
+      // Per-agent authorizer resolution for GET /api/config?agentId=:
+      // the authorizer for a token is its registry owner, resolved
+      // live from the same `agent_of` record the discovery endpoint
+      // reads. The default agent answers from the configured owner;
+      // any other token resolves here, fail-closed (null) when the
+      // registry cannot name an owner for it.
+      resolveProvisioningAuthorizer: async (agentId) => {
+        if (agentId === DEFAULT_AGENT_ID) return configuredOwner || null;
+        const resolved = await resolveRegistryOwner(discoverAgent, agentId, NETWORK);
+        return resolved.ok ? resolved.ownerAccount : null;
+      },
       permissions,
       ownerAuthorizations: stores.ownerAuthorizations,
       a2aTasks,

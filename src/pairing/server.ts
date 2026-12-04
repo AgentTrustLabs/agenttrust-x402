@@ -46,12 +46,25 @@ export interface PairingServerConfig {
   /** Full genesis hash for the configured network. */
   genesisHash?: string;
   /**
-   * Owner primary account shown by the page (role summary, passport).
-   * Defaults to `OWNER_PRIMARY_WALLET`; the wiring layer may override
-   * it from the environment. It is a display/role value only —
-   * authorization always uses the pairing record's wallet address.
+   * Owner account shown by the page (role summary, passport). The
+   * wiring layer supplies the registry-resolved owner for the
+   * configured agent; when it is absent the value is unresolved
+   * (null in /api/config) rather than a static default. It is a
+   * display/role value only — authorization always uses the pairing
+   * record's wallet address.
    */
   ownerPrimaryAccount?: string;
+  /**
+   * Provisioning authorizer (delegate / operator) for the configured
+   * agent: the registry owner for that agent's token, resolved per
+   * token by the launcher from verified agent identity — never a
+   * global constant and never a default. It names the same account
+   * as the registry owner for the token (and the same account as
+   * `ownerPrimaryAccount` for the configured agent). When absent
+   * the config reports null and the page leaves the delegate
+   * unresolved (fail closed) rather than guessing an authorizer.
+   */
+  provisioningAuthorizer?: string;
 }
 
 /** Provisioning challenges issued by the wallet routes (short-lived, single-use). */
@@ -75,6 +88,14 @@ export interface PairingServerDeps {
   getAccountInfo: (address: string) => Promise<AccountInfo | null>;
   /** CIS-8004 identity + Agent Card verification. */
   verifyAgentIdentity: (agentId: string, network: string) => Promise<AgentIdentityVerification>;
+  /**
+   * Resolve the provisioning authorizer (registry owner) for one
+   * agent token id. The production launcher wires the registry
+   * resolver; when absent, GET /api/config answers a non-default
+   * `agentId` with a null authorizer (fail closed) instead of
+   * reporting the default agent's authorizer for another token.
+   */
+  resolveProvisioningAuthorizer?: (agentId: string) => Promise<string | null>;
   /**
    * Registry owner resolution for one agent (the same `agent_of`
    * record the identity verifier checks). Optional; when absent,
@@ -263,6 +284,37 @@ function publicSession(session: SessionRecord, nowSec: number) {
   };
 }
 
+/**
+ * Rebuild the in-memory session view from the durable pairing store.
+ *
+ * The durable store is authoritative for pairing state; the in-memory
+ * view is a single-wallet mirror of it. Called at startup (the wiring
+ * layer) and by GET /api/status when the view is empty, so a restart —
+ * or any path that never touched the view — never reports "disconnected"
+ * while an ACTIVE pairing exists for the configured agent.
+ *
+ * A view already paired to the same pairing is left alone (idempotent);
+ * a view paired to a different pairing is never overwritten — the most
+ * recent pairing action owns the view, and only an explicit unlink or
+ * disconnect clears it. Returns false when there is no ACTIVE pairing
+ * for (agentId, network) or the view cannot take it (wrong network).
+ */
+export function restoreSessionFromPairingStore(
+  store: PairingStore,
+  session: WalletSession,
+  agentId: string,
+  network: string,
+): boolean {
+  const pairing = store.findPaired(agentId, network);
+  if (!pairing) return false;
+  const current = session.snapshot();
+  if (current.agentPaired && current.pairingId === pairing.id) return true;
+  if (current.agentPaired) return false;
+  if (!session.connect(pairing.walletAddress, network).ok) return false;
+  session.markOwnershipVerified();
+  return session.markAgentPaired(pairing.id, pairing.agentId, pairing.walletAddress);
+}
+
 /** Resolve the signing context for a session id (per-session registry, else the single context). */
 function agentWalletContextFor(
   deps: PairingServerDeps,
@@ -417,11 +469,28 @@ function createApiHandler(deps: PairingServerDeps) {
     const method = req.method ?? 'GET';
 
     if (method === 'GET' && url === '/api/config') {
+      // Per-agent resolution: a caller asking for another token gets
+      // that token's registry owner as the authorizer (and owner),
+      // never the default agent's. Without a resolver, or when the
+      // resolution fails, the answer is null for that agent — fail
+      // closed, never the wrong agent's authorizer.
+      const query = new URL(req.url ?? '/', 'http://x').searchParams;
+      const requestedAgent = query.get('agentId');
+      let ownerPrimaryAccount = config.ownerPrimaryAccount ?? null;
+      let provisioningAuthorizer = config.provisioningAuthorizer ?? null;
+      if (requestedAgent !== null && requestedAgent !== config.defaultAgentId) {
+        const resolved = deps.resolveProvisioningAuthorizer
+          ? await deps.resolveProvisioningAuthorizer(requestedAgent).catch(() => null)
+          : null;
+        ownerPrimaryAccount = resolved;
+        provisioningAuthorizer = resolved;
+      }
       json(res, 200, {
         ok: true,
         network: config.network,
         defaultAgentId: config.defaultAgentId,
-        ownerPrimaryAccount: config.ownerPrimaryAccount ?? OWNER_PRIMARY_WALLET,
+        ownerPrimaryAccount,
+        provisioningAuthorizer,
         nodeConfigured: true,
         registryConfigured: true,
       });
@@ -578,7 +647,26 @@ function createApiHandler(deps: PairingServerDeps) {
     }
 
     if (method === 'GET' && url === '/api/status') {
-      json(res, 200, { ok: true, session: session.snapshot() });
+      // The durable store is authoritative: rebuild an empty view from it
+      // before answering, so a restart never reports "disconnected" while
+      // an ACTIVE pairing exists for the configured agent.
+      if (!session.snapshot().agentPaired) {
+        restoreSessionFromPairingStore(store, session, config.defaultAgentId, config.network);
+      }
+      // The in-memory view forgets grants on restart: a durable
+      // permission still exists in the store, so report it from the
+      // store instead of the empty view. A permission is keyed by the
+      // provisioning authorizer, not by the pairing signer, so the
+      // lookup is by (agent, network) over the durable rows — any live
+      // (enabled, not revoked) grant for this agent counts.
+      const snap = session.snapshot();
+      let permissionGranted = snap.permissionGranted;
+      if (!permissionGranted && snap.agentPaired && snap.agentId !== null && deps.permissions) {
+        permissionGranted = deps.permissions.listPermissions().some(
+          (p) => p.agentId === snap.agentId && p.network === config.network && p.enabled && !p.revoked,
+        );
+      }
+      json(res, 200, { ok: true, session: { ...snap, permissionGranted } });
       return;
     }
 
@@ -641,6 +729,12 @@ function createApiHandler(deps: PairingServerDeps) {
         json(res, 422, { ok: false, error: result.reason ?? 'verification_failed' });
         return;
       }
+      // Ownership is now proven for this address: reflect it in the
+      // session view unless a pairing is already recorded — a verified
+      // pairing must never be dropped by a later verification.
+      if (!session.snapshot().agentPaired) {
+        if (session.connect(walletAddress, config.network).ok) session.markOwnershipVerified();
+      }
       json(res, 200, { ok: true, verified: true });
       return;
     }
@@ -674,6 +768,18 @@ function createApiHandler(deps: PairingServerDeps) {
         const status = result.reason === 'already_paired' || result.reason === 'agent_rejected' ? 409 : 422;
         json(res, status, { ok: false, error: result.reason });
         return;
+      }
+      // A successful pairing is verified ownership bound to a trusted
+      // agent: the session view must reflect it, or /api/status reports
+      // a pairing that exists as "disconnected". The pairing itself has
+      // already succeeded — a view failure here is logged, never fatal.
+      if (session.connect(result.pairing.walletAddress, config.network).ok) {
+        session.markOwnershipVerified();
+        if (!session.markAgentPaired(result.pairing.id, agentId, result.pairing.walletAddress)) {
+          console.error(`session view population failed for pairing ${result.pairing.id}`);
+        }
+      } else {
+        console.error(`session view population failed for pairing ${result.pairing.id}`);
       }
       // A successful pairing is a session a signing context can bind to:
       // build it now so the agent-wallet routes work before the first
