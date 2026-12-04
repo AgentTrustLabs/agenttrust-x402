@@ -26,7 +26,7 @@ import { PairingStore, verifyOwnership, type AgentIdentityVerification } from '.
 import type { SessionManager, SessionRecord } from './sessions.js';
 import { createWalletChallenge } from './agenticWallet.js';
 import { microCcdToCcd } from '../payments/x402.js';
-import { OWNER_PRIMARY_WALLET, agreedPayToProblem } from '../core/walletRoles.js';
+import { agreedPayToProblem } from '../core/walletRoles.js';
 import { WalletSkills } from './walletSkills.js';
 import { WalletSession } from './walletSession.js';
 import type { OwnerAuthorizationRow } from './ownerAuthorization.js';
@@ -533,7 +533,7 @@ function createApiHandler(deps: PairingServerDeps) {
         json(res, 502, { ok: false, error: 'registry_unavailable', reason: resolution.reason });
         return;
       }
-      const operatorGrantor = config.ownerPrimaryAccount ?? OWNER_PRIMARY_WALLET;
+      const operatorGrantor = config.ownerPrimaryAccount ?? null;
       let wallet: import('./walletStore.js').WalletRecord | null = null;
       let walletReason: string | null = null;
       if (!deps.walletManager) {
@@ -559,6 +559,7 @@ function createApiHandler(deps: PairingServerDeps) {
       else if (!walletForRegistryOwner) mismatches.push(`wallet record for agent ${agentId} is keyed to grantor ${wallet.ownerWalletAddress}, not registry owner ${resolution.ownerAccount} — paid skills stay disabled on the A2A server`);
       if (!payment) mismatches.push(`no payment requirement (${paymentReason ?? 'unknown'})`);
       else if (!payToAgreed) mismatches.push(`payment payTo ${payment.payTo} is not the agreed provider recipient`);
+      if (operatorGrantor === null) mismatches.push('operator grantor is not configured (AGENTTRUST_OWNER_PRIMARY_ACCOUNT is empty) — the grantor for this agent is unknown');
       json(res, 200, {
         ok: true,
         agentId,

@@ -129,6 +129,7 @@ async function buildServer(opts: {
   x402?: boolean;
   payTo?: string;
   pair?: boolean;
+  omitOwnerPrimaryAccount?: boolean;
 }): Promise<ServerHandle> {
   const pairing = new PairingStore({ now: () => NOW_MS });
   if (opts.pair) {
@@ -148,7 +149,11 @@ async function buildServer(opts: {
   const deps: Parameters<typeof createPairingHandler>[0] = {
     store: pairing,
     session: new WalletSession(),
-    config: { network: CAIP2, defaultAgentId: '1004' },
+    config: {
+      network: CAIP2,
+      defaultAgentId: '1004',
+      ...(opts.omitOwnerPrimaryAccount ? {} : { ownerPrimaryAccount: GRANTOR }),
+    },
     getAccountInfo: async () => null,
     verifyAgentIdentity: async () => ({ trusted: true, verdict: 'TRUSTED' }),
     ...(opts.resolveAgentOwner !== null && opts.resolveAgentOwner !== undefined
@@ -324,6 +329,26 @@ test('08. a payTo that is not the agreed recipient is flagged', async () => {
     eq(r.json.payment.payTo, GRANTOR, 'payTo as configured');
     eq(r.json.paidReady, false, 'paid not ready');
     ok(r.json.mismatches.some((m: string) => m.includes(GRANTOR)), 'mismatch names the payTo');
+  } finally {
+    await h.close();
+  }
+});
+
+test('09. an unconfigured grantor is reported as null with a mismatch, never a fallback owner', async () => {
+  const h = await buildServer({
+    resolveAgentOwner: registryOk(),
+    walletResult: { ok: true, wallet: walletRecord(OWNER) },
+    omitOwnerPrimaryAccount: true,
+  });
+  try {
+    const r = await api(h.port, '/api/agent');
+    eq(r.status, 200, 'status');
+    eq(r.json.roles.operatorGrantor, null, 'no grantor invented');
+    ok(
+      r.json.mismatches.some((m: string) => m.includes('not configured')),
+      'mismatch names the missing configuration',
+    );
+    ok(!JSON.stringify(r.json).includes(GRANTOR), 'no fallback owner served');
   } finally {
     await h.close();
   }
