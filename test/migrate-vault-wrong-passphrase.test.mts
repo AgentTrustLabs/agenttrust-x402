@@ -13,8 +13,10 @@
  *   (c) correct test passphrase still works after the rejections;
  *   (d) fixture data/state intact after rejections (file list + sha256 before/after).
  * Plus:
- *   (e) empty-at-seal behavior: the module layer seals with an empty
- *       passphrase (scrypt accepts empty input) — recorded, not assumed;
+ *   (e) empty-at-seal behavior: the module layer REFUSES an empty
+ *       passphrase at sealVaultEntry (and therefore at
+ *       migratePlaintextKeyFile); a file sealed with a non-empty
+ *       passphrase still opens — recorded, not assumed;
  *   (f) real migration CLI on /tmp fixtures: exit codes for correct /
  *       wrong / empty / unset passphrase acquisition (a full exit-0 run
  *       is impossible with fixtures by design — the script pins the
@@ -192,45 +194,43 @@ test('01. wrong + empty passphrase rejected, correct still works, fixtures intac
   }
 });
 
-test('02. empty-at-seal behavior: module layer seals with an empty passphrase', () => {
+test('02. empty-at-seal refused at the module layer, existing files still open', () => {
   const key = genKey();
   const EMPTY = Buffer.alloc(0);
   const PASS = randomBytes(24);
   try {
-    // migratePlaintextKeyFile performs no passphrase-length check and
-    // passes the passphrase straight to sealVaultEntry -> scrypt, which
-    // accepts empty input. If this ever throws, the behavior changed
-    // and this test fails loudly instead of silently passing.
-    let sealedEmpty;
+    // sealVaultEntry refuses an empty passphrase (same code as the other
+    // seal validation failures); migratePlaintextKeyFile inherits the
+    // refusal because it seals through sealVaultEntry.
+    throwsCode(
+      () => sealVaultEntry({ privateKeySeed: Buffer.from(key.derB64, 'base64').subarray(-32), publicKeyHex: key.pubHex, passphrase: EMPTY }),
+      'vault_migration_refused',
+      'sealVaultEntry with empty passphrase',
+    );
+    throwsCode(
+      () => migratePlaintextKeyFile({ keyFileContent: key.content, passphrase: EMPTY, confirm: true }),
+      'vault_migration_refused',
+      'migratePlaintextKeyFile with empty passphrase',
+    );
+    // Compatibility: a file sealed with a non-empty passphrase still opens
+    // with it and still refuses the empty passphrase as an opener.
+    const sealed = migratePlaintextKeyFile({ keyFileContent: key.content, passphrase: PASS, confirm: true });
+    const opened = openVaultEntry(sealed, PASS);
     try {
-      sealedEmpty = migratePlaintextKeyFile({ keyFileContent: key.content, passphrase: EMPTY, confirm: true });
-    } catch (e) {
-      throw new Error(`empty-at-seal REFUTED: migrate with empty passphrase threw: ${(e as Error).message}`);
-    }
-    const opened = openVaultEntry(sealedEmpty, EMPTY);
-    try {
-      eq(opened.publicKeyHex, key.pubHex, 'empty-sealed vault opens with the empty passphrase');
+      eq(opened.publicKeyHex, key.pubHex, 'pre-existing sealed file still opens with its passphrase');
     } finally {
       wipeBytes(opened.privateKeySeed);
     }
-    throwsCode(() => openVaultEntry(sealedEmpty, PASS), 'vault_decrypt_failed', 'empty-sealed vault rejects a non-empty passphrase');
-    const seed = Buffer.from(key.derB64, 'base64').subarray(-32);
-    const sealedDirect = sealVaultEntry({ privateKeySeed: seed, publicKeyHex: key.pubHex, passphrase: EMPTY });
-    const openedDirect = openVaultEntry(sealedDirect, EMPTY);
-    try {
-      eq(openedDirect.publicKeyHex, key.pubHex, 'sealVaultEntry with empty passphrase round-trips on empty');
-    } finally {
-      wipeBytes(openedDirect.privateKeySeed);
-    }
-    // Sharp edge: with no sealed file yet, unlock() has nothing to check
-    // against, so an empty passphrase is accepted and would seal the
-    // first file with it. The CLI guards this at acquisition (test 03);
-    // the module layer does not.
-    const root = mkdtempSync(join(tmpdir(), 'wrongpass-empty-'));
+    throwsCode(() => openVaultEntry(sealed, EMPTY), 'vault_decrypt_failed', 'sealed file refuses empty passphrase as opener');
+    // Sharp edge (unchanged): with no sealed file yet, unlock() has nothing
+    // to check against, so an empty passphrase is still accepted there —
+    // but any subsequent seal under it is now refused, so no file can be
+    // sealed with an empty passphrase through the store either.
+    const root = mkdtempSync(join(tmpdir(), 'vault-empty-unlock-'));
     try {
       const store = new VaultKeyStore(root);
       store.unlock(EMPTY);
-      eq(store.isUnlocked(), true, 'store unlock accepts empty passphrase while no sealed file exists yet');
+      eq(store.isUnlocked(), true, 'unlock with empty passphrase on an empty vault dir is still accepted (nothing to check)');
       store.lock();
     } finally {
       rmSync(root, { recursive: true, force: true });

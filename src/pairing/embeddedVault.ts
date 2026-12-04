@@ -164,6 +164,9 @@ export function sealVaultEntry(args: {
   if (args.privateKeySeed.length !== 32) {
     throw vaultError('vault_migration_refused', 'seed must be 32 bytes');
   }
+  if (args.passphrase.length === 0) {
+    throw vaultError('vault_migration_refused', 'passphrase must not be empty');
+  }
   checkPublicKeyHex(args.publicKeyHex);
   const derivedPub = ed25519PublicKeyHexFromSeed(args.privateKeySeed);
   if (derivedPub.toLowerCase() !== args.publicKeyHex.toLowerCase()) {
