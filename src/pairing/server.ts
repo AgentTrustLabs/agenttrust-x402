@@ -26,7 +26,7 @@ import { PairingStore, verifyOwnership, type AgentIdentityVerification } from '.
 import type { SessionManager, SessionRecord } from './sessions.js';
 import { createWalletChallenge } from './agenticWallet.js';
 import { microCcdToCcd } from '../payments/x402.js';
-import { OWNER_PRIMARY_WALLET } from '../core/walletRoles.js';
+import { OWNER_PRIMARY_WALLET, agreedPayToProblem } from '../core/walletRoles.js';
 import { WalletSkills } from './walletSkills.js';
 import { WalletSession } from './walletSession.js';
 import type { ConcordiumWalletProvider } from './walletConnector.js';
@@ -74,6 +74,22 @@ export interface PairingServerDeps {
   getAccountInfo: (address: string) => Promise<AccountInfo | null>;
   /** CIS-8004 identity + Agent Card verification. */
   verifyAgentIdentity: (agentId: string, network: string) => Promise<AgentIdentityVerification>;
+  /**
+   * Registry owner resolution for one agent (the same `agent_of`
+   * record the identity verifier checks). Optional; when absent,
+   * GET /api/agent fails closed with `discovery_unavailable`. The
+   * launcher wires it from the registry client; tests inject a
+   * fixture. It never returns a guessed owner: an unreachable
+   * registry, a missing record, or a non-active record is
+   * `{ ok: false, reason }`.
+   */
+  resolveAgentOwner?: (
+    agentId: string,
+    network: string,
+  ) => Promise<
+    | { ok: true; ownerAccount: string; agentWallet: string | null; status: string | null }
+    | { ok: false; reason: string }
+  >;
   /** Permission manager. Optional; when absent, permission routes fail closed. */
   permissions?: import('./permissions.js').PermissionManager;
   /** Agentic wallet manager. Optional; when absent, wallet routes fail closed. */
@@ -388,6 +404,107 @@ function createApiHandler(deps: PairingServerDeps) {
         ownerPrimaryAccount: config.ownerPrimaryAccount ?? OWNER_PRIMARY_WALLET,
         nodeConfigured: true,
         registryConfigured: true,
+      });
+      return;
+    }
+
+    // ── Agent discovery (read-only) ──────────────────────────────────
+    // Resolve the configured default agent from verified sources and
+    // report every identity fact with its source. No configured value
+    // is ever presented as verified, and no mismatch is silently
+    // papered over with a fallback wallet:
+    //   registry  → owner account, agent wallet, record status
+    //               (CIS-8004 `agent_of`, via resolveAgentOwner)
+    //   wallet DB → provisioned sender account, status, funding
+    //               (agent_wallets via walletManager.findByAgent)
+    //   state DB  → pairing state for (agent, network)
+    //   x402      → live payment requirement (payTo / amount / feePayer)
+    // A registry that cannot be read is a 502 with the reason, never a
+    // served guess; a missing or ambiguous wallet record is reported
+    // as null with its reason, never resolved to another wallet. The
+    // paid-readiness flag mirrors the A2A server's own gate: a wallet
+    // record exists for the REGISTRY owner (not merely for the agent)
+    // and the configured payTo is the agreed recipient.
+    if (method === 'GET' && url === '/api/agent') {
+      const agentId = config.defaultAgentId;
+      const network = config.network;
+      const resolveOwner = deps.resolveAgentOwner;
+      if (!resolveOwner) {
+        json(res, 503, { ok: false, error: 'discovery_unavailable' });
+        return;
+      }
+      let resolution: Awaited<ReturnType<typeof resolveOwner>>;
+      try {
+        resolution = await resolveOwner(agentId, network);
+      } catch (e) {
+        json(res, 502, { ok: false, error: 'registry_unavailable', reason: (e as Error)?.message ?? 'registry lookup failed' });
+        return;
+      }
+      if (!resolution.ok) {
+        json(res, 502, { ok: false, error: 'registry_unavailable', reason: resolution.reason });
+        return;
+      }
+      const operatorGrantor = config.ownerPrimaryAccount ?? OWNER_PRIMARY_WALLET;
+      let wallet: import('./walletStore.js').WalletRecord | null = null;
+      let walletReason: string | null = null;
+      if (!deps.walletManager) {
+        walletReason = 'wallet_manager_unavailable';
+      } else {
+        const found = deps.walletManager.findByAgent(agentId, network);
+        if (found.ok) wallet = found.wallet;
+        else walletReason = found.reason;
+      }
+      const paired = store.findPaired(agentId, network) ?? null;
+      let payment: { payTo: string; amountMicroCcd: string; feePayer: string | null } | null = null;
+      let paymentReason: string | null = null;
+      if (!deps.x402) {
+        paymentReason = 'x402_unavailable';
+      } else {
+        payment = readPaymentRequirement(deps.x402.provider.challenge());
+        if (!payment) paymentReason = 'requirement_unreadable';
+      }
+      const walletForRegistryOwner = wallet !== null && wallet.ownerWalletAddress === resolution.ownerAccount;
+      const payToAgreed = payment !== null && agreedPayToProblem(payment.payTo) === null;
+      const mismatches: string[] = [];
+      if (!wallet) mismatches.push(`no wallet record for agent ${agentId} (${walletReason ?? 'unknown'})`);
+      else if (!walletForRegistryOwner) mismatches.push(`wallet record for agent ${agentId} is keyed to grantor ${wallet.ownerWalletAddress}, not registry owner ${resolution.ownerAccount} — paid skills stay disabled on the A2A server`);
+      if (!payment) mismatches.push(`no payment requirement (${paymentReason ?? 'unknown'})`);
+      else if (!payToAgreed) mismatches.push(`payment payTo ${payment.payTo} is not the agreed provider recipient`);
+      json(res, 200, {
+        ok: true,
+        agentId,
+        network,
+        sources: {
+          agentId: 'server config (AGENTTRUST_PAIRING_AGENT_ID, default 1004)',
+          registry: 'registry agent_of (CIS-8004) via resolveAgentOwner',
+          wallet: 'wallets.db agent_wallets via walletManager.findByAgent',
+          pairing: 'state DB pairings via store.findPaired',
+          payment: 'live x402 requirement via provider.challenge()',
+        },
+        registry: { ownerAccount: resolution.ownerAccount, agentWallet: resolution.agentWallet, status: resolution.status },
+        wallet: wallet
+          ? {
+              walletId: wallet.walletId,
+              accountAddress: wallet.accountAddress,
+              status: wallet.status,
+              fundingStatus: wallet.fundingStatus,
+              ownerWalletAddress: wallet.ownerWalletAddress,
+            }
+          : null,
+        walletReason,
+        walletForRegistryOwner,
+        pairing: paired ? { pairingId: paired.id, state: paired.state, walletAddress: paired.walletAddress } : null,
+        payment,
+        paymentReason,
+        roles: {
+          owner: resolution.ownerAccount,
+          operatorGrantor,
+          sender: wallet?.accountAddress ?? null,
+          sponsorFeePayer: payment?.feePayer ?? null,
+          payTo: payment?.payTo ?? null,
+        },
+        paidReady: walletForRegistryOwner && payToAgreed,
+        mismatches,
       });
       return;
     }
@@ -1499,6 +1616,29 @@ function accountBalanceMicroCcd(info: AccountInfo): string | null {
     return null;
   };
   return unwrap(amount);
+}
+
+/**
+ * Read the payment routing out of a live x402 challenge body, or null
+ * when the shape is unreadable. A null here is reported as
+ * `requirement_unreadable`, never patched up with a configured
+ * address: the requirement is the live source of payTo / amount /
+ * feePayer, and an unreadable one carries no routing fact at all.
+ */
+function readPaymentRequirement(challenge: unknown): { payTo: string; amountMicroCcd: string; feePayer: string | null } | null {
+  if (!challenge || typeof challenge !== 'object') return null;
+  const accepts = (challenge as Record<string, unknown>)['accepts'];
+  if (!Array.isArray(accepts) || accepts.length === 0) return null;
+  const first = accepts[0];
+  if (!first || typeof first !== 'object') return null;
+  const entry = first as Record<string, unknown>;
+  const payTo = entry['payTo'];
+  const amount = entry['amount'];
+  if (typeof payTo !== 'string' || payTo.length === 0) return null;
+  if (typeof amount !== 'string' || !/^\d+$/.test(amount)) return null;
+  const extra = entry['extra'];
+  const feePayer = extra && typeof extra === 'object' ? (extra as Record<string, unknown>)['feePayer'] : null;
+  return { payTo, amountMicroCcd: amount, feePayer: typeof feePayer === 'string' ? feePayer : null };
 }
 
 /** Serialise a wallet record for the wire: BigInt → decimal string. */

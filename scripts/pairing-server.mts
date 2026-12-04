@@ -114,7 +114,7 @@ import { extname, join, normalize } from 'node:path';
 import { TESTNET } from '../src/core/types.js';
 import { createPersistentStores, resolveStateDbPath } from '../src/pairing/persistentStores.js';
 import { TESTNET_GENESIS_HASH, WalletSession } from '../src/pairing/walletSession.js';
-import { createAgentIdentityVerifier } from '../src/pairing/agentTrust.js';
+import { createAgentIdentityVerifier, resolveRegistryOwner } from '../src/pairing/agentTrust.js';
 import { AgenticWalletManager } from '../src/pairing/agenticWallet.js';
 import { WalletStore } from '../src/pairing/walletStore.js';
 import { VaultKeyStore } from '../src/pairing/embeddedVault.js';
@@ -391,12 +391,14 @@ async function main(): Promise<void> {
   await accountProvider.verifyNode();
 
   const registry = new AgentRegistryMcp(REGISTRY_URL, NETWORK === TESTNET.caip2 ? 'testnet' : 'mainnet');
-  const verifyAgentIdentity = createAgentIdentityVerifier({
-    discoverAgent: async (_network, tokenId) => {
-      const record = await registry.callToolRaw<Record<string, unknown>>('agent_of', { token_id: tokenId });
-      return { agents: [record] };
-    },
-  });
+  // One registry read path for both the pairing verifier and the
+  // discovery endpoint: the same `agent_of` record answers both, so
+  // the two can never disagree about who owns the configured agent.
+  const discoverAgent = async (_network: string, tokenId: number): Promise<unknown> => {
+    const record = await registry.callToolRaw<Record<string, unknown>>('agent_of', { token_id: tokenId });
+    return { agents: [record] };
+  };
+  const verifyAgentIdentity = createAgentIdentityVerifier({ discoverAgent });
 
   const handler = createPairingHandler(
     {
@@ -406,6 +408,7 @@ async function main(): Promise<void> {
       config: { network: NETWORK, defaultAgentId: DEFAULT_AGENT_ID, host: HOST, port: PORT, genesisHash: TESTNET_GENESIS_HASH, ownerPrimaryAccount: (process.env.AGENTTRUST_OWNER_PRIMARY_ACCOUNT ?? '').trim() || OWNER_PRIMARY_WALLET },
       getAccountInfo: (address) => accountProvider.getAccountInfo(address, NETWORK),
       verifyAgentIdentity,
+      resolveAgentOwner: (agentId, network) => resolveRegistryOwner(discoverAgent, agentId, network),
       permissions,
       a2aTasks,
       walletManager,
