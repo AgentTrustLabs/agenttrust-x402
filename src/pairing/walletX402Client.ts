@@ -304,14 +304,14 @@ export class AgentWalletX402Client {
     }
     const wallet = status.data as {
       lifecycle: string;
-      onChainAccount: boolean;
+      accountAddressPresent: boolean;
       locallyProvisionedOnly: boolean;
       ownerWalletAddress: string;
     };
-    if (wallet.lifecycle !== 'active' || !wallet.onChainAccount || wallet.locallyProvisionedOnly) {
+    if (wallet.lifecycle !== 'active' || !wallet.accountAddressPresent || wallet.locallyProvisionedOnly) {
       return {
         status: 402,
-        body: { error: 'wallet_not_funded', lifecycle: wallet.lifecycle, onChainAccount: wallet.onChainAccount },
+        body: { error: 'wallet_not_funded', lifecycle: wallet.lifecycle, accountAddressPresent: wallet.accountAddressPresent },
         reason: 'unpaid',
       };
     }

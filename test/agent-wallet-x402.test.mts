@@ -328,7 +328,7 @@ test('10. unfunded (locally provisioned only) wallet is rejected', async () => {
   const outcome = await s.client.requestAccess(s.provider, ctx());
   eq(outcome.status, 402, '402');
   eq(bodyOf(outcome).error, 'wallet_not_funded', 'code');
-  eq(bodyOf(outcome).onChainAccount, false, 'on-chain flag');
+  eq(bodyOf(outcome).accountAddressPresent, false, 'stored-address flag');
 });
 
 // ── 5. permissions ──────────────────────────────────────────────────────────
