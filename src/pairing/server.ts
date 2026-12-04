@@ -481,23 +481,26 @@ function createApiHandler(deps: PairingServerDeps) {
       // not verify here. Same order as the pairing fast path below, and
       // before any node lookup or signature verification. A refused
       // challenge is not consumed, so it stays usable for the flow it
-      // was issued for. The agent is bound when the caller states one;
-      // a request without one keeps the earlier behaviour (purpose
-      // binding only) so older callers keep working.
+      // was issued for. The agent is always bound: the only supported
+      // caller (web wallet-connect) always states one, and a pairing
+      // challenge cannot be issued without one, so a request without
+      // an agentId has no legitimate sender.
       if (challenge.purpose !== 'pairing') {
         json(res, 422, { ok: false, error: 'wrong_challenge_purpose' });
         return;
       }
       const agentId = body?.['agentId'];
-      if (agentId !== undefined) {
-        if (typeof agentId !== 'string' || agentId.length < 1 || agentId.length > 64) {
-          json(res, 400, { ok: false, error: 'invalid agentId' });
-          return;
-        }
-        if (challenge.agentId !== agentId) {
-          json(res, 422, { ok: false, error: 'challenge_agent_mismatch' });
-          return;
-        }
+      if (agentId === undefined || agentId === null) {
+        json(res, 400, { ok: false, error: 'missing agentId' });
+        return;
+      }
+      if (typeof agentId !== 'string' || agentId.length < 1 || agentId.length > 64) {
+        json(res, 400, { ok: false, error: 'invalid agentId' });
+        return;
+      }
+      if (challenge.agentId !== agentId) {
+        json(res, 422, { ok: false, error: 'challenge_agent_mismatch' });
+        return;
       }
       const signature = body?.['signature'];
       if (signature === undefined || signature === null) {

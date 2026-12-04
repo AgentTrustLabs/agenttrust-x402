@@ -487,6 +487,7 @@ test('29. server: connect→verify→pair→unlink→disconnect over loopback', 
 
     const sig = await signMessage(AccountAddress.fromBase58(SENDER), ch.json.message, signer as never);
     const ver = await api(h.port, '/api/verify', {
+      agentId: '1004',
       challengeId: ch.json.challengeId,
       walletAddress: SENDER,
       signature: sig,
@@ -914,7 +915,7 @@ test('42. a challenge for another agent does not verify for this agent', async (
   }
 });
 
-test('43. a pairing challenge verifies without an agent in the request', async () => {
+test('43. a pairing challenge does not verify without an agent in the request', async () => {
   const s = await startSessionServer();
   try {
     const ch = await api(s.port, '/api/challenge', { agentId: '1004' });
@@ -925,9 +926,19 @@ test('43. a pairing challenge verifies without an agent in the request', async (
       walletAddress: SENDER,
       signature: sig,
     });
-    eq(ver.status, 200, 'verify status');
-    eq(ver.json.ok, true, 'verified');
-    eq(ver.json.verified, true, 'verified flag');
+    eq(ver.status, 400, 'verify refused');
+    eq(ver.json.error, 'missing agentId', 'reason');
+    // The refused check did not burn the challenge: the same signature
+    // still verifies with the agent stated.
+    const withAgent = await api(s.port, '/api/verify', {
+      agentId: '1004',
+      challengeId: ch.json.challengeId,
+      walletAddress: SENDER,
+      signature: sig,
+    });
+    eq(withAgent.status, 200, 'verify status with agent');
+    eq(withAgent.json.ok, true, 'verified with agent');
+    eq(withAgent.json.verified, true, 'verified flag');
   } finally {
     await s.close();
   }
