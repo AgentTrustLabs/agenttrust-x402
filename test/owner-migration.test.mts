@@ -21,13 +21,17 @@
  *      and the old owner fails it with `owner_mismatch`, while the
  *      control agent still accepts its own owner; the owner grant
  *      store and the authorize route agree.
+ *   7. Wallet-record gate: the exact-triple lookup the A2A launcher
+ *      uses misses for the new owner before migration and hits the
+ *      same active sender row after; a dry-run leaves every database
+ *      file byte-identical.
  *
  * Run: node node_modules/tsx/dist/cli.mjs test/owner-migration.test.mts
  */
 
 import { eq, ok, ROOT } from './helpers.mjs';
 import { createHash, generateKeyPairSync, sign as edSign } from 'node:crypto';
-import { existsSync, mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { spawn } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -1425,6 +1429,62 @@ test('33. rollback refuses a post-migration holder grant with zero writes, and s
     }
   } finally {
     cleanup(g);
+  }
+});
+
+// ── 9. wallet-record gate (exact-triple lookup) and dry-run identity ───
+
+test('34. exact-triple wallet lookup misses for the new owner before migration and hits after; the sender row is preserved, never revoked', async () => {
+  const f = buildFixtures();
+  try {
+    // The A2A launcher gates paid skills on this exact lookup:
+    // walletStore.find(owner, agentId, network). Before migration it
+    // must miss for the registry owner; after migration it must hit
+    // the same wallet row, still active, same sender.
+    const pre = new WalletStore({ path: f.walletPath });
+    try {
+      eq(pre.find(NEW_OWNER, '1004', NETWORK), null, 'no wallet row for the new owner before migration');
+      const preOld = pre.find(OLD_OWNER, '1004', NETWORK);
+      ok(preOld !== null, 'wallet row for the old owner exists before migration');
+      eq(preOld!.walletId, 'w_10d170ca7938666a2fcf26e4', 'old-owner row is the expected wallet');
+      eq(preOld!.accountAddress, SENDER_1004, 'old-owner row names the expected sender');
+      eq(preOld!.status, 'active', 'old-owner row is active before migration');
+    } finally {
+      pre.close();
+    }
+    const r = await runOwnerMigration(baseOpts(f, 'apply'));
+    eq(r.outcome, 'applied', 'apply outcome');
+    const post = new WalletStore({ path: f.walletPath });
+    try {
+      const postNew = post.find(NEW_OWNER, '1004', NETWORK);
+      ok(postNew !== null, 'wallet row for the new owner exists after migration');
+      eq(postNew!.walletId, 'w_10d170ca7938666a2fcf26e4', 'same wallet id after migration');
+      eq(postNew!.accountAddress, SENDER_1004, 'same sender after migration');
+      eq(postNew!.status, 'active', 'row still active after migration, never revoked');
+      eq(postNew!.fundingStatus, 'funded', 'funding unchanged after migration');
+      eq(post.find(OLD_OWNER, '1004', NETWORK), null, 'no wallet row for the old owner after migration');
+      const control = post.find(OLD_OWNER, '1500', NETWORK);
+      ok(control !== null, 'control agent row untouched');
+      eq(control!.accountAddress, SENDER_1500, 'control agent sender unchanged');
+    } finally {
+      post.close();
+    }
+  } finally {
+    cleanup(f);
+  }
+});
+
+test('35. dry-run leaves every database file byte-identical', async () => {
+  const f = buildFixtures();
+  try {
+    const sha = (p: string) => createHash('sha256').update(readFileSync(p)).digest('hex');
+    const before = [f.statePath, f.walletPath, f.provPath].map(sha);
+    const r = await runOwnerMigration(baseOpts(f, 'dry-run'));
+    eq(r.outcome, 'planned', 'dry-run outcome');
+    const after = [f.statePath, f.walletPath, f.provPath].map(sha);
+    eq(JSON.stringify(after), JSON.stringify(before), 'dry-run changed no database file');
+  } finally {
+    cleanup(f);
   }
 });
 

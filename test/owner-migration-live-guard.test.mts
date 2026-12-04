@@ -17,6 +17,11 @@
  *      pin applies; a wrong hash, a hash from changed data, or a
  *      wrong pin refuses before any write.
  *   5. Rollback needs a fresh dry-run hash, not the pre-apply one.
+ *   6. The guard covers every live state directory on the host
+ *      (staging included), and a path that reaches a live file
+ *      through a symlink, a symlinked parent, or a hard link is
+ *      still a live path: matching is by canonical path and by
+ *      device + inode, never by environment name or flag.
  *
  * Every fixture lives under a fresh temp dir. A live path appears
  * only as a string the guard refuses: no live database is ever
@@ -27,7 +32,7 @@
 
 import { eq, ok, ROOT } from './helpers.mjs';
 import { createHash } from 'node:crypto';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { linkSync, mkdtempSync, rmSync, symlinkSync } from 'node:fs';
 import { spawn } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -641,6 +646,101 @@ test('16. CLI scratch apply with a wrong confirmation exits 1 and writes nothing
   } finally {
     await registry.close();
     cleanup(f);
+  }
+});
+
+// ── 8. staging directory and link bypasses ─────────────────────────────────
+
+test('17. the staging state directory is a live path in every mode', async () => {
+  // Predicate first: before the fix this line fails and the test never
+  // opens a live database at all.
+  ok(isLivePath('/home/ubuntu/agenttrust-d1d3-staging/state/e2e.sqlite'), 'staging state DB is live');
+  ok(isLivePath('/home/ubuntu/agenttrust-d1d3-staging/state/wallets.db'), 'staging wallet DB is live');
+  ok(isLivePath('/home/ubuntu/agenttrust-d1d3-staging/state/'), 'staging state dir itself is live');
+  const f = buildFixtures();
+  try {
+    for (const mode of ['dry-run', 'apply', 'rollback'] as const) {
+      await expectRefusal(`staging state path (${mode})`, () => runOwnerMigration({
+        ...baseOpts(f, mode),
+        stateDbPath: '/home/ubuntu/agenttrust-d1d3-staging/state/e2e.sqlite',
+      }), 'live_path_refused');
+      await expectRefusal(`staging wallet path (${mode})`, () => runOwnerMigration({
+        ...baseOpts(f, mode),
+        walletDbPath: '/home/ubuntu/agenttrust-d1d3-staging/state/wallets.db',
+      }), 'live_path_refused');
+    }
+  } finally {
+    cleanup(f);
+  }
+});
+
+test('18. a symlink pointing into a live directory is a live path', async () => {
+  const f = buildFixtures();
+  const linkPath = join(f.dir, 'linked-e2e.sqlite');
+  symlinkSync('/home/ubuntu/agenttrust-d1d3-staging/state/e2e.sqlite', linkPath);
+  try {
+    // Predicate first: before the fix this line fails and the test never
+    // opens the linked database.
+    ok(isLivePath(linkPath), 'symlink to the staging state DB is live');
+    await expectRefusal('symlinked live state path (dry-run)', () => runOwnerMigration({
+      ...baseOpts(f, 'dry-run'),
+      stateDbPath: linkPath,
+    }), 'live_path_refused');
+  } finally {
+    cleanup(f);
+  }
+});
+
+test('19. a hard link to a live database file is a live path', async () => {
+  const f = buildFixtures();
+  const linkPath = join(f.dir, 'hardlinked-e2e.sqlite');
+  // Same inode as the live file, non-live lexical path: only the
+  // data-identity check can catch this. No data is copied or written.
+  linkSync('/home/ubuntu/agenttrust-d1d3-staging/state/e2e.sqlite', linkPath);
+  try {
+    // Predicate first: before the fix this line fails and the test never
+    // opens the linked database.
+    ok(isLivePath(linkPath), 'hard link to the staging state DB is live');
+    await expectRefusal('hardlinked live state path (dry-run)', () => runOwnerMigration({
+      ...baseOpts(f, 'dry-run'),
+      stateDbPath: linkPath,
+    }), 'live_path_refused');
+  } finally {
+    cleanup(f);
+  }
+});
+
+test('20. CLI refuses a staging path, and a symlinked staging path', async () => {
+  const args = ['--agent-id', '1004', '--from', OLD_OWNER,
+    '--state-db', '/home/ubuntu/agenttrust-d1d3-staging/state/e2e.sqlite',
+    '--wallet-db', '/home/ubuntu/agenttrust-d1d3-staging/state/wallets.db'];
+  const bare = await runCli([...args, '--dry-run']);
+  eq(bare.status, 1, 'CLI dry-run on a staging path exits 1');
+  ok(bare.stderr.includes('live_path_refused'), 'CLI staging dry-run names the refusal');
+  const f = buildFixtures();
+  try {
+    const linkPath = join(f.dir, 'linked-state.sqlite');
+    symlinkSync('/home/ubuntu/agenttrust-d1d3-staging/state/e2e.sqlite', linkPath);
+    const linked = await runCli(['--agent-id', '1004', '--from', OLD_OWNER,
+      '--state-db', linkPath, '--wallet-db', f.walletPath, '--dry-run']);
+    eq(linked.status, 1, 'CLI dry-run on a symlinked staging path exits 1');
+    ok(linked.stderr.includes('live_path_refused'), 'CLI symlinked dry-run names the refusal');
+  } finally {
+    cleanup(f);
+  }
+});
+
+test('21. a live path spelled through a symlinked parent is live', async () => {
+  // A directory symlink over the staging parent: the lexical path never
+  // mentions the guard directory, but the resolved path does.
+  const dir = mkdtempSync(join(tmpdir(), 'owner-migration-guard-link-'));
+  const parentLink = join(dir, 'staging-link');
+  symlinkSync('/home/ubuntu/agenttrust-d1d3-staging', parentLink);
+  try {
+    ok(isLivePath(join(parentLink, 'state', 'e2e.sqlite')), 'path through a symlinked parent is live');
+    ok(!isLivePath(join(dir, 'unrelated.sqlite')), 'a non-live file next to the link is not live');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
   }
 });
 

@@ -79,8 +79,8 @@
  */
 
 import { createHash, randomBytes } from 'node:crypto';
-import { existsSync } from 'node:fs';
-import { resolve } from 'node:path';
+import { existsSync, lstatSync, readdirSync, readlinkSync, realpathSync, statSync } from 'node:fs';
+import { basename, dirname, join, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import {
   ensureOwnerAuthorizationSchema,
@@ -249,6 +249,28 @@ function maybeInjectFault(ctx: Ctx, phase: OwnerMigrationFaultPhase, partial: bo
  * guard. A resolved --state-db / --wallet-db / --provisioning-db
  * under any of these is a live path.
  *
+ * The list is explicit and complete for the deployments on this host:
+ * the d1d3 staging state directory, the e2e staging (production)
+ * state directory, the owner-private directory, and the hatch state
+ * directory. A future deployment directory is NOT covered until it is
+ * added here — the guard can only protect paths it knows, so adding a
+ * new live state directory without adding it to this list fails open
+ * for that directory.
+ *
+ * Matching is by canonical path and by data identity, never by
+ * environment name or by a flag the operator could pass:
+ *
+ *   - Canonical path: symlinks are resolved (including a dangling
+ *     final link) and symlinked parents are resolved through the
+ *     longest existing ancestor, so a symlink, a `..` spelling, or a
+ *     symlinked parent directory pointing into a live directory is
+ *     still a live path. `resolve()` alone does none of this.
+ *   - Data identity: a hard link to a live database file has a
+ *     non-live lexical path but is the same file, so the guard also
+ *     compares device + inode against every file directly under a
+ *     live state directory. A scratch copy is a different inode and
+ *     is unaffected.
+ *
  * Live-execution guard, two stages, both refusing before any write:
  *
  * Stage 1 — before any database is opened or the registry is called:
@@ -277,15 +299,85 @@ function maybeInjectFault(ctx: Ctx, phase: OwnerMigrationFaultPhase, partial: bo
  * data), timestamps, random ids, and the other-agent guard counts
  * (asserted within the run, not part of the plan identity).
  */
-export const LIVE_PATH_GUARDS = [
+export const LIVE_PATH_GUARDS = Object.freeze([
+  '/home/ubuntu/agenttrust-d1d3-staging/state/',
   '/home/ubuntu/agenttrust-e2e-staging/state/',
   '/home/agenttrust-owner/',
   '/home/hatch/agenttrust-state/',
-];
+]);
 
+/**
+ * Canonical form of a path for guard matching. Symlinks are resolved
+ * — the final component through a readlink loop, which also handles a
+ * dangling link whose target does not exist — and symlinked parents
+ * are resolved through the longest existing ancestor. Never throws
+ * for a missing path: it falls back to the lexical form.
+ */
+function canonicalPath(p: string): string {
+  let abs = resolve(p);
+  for (let depth = 0; depth < 16; depth++) {
+    let st;
+    try {
+      st = lstatSync(abs);
+    } catch {
+      break;
+    }
+    if (!st.isSymbolicLink()) break;
+    abs = resolve(dirname(abs), readlinkSync(abs));
+  }
+  let ancestor = abs;
+  const tail: string[] = [];
+  for (;;) {
+    try {
+      const real = realpathSync(ancestor);
+      return tail.length === 0 ? real : join(real, ...tail.reverse());
+    } catch {
+      const parent = dirname(ancestor);
+      if (parent === ancestor) return abs;
+      tail.push(basename(ancestor));
+      ancestor = parent;
+    }
+  }
+}
+
+/**
+ * True when the path names a live database (or a live state
+ * directory itself): the canonical path is under a guard directory,
+ * or the file is the same file — same device + inode — as a file
+ * directly under a guard directory (a hard link to a live database).
+ * A missing path is decided by the prefix check alone; unreadable
+ * guard directories are skipped, never fatal.
+ */
 export function isLivePath(p: string): boolean {
-  const abs = resolve(p);
-  return LIVE_PATH_GUARDS.some((g) => abs === g.slice(0, -1) || abs.startsWith(g));
+  const abs = canonicalPath(p);
+  for (const g of LIVE_PATH_GUARDS) {
+    const guard = `${canonicalPath(g)}/`;
+    if (abs === guard.slice(0, -1) || abs.startsWith(guard)) return true;
+  }
+  try {
+    const st = statSync(abs);
+    if (!st.isFile()) return false;
+    const identity = `${st.dev}:${st.ino}`;
+    for (const g of LIVE_PATH_GUARDS) {
+      let entries: string[];
+      try {
+        entries = readdirSync(g);
+      } catch {
+        continue;
+      }
+      for (const entry of entries) {
+        try {
+          const fst = statSync(join(g, entry));
+          if (fst.isFile() && `${fst.dev}:${fst.ino}` === identity) return true;
+        } catch {
+          /* ignore */
+        }
+      }
+    }
+  } catch {
+    /* missing path: the prefix check above already decided */
+  }
+  return false;
 }
 
 /** Version tag of the canonical plan-hash input. */
