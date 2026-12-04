@@ -30,6 +30,7 @@ import {
   type ConcordiumWalletProvider,
 } from '../src/pairing/walletConnector.js';
 import { createPairingHandler } from '../src/pairing/server.js';
+import { SessionManager } from '../src/pairing/sessions.js';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 
@@ -547,6 +548,296 @@ test('30. server: invalid address, unknown challenge, and bad input are rejected
     eq(notFound.status, 404, 'unknown route');
   } finally {
     await h.close();
+  }
+});
+
+// ── 6. challenge binding: agent + purpose ────────────────────────────────────
+// A pairing challenge is valid only for the agent and purpose it was issued
+// for. The store enforces the binding; the server enforces it again before
+// any node lookup, in the same order.
+
+test('31. a challenge issued for another agent cannot pair this agent', async () => {
+  const { signer, accountInfo } = await makeTestKey();
+  const store = new PairingStore({ now: () => 1_000_000_000_000 });
+  const c = store.issueChallenge('agent-1', CAIP2);
+  const sig = await signMessage(AccountAddress.fromBase58(SENDER), c.message, signer as never);
+  const wrong = await store.verifyAndPair({
+    agentId: 'agent-2',
+    walletAddress: SENDER,
+    challengeId: c.id,
+    signature: sig,
+    accountInfo: accountInfo as never,
+    network: CAIP2,
+    verifyAgentIdentity: async () => ({ trusted: true, verdict: 'TRUSTED' }),
+  });
+  eq(wrong.ok, false, 'reject');
+  eq((wrong as { reason?: string }).reason, 'challenge_agent_mismatch', 'reason');
+  // A rejected stage must not consume the challenge: the same signature
+  // still pairs the agent the challenge was issued for.
+  eq(store.getChallenge(c.id)?.used, false, 'challenge not consumed');
+  const right = await store.verifyAndPair({
+    agentId: 'agent-1',
+    walletAddress: SENDER,
+    challengeId: c.id,
+    signature: sig,
+    accountInfo: accountInfo as never,
+    network: CAIP2,
+    verifyAgentIdentity: async () => ({ trusted: true, verdict: 'TRUSTED' }),
+  });
+  eq(right.ok, true, 'correct agent pairs');
+});
+
+test('32. a re-auth challenge cannot create a pairing', async () => {
+  const { signer, accountInfo } = await makeTestKey();
+  const store = new PairingStore({ now: () => 1_000_000_000_000 });
+  const c = store.issueChallenge('agent-1', CAIP2, undefined, 'reauth');
+  ok(c.message.startsWith('AgentTrust re-authentication\n'), 're-auth message');
+  const sig = await signMessage(AccountAddress.fromBase58(SENDER), c.message, signer as never);
+  const r = await store.verifyAndPair({
+    agentId: 'agent-1',
+    walletAddress: SENDER,
+    challengeId: c.id,
+    signature: sig,
+    accountInfo: accountInfo as never,
+    network: CAIP2,
+    verifyAgentIdentity: async () => ({ trusted: true, verdict: 'TRUSTED' }),
+  });
+  eq(r.ok, false, 'reject');
+  eq((r as { reason?: string }).reason, 'wrong_challenge_purpose', 'reason');
+  eq(store.getChallenge(c.id)?.used, false, 'challenge not consumed');
+});
+
+test('33. a signature from another key is rejected', async () => {
+  const { accountInfo } = await makeTestKey();
+  const other = await makeTestKey();
+  const store = new PairingStore({ now: () => 1_000_000_000_000 });
+  const c = store.issueChallenge('agent-1', CAIP2);
+  const sig = await signMessage(AccountAddress.fromBase58(SENDER), c.message, other.signer as never);
+  const r = await store.verifyAndPair({
+    agentId: 'agent-1',
+    walletAddress: SENDER,
+    challengeId: c.id,
+    signature: sig,
+    accountInfo: accountInfo as never,
+    network: CAIP2,
+    verifyAgentIdentity: async () => ({ trusted: true, verdict: 'TRUSTED' }),
+  });
+  eq(r.ok, false, 'reject');
+  eq((r as { reason?: string }).reason, 'invalid_signature', 'reason');
+  eq(store.getChallenge(c.id)?.used, false, 'challenge not consumed');
+});
+
+test('34. an unknown challenge is rejected as unknown_challenge', async () => {
+  const store = new PairingStore({ now: () => 1_000_000_000_000 });
+  const r = await store.verifyAndPair({
+    agentId: 'agent-1',
+    walletAddress: SENDER,
+    challengeId: 'f'.repeat(64),
+    signature: {},
+    accountInfo: null,
+    network: CAIP2,
+    verifyAgentIdentity: async () => ({ trusted: true, verdict: 'TRUSTED' }),
+  });
+  eq(r.ok, false, 'reject');
+  eq((r as { reason?: string }).reason, 'unknown_challenge', 'reason');
+});
+
+test('35. parallel pairing attempts with one challenge issue exactly one pairing', async () => {
+  const { signer, accountInfo } = await makeTestKey();
+  const store = new PairingStore({ now: () => 1_000_000_000_000 });
+  const c = store.issueChallenge('agent-1', CAIP2);
+  const sig = await signMessage(AccountAddress.fromBase58(SENDER), c.message, signer as never);
+  const results = await Promise.all(
+    Array.from({ length: 8 }, () =>
+      store.verifyAndPair({
+        agentId: 'agent-1',
+        walletAddress: SENDER,
+        challengeId: c.id,
+        signature: sig,
+        accountInfo: accountInfo as never,
+        network: CAIP2,
+        verifyAgentIdentity: async () => ({ trusted: true, verdict: 'TRUSTED' }),
+      }),
+    ),
+  );
+  const winners = results.filter((r) => r.ok);
+  const losers = results.filter((r) => !r.ok && (r as { reason?: string }).reason === 'challenge_used');
+  eq(winners.length, 1, 'exactly one winner');
+  eq(losers.length, 7, 'the rest lose as challenge_used');
+  eq(
+    store.listPairings('agent-1').filter((p) => p.state === 'paired').length,
+    1,
+    'one pairing',
+  );
+});
+
+async function startSessionServer(): Promise<
+  ServerHandle & { store: PairingStore; signerKey: ReturnType<typeof makeTestKey>; otherKey: ReturnType<typeof makeTestKey> }
+> {
+  const clock = { ms: 1_000_000_000_000 };
+  const store = new PairingStore({ now: () => clock.ms });
+  const sessions = new SessionManager({ now: () => clock.ms, ttlSeconds: 3600 });
+  const signerKey = await makeTestKey();
+  // A second key for the same account: its signatures must not verify
+  // against the first key's account info.
+  const otherKey = await makeTestKey();
+  const server = createServer(
+    createPairingHandler({
+      store,
+      session: new WalletSession(),
+      sessions,
+      config: { network: CAIP2, defaultAgentId: '1004' },
+      getAccountInfo: async () => signerKey.accountInfo as never,
+      verifyAgentIdentity: async () => ({ trusted: true, verdict: 'TRUSTED' }),
+    }),
+  );
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
+  const port = (server.address() as AddressInfo).port;
+  return { port, close: () => new Promise<void>((r) => server.close(() => r())), store, signerKey, otherKey };
+}
+
+async function pairOverHttp(port: number, key: ReturnType<typeof makeTestKey>, agentId: string): Promise<{ status: number; json: any }> {
+  const ch = await api(port, '/api/challenge', { agentId });
+  eq(ch.status, 200, `challenge for ${agentId}`);
+  const sig = await signMessage(AccountAddress.fromBase58(SENDER), ch.json.message, key.signer as never);
+  return api(port, '/api/pair', {
+    agentId,
+    challengeId: ch.json.challengeId,
+    walletAddress: SENDER,
+    signature: sig,
+  });
+}
+
+async function getSession(port: number, token: string): Promise<{ status: number; json: any }> {
+  const res = await fetch(`http://127.0.0.1:${port}/api/session`, {
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  return { status: res.status, json: (await res.json().catch(() => null)) as any };
+}
+
+test('36. parallel pair requests with one challenge issue exactly one session', async () => {
+  const s = await startSessionServer();
+  try {
+    const ch = await api(s.port, '/api/challenge', { agentId: '1004' });
+    eq(ch.status, 200, 'challenge status');
+    const sig = await signMessage(AccountAddress.fromBase58(SENDER), ch.json.message, s.signerKey.signer as never);
+    const body = {
+      agentId: '1004',
+      challengeId: ch.json.challengeId,
+      walletAddress: SENDER,
+      signature: sig,
+    };
+    const results = await Promise.all(Array.from({ length: 8 }, () => api(s.port, '/api/pair', body)));
+    const winners = results.filter((r) => r.status === 200);
+    const losers = results.filter((r) => r.status === 422 && r.json.error === 'challenge_used');
+    eq(winners.length, 1, 'exactly one winner');
+    eq(losers.length, 7, 'the rest lose as challenge_used');
+    const winner = winners[0]!;
+    ok(winner.json.session?.id && winner.json.session?.secret, 'winner has a session');
+    const token = `${winner.json.session.id}.${winner.json.session.secret}`;
+    const sess = await getSession(s.port, token);
+    eq(sess.status, 200, 'winning session resolves');
+    eq(sess.json.session.agentId, '1004', 'winning session agent');
+    eq(
+      s.store.listPairings('1004').filter((p) => p.state === 'paired').length,
+      1,
+      'one pairing',
+    );
+  } finally {
+    await s.close();
+  }
+});
+
+test('37. a re-auth challenge submitted to pair is refused and stays usable for re-auth', async () => {
+  const s = await startSessionServer();
+  try {
+    const paired = await pairOverHttp(s.port, s.signerKey, '1004');
+    eq(paired.status, 200, 'paired');
+    const ch = await api(s.port, '/api/reauth/challenge', { agentId: '1004' });
+    eq(ch.status, 200, 're-auth challenge status');
+    const sig = await signMessage(AccountAddress.fromBase58(SENDER), ch.json.message, s.signerKey.signer as never);
+    const pair = await api(s.port, '/api/pair', {
+      agentId: '1004',
+      challengeId: ch.json.challengeId,
+      walletAddress: SENDER,
+      signature: sig,
+    });
+    eq(pair.status, 422, 'pair refused');
+    eq(pair.json.error, 'wrong_challenge_purpose', 'reason');
+    // The refused attempt did not burn the challenge: the same signature
+    // still re-authenticates.
+    const reauth = await api(s.port, '/api/reauth', {
+      agentId: '1004',
+      challengeId: ch.json.challengeId,
+      walletAddress: SENDER,
+      signature: sig,
+    });
+    eq(reauth.status, 200, 're-auth still works');
+    eq(reauth.json.ok, true, 'session issued');
+  } finally {
+    await s.close();
+  }
+});
+
+test('38. a challenge for another agent submitted to pair is refused and stays usable', async () => {
+  const s = await startSessionServer();
+  try {
+    const ch = await api(s.port, '/api/challenge', { agentId: '1005' });
+    eq(ch.status, 200, 'challenge status');
+    const sig = await signMessage(AccountAddress.fromBase58(SENDER), ch.json.message, s.signerKey.signer as never);
+    const wrong = await api(s.port, '/api/pair', {
+      agentId: '1004',
+      challengeId: ch.json.challengeId,
+      walletAddress: SENDER,
+      signature: sig,
+    });
+    eq(wrong.status, 422, 'pair refused');
+    eq(wrong.json.error, 'challenge_agent_mismatch', 'reason');
+    const right = await api(s.port, '/api/pair', {
+      agentId: '1005',
+      challengeId: ch.json.challengeId,
+      walletAddress: SENDER,
+      signature: sig,
+    });
+    eq(right.status, 200, 'correct agent pairs');
+    eq(right.json.ok, true, 'paired');
+  } finally {
+    await s.close();
+  }
+});
+
+test('39. an unknown challenge submitted to pair is refused with 404', async () => {
+  const s = await startSessionServer();
+  try {
+    const r = await api(s.port, '/api/pair', {
+      agentId: '1004',
+      challengeId: 'e'.repeat(64),
+      walletAddress: SENDER,
+      signature: {},
+    });
+    eq(r.status, 404, 'not found');
+    eq(r.json.error, 'unknown_challenge', 'reason');
+  } finally {
+    await s.close();
+  }
+});
+
+test('40. a signature from another key submitted to pair is rejected', async () => {
+  const s = await startSessionServer();
+  try {
+    const ch = await api(s.port, '/api/challenge', { agentId: '1004' });
+    eq(ch.status, 200, 'challenge status');
+    const sig = await signMessage(AccountAddress.fromBase58(SENDER), ch.json.message, s.otherKey.signer as never);
+    const r = await api(s.port, '/api/pair', {
+      agentId: '1004',
+      challengeId: ch.json.challengeId,
+      walletAddress: SENDER,
+      signature: sig,
+    });
+    eq(r.status, 422, 'pair refused');
+    eq(r.json.error, 'invalid_signature', 'reason');
+  } finally {
+    await s.close();
   }
 });
 

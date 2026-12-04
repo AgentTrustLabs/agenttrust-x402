@@ -310,9 +310,16 @@ export class PairingStore {
   /**
    * Verify ownership and create a `paired` record.
    *
-   * Order is load-bearing: challenge status → CIS-8004 identity → already-paired
+   * Order is load-bearing: challenge exists → challenge status → challenge
+   * purpose → challenge agent binding → CIS-8004 identity → already-paired
    * guard → ownership signature → single-use consume. A rejected stage must not
    * consume the challenge or advance the pairing.
+   *
+   * The challenge is valid only for the agent and purpose it was issued for:
+   * a challenge issued for another agent, or a re-auth challenge, is refused
+   * here — the same binding the re-authentication path enforces — so a
+   * signature collected for one agent or flow cannot create a pairing for
+   * another.
    */
   async verifyAndPair(args: {
     agentId: string;
@@ -325,11 +332,13 @@ export class PairingStore {
     isTrustedAgent?: (agentId: string, network: string) => Promise<boolean>;
     /** CIS-8004 identity + Agent Card verification. Fail-closed when absent. */
     verifyAgentIdentity?: (agentId: string, network: string) => Promise<AgentIdentityVerification>;
-  }): Promise<{ ok: true; pairing: PairingRecord } | { ok: false; reason: OwnershipVerification['reason'] | 'untrusted_agent' | 'agent_rejected' | 'already_paired' }> {
+  }): Promise<{ ok: true; pairing: PairingRecord } | { ok: false; reason: OwnershipVerification['reason'] | 'untrusted_agent' | 'agent_rejected' | 'already_paired' | 'unknown_challenge' | 'challenge_agent_mismatch' | 'wrong_challenge_purpose' }> {
     const c = this.challenges.get(args.challengeId);
-    if (!c) return { ok: false, reason: 'unknown_agent' };
+    if (!c) return { ok: false, reason: 'unknown_challenge' };
     const status = challengeStatus(c, args.network, Math.floor(this.now() / 1000));
     if (!status.ok) return { ok: false, reason: status.reason };
+    if (c.purpose !== 'pairing') return { ok: false, reason: 'wrong_challenge_purpose' };
+    if (c.agentId !== args.agentId) return { ok: false, reason: 'challenge_agent_mismatch' };
 
     let agentVerdict: 'TRUSTED' | 'REJECTED' | 'INCONCLUSIVE' | undefined;
     if (args.verifyAgentIdentity) {

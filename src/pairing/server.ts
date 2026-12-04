@@ -649,6 +649,22 @@ function createApiHandler(deps: PairingServerDeps) {
         json(res, 400, { ok: false, error: 'invalid agentId, challengeId, or walletAddress' });
         return;
       }
+      // Fast path before any node lookup or signature verification, in
+      // the same order the store enforces: challenge binding first. Only
+      // a live pairing challenge issued for this agent may pair it.
+      const presented = store.getChallenge(challengeId);
+      if (!presented) {
+        json(res, 404, { ok: false, error: 'unknown_challenge' });
+        return;
+      }
+      if (presented.purpose !== 'pairing') {
+        json(res, 422, { ok: false, error: 'wrong_challenge_purpose' });
+        return;
+      }
+      if (presented.agentId !== agentId) {
+        json(res, 422, { ok: false, error: 'challenge_agent_mismatch' });
+        return;
+      }
       let accountInfo: AccountInfo | null;
       try {
         accountInfo = await deps.getAccountInfo(walletAddress);
@@ -666,7 +682,12 @@ function createApiHandler(deps: PairingServerDeps) {
         verifyAgentIdentity: (a, n) => deps.verifyAgentIdentity(a, n),
       });
       if (!result.ok) {
-        const status = result.reason === 'already_paired' || result.reason === 'agent_rejected' ? 409 : 422;
+        const status =
+          result.reason === 'unknown_challenge'
+            ? 404
+            : result.reason === 'already_paired' || result.reason === 'agent_rejected'
+              ? 409
+              : 422;
         json(res, status, { ok: false, error: result.reason });
         return;
       }
