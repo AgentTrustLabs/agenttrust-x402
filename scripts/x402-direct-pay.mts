@@ -64,7 +64,12 @@ import {
 } from '../src/x402/directPaySettlement.js';
 
 const NETWORK = CCD_TESTNET_CAIP2;
-const OWNER = '3o2gp4jwrDA7ctB2pwp4dqXVuxqboEYVPAuyn2RnQUuVi9y2Zf';
+// Wallet-record owner key for agent 1004's provisioned wallet: after the
+// owner migration the registry owner (4dWn…) is the wallet record's
+// owner, so the record lookup below uses it to look the record up and to
+// present as its owner. This is live recorded state; against a record
+// that still names the previous owner the lookup fails closed.
+const OWNER = '4dWn8miA4PB7qE7mQpAPtG71JNWz5BBsNJPuq98znRF5evZg4d';
 const AGENT_ID = '1004';
 const SENDER = '32VsMpTYVive9NbxYWdZw8AE5YYxNbkxmXfqocvUJaU7XdDU2E';
 const RECIPIENT = '4dWn8miA4PB7qE7mQpAPtG71JNWz5BBsNJPuq98znRF5evZg4d';
@@ -132,6 +137,11 @@ async function main(): Promise<void> {
   const uid = typeof process.getuid === 'function' ? process.getuid() : -1;
   if (uid === 0) fail('refusing to run as root (uid 0)');
 
+  // The factory re-derives `<dir>/pairing-permissions.db` from a directory
+  // unless AGENTTRUST_STATE_DB names the file explicitly, so passing only
+  // the directory would silently open a different database than the one
+  // resolved above. Pin the resolved file explicitly before opening.
+  process.env.AGENTTRUST_STATE_DB = stateDbPath;
   const stateDir = dirname(stateDbPath);
   const stores = createPersistentStores(stateDir);
   const permissions = stores.permissions;
