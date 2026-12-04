@@ -92,6 +92,7 @@ export interface VaultFile {
 export const VAULT_ERROR_CODES = [
   'vault_locked',
   'vault_decrypt_failed',
+  'vault_empty_passphrase',
   'vault_no_staged_key',
   'vault_no_staged_rotation_key',
   'vault_migration_requires_confirmation',
@@ -397,12 +398,23 @@ export class VaultKeyStore implements WalletKeyStore {
     const candidate = Buffer.from(
       typeof passphrase === 'string' ? Buffer.from(passphrase, 'utf8') : passphrase,
     );
+    // An empty passphrase is refused outright: no caller passes one
+    // (the launcher, the unlock route, provisioning, migration, and
+    // rotation all require a non-empty passphrase first), and sealing
+    // under an empty passphrase is already refused, so an empty unlock
+    // could only leave the store unlocked under a passphrase that can
+    // never seal anything.
+    if (candidate.length === 0) {
+      wipeBytes(candidate);
+      throw vaultError('vault_empty_passphrase', 'passphrase must not be empty');
+    }
     // Validate before replacing anything: when sealed vault files exist,
     // the passphrase must open at least one of them, or the call refuses
     // without touching the current state. A wrong passphrase never
     // replaces a good one and never wipes staged keys or loaded signers.
     // With no sealed file yet there is nothing to check against, so any
-    // passphrase is accepted — provisioning seals the first file with it.
+    // non-empty passphrase is accepted — provisioning seals the first
+    // file with it.
     try {
       if (!this.passphraseOpensAnyVaultFile(candidate)) {
         throw vaultError('vault_decrypt_failed', 'passphrase does not open any sealed vault file');

@@ -159,10 +159,10 @@ test('01. wrong + empty passphrase rejected, correct still works, fixtures intac
       'vault_decrypt_failed',
       '(b) signOnce rejects empty passphrase',
     );
-    throwsCode(() => store.unlock(EMPTY), 'vault_decrypt_failed', '(b) store unlock rejects empty passphrase while locked');
+    throwsCode(() => store.unlock(EMPTY), 'vault_empty_passphrase', '(b) store unlock rejects empty passphrase while locked');
     eq(store.isUnlocked(), false, '(b) stays locked after empty unlock refusal');
     store.unlock(PASS);
-    throwsCode(() => store.unlock(EMPTY), 'vault_decrypt_failed', '(b) store unlock rejects empty passphrase while unlocked');
+    throwsCode(() => store.unlock(EMPTY), 'vault_empty_passphrase', '(b) store unlock rejects empty passphrase while unlocked');
     eq(store.isUnlocked(), true, '(b) still unlocked after empty unlock refusal');
 
     // (c) correct test passphrase still works after all rejections.
@@ -222,15 +222,24 @@ test('02. empty-at-seal refused at the module layer, existing files still open',
       wipeBytes(opened.privateKeySeed);
     }
     throwsCode(() => openVaultEntry(sealed, EMPTY), 'vault_decrypt_failed', 'sealed file refuses empty passphrase as opener');
-    // Sharp edge (unchanged): with no sealed file yet, unlock() has nothing
-    // to check against, so an empty passphrase is still accepted there —
-    // but any subsequent seal under it is now refused, so no file can be
-    // sealed with an empty passphrase through the store either.
+    // Empty passphrase is refused by unlock() itself, even with no
+    // sealed file yet: the refusal leaves the store locked with no
+    // state changed, and first provisioning still works afterwards
+    // under a non-empty passphrase.
     const root = mkdtempSync(join(tmpdir(), 'vault-empty-unlock-'));
     try {
       const store = new VaultKeyStore(root);
-      store.unlock(EMPTY);
-      eq(store.isUnlocked(), true, 'unlock with empty passphrase on an empty vault dir is still accepted (nothing to check)');
+      throwsCode(() => store.unlock(EMPTY), 'vault_empty_passphrase', 'unlock refuses empty passphrase on an empty vault dir');
+      eq(store.isUnlocked(), false, 'still locked after refused empty unlock');
+      throwsCode(() => store.unlock(''), 'vault_empty_passphrase', 'unlock refuses empty string passphrase too');
+      eq(store.isUnlocked(), false, 'still locked after refused empty string unlock');
+      eq(readdirSync(root).length, 0, 'no vault file created by the refusal');
+      store.unlock(PASS);
+      eq(store.isUnlocked(), true, 'non-empty passphrase still unlocks the empty vault dir');
+      store.stageNextKey(Buffer.from(key.derB64, 'base64').subarray(-32), key.pubHex);
+      store.ensure('w_first');
+      ok(store.load('w_first') !== null, 'first provisioning seals and loads under the non-empty passphrase');
+      eq(readdirSync(root).filter((n) => n.endsWith('.vault.json')).length, 1, 'exactly one vault file sealed');
       store.lock();
     } finally {
       rmSync(root, { recursive: true, force: true });

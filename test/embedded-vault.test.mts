@@ -410,14 +410,20 @@ test('18. unlock refuses a passphrase that opens no sealed file, state untouched
   }
 });
 
-test('19. unlock accepts any passphrase while no sealed file exists yet', () => {
+test('19. unlock accepts any non-empty passphrase while no sealed file exists yet, empty refused', () => {
   const root = tmpRoot();
   try {
     const store = new VaultKeyStore(root);
     const k = derivedKey();
     const pass = randomBytes(16);
     const other = randomBytes(16);
-    // Nothing sealed yet: nothing to check against.
+    // An empty passphrase is refused even with nothing sealed yet.
+    throwsCode(() => store.unlock(Buffer.alloc(0)), 'vault_empty_passphrase', 'empty buffer passphrase refused on empty dir');
+    eq(store.isUnlocked(), false, 'still locked after refused empty unlock');
+    throwsCode(() => store.unlock(''), 'vault_empty_passphrase', 'empty string passphrase refused on empty dir');
+    eq(store.isUnlocked(), false, 'still locked after refused empty string unlock');
+    // Nothing sealed yet: nothing to check against, any non-empty
+    // passphrase unlocks.
     store.unlock(pass);
     eq(store.isUnlocked(), true, 'unlocked with no files');
     store.stageNextKey(k.seed, k.publicKeyHex);
@@ -428,6 +434,8 @@ test('19. unlock accepts any passphrase while no sealed file exists yet', () => 
     ok(store.load('w_test') !== null, 'sealing passphrase re-opens the vault');
     throwsCode(() => store.unlock(other), 'vault_decrypt_failed', 'other passphrase refused once a file exists');
     eq(store.isUnlocked(), true, 'still unlocked after the refusal');
+    throwsCode(() => store.unlock(Buffer.alloc(0)), 'vault_empty_passphrase', 'empty passphrase refused once a file exists');
+    eq(store.isUnlocked(), true, 'still unlocked after refused empty unlock');
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
