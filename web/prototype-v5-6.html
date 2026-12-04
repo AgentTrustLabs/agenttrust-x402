@@ -2667,9 +2667,27 @@
       gap: 12px;
     }
 
+    /* Long values on the wallet card (Receive line, funding line) and
+       in the wallet-page identity panel (registry owner, wallet
+       address) wrap instead of overflowing their column. */
+    .agent-runtime-card > * {
+      min-width: 0;
+    }
+
+    .agent-runtime-card code,
+    #identity-panel code {
+      overflow-wrap: anywhere;
+      word-break: break-all;
+    }
+
+    #identity-roles > div,
+    #identity-gates > div {
+      overflow-wrap: anywhere;
+    }
+
     .runtime-pipeline-bar {
       display: grid;
-      grid-template-columns: repeat(3, 1fr);
+      grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
       gap: 8px;
       padding: 9px 11px;
       border-radius: var(--radius-xs);
@@ -2677,6 +2695,23 @@
       border: 1px solid var(--border-hairline);
       font-family: var(--font-mono);
       font-size: 11px;
+    }
+
+    /* Wallet card fields collapse by the card's own width, not the
+       viewport: auto-fit tracks are sized against the grid container,
+       so a narrow card (phone, desktop-mode WebView, zoomed text)
+       drops to one column even when the viewport is wider than the
+       768px media query below. Grid children shrink below their
+       content size and long values wrap instead of overflowing into
+       the next column. */
+    .runtime-pipeline-bar > * {
+      min-width: 0;
+      overflow-wrap: anywhere;
+    }
+
+    .runtime-pipeline-bar code {
+      overflow-wrap: anywhere;
+      word-break: break-all;
     }
 
     /* =====================================================================

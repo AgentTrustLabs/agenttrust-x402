@@ -101,6 +101,17 @@ function extractConstObject(name: string): unknown {
 }
 
 const READINESS_MISSING_PLAIN = extractConstObject('READINESS_MISSING_PLAIN') as Record<string, string>;
+
+// Extract one CSS rule block (selector + declarations) verbatim from
+// the page, for the layout assertions in test 28.
+function cssRule(selector: string): string {
+  const start = html.indexOf(selector + ' {');
+  ok(start >= 0, `CSS rule ${selector} exists`);
+  const end = html.indexOf('}', start);
+  ok(end > start, `CSS rule ${selector} closes`);
+  return html.slice(start, end + 1);
+}
+
 const TESTNET_NETWORK_LABELS = extractConstObject('TESTNET_NETWORK_LABELS') as Record<string, string>;
 
 // Detail-fetch stub for the enrichment tests: maps a paymentDigest to the
@@ -487,6 +498,30 @@ test('24. dashboard metrics come from the live list only; empty and error states
   notOk(/stat-value">\d/.test(dash), 'no hardcoded stat values in the dashboard markup');
 });
 
+test('28. wallet card fields collapse by card width and long values wrap', () => {
+  // The bar collapses on its own width: auto-fit tracks are sized
+  // against the grid container, so a narrow card on a wide-viewport
+  // phone drops to one column without depending on the viewport.
+  const barRule = cssRule('.runtime-pipeline-bar');
+  ok(barRule.includes('grid-template-columns: repeat(auto-fit, minmax(220px, 1fr))'), 'bar uses auto-fit minmax columns');
+  const barChildRule = cssRule('.runtime-pipeline-bar > *');
+  ok(barChildRule.includes('min-width: 0'), 'bar children may shrink below content size');
+  ok(barChildRule.includes('overflow-wrap: anywhere'), 'bar children wrap long values');
+  const barCodeRule = cssRule('.runtime-pipeline-bar code');
+  ok(barCodeRule.includes('overflow-wrap: anywhere'), 'bar code wraps');
+  ok(barCodeRule.includes('word-break: break-all'), 'bar code breaks long addresses');
+  // The existing viewport override stays as an additional layer.
+  ok(html.includes('@media (max-width: 768px)'), '768px override still present');
+  const mq = html.slice(html.indexOf('@media (max-width: 768px)'));
+  ok(mq.includes('.runtime-pipeline-bar,'), '768px override still collapses the bar');
+  // Long values on the card (Receive line, funding line) and in the
+  // wallet-page identity panel (registry owner, wallet address) wrap.
+  const cardCodeRule = cssRule('.agent-runtime-card code,\n    #identity-panel code');
+  ok(cardCodeRule.includes('overflow-wrap: anywhere'), 'card and identity-panel code wraps');
+  ok(cardCodeRule.includes('word-break: break-all'), 'card and identity-panel code breaks long addresses');
+  const rolesRule = cssRule('#identity-roles > div,\n    #identity-gates > div');
+  ok(rolesRule.includes('overflow-wrap: anywhere'), 'identity role/gate lines wrap');
+});
 // ═══ runner ═════════════════════════════════════════════════════════════
 
 let failed = 0;
