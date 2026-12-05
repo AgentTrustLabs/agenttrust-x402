@@ -674,7 +674,7 @@ const document = {
     for (const id of (__state.spanWallets || [])) {
       for (const attr of ['data-live-balance-for', 'data-live-balance-ccd-for']) {
         const k = '[' + attr + '="' + id + '"]';
-        if (!__spans[k]) __spans[k] = [{ textContent: '' }];
+        if (!__spans[k]) __spans[k] = [{ textContent: '', title: '', dataset: {}, setAttribute: function (a, v) { this[a] = v; }, removeAttribute: function (a) { delete this[a]; } }];
       }
     }
     if (!__spans[key]) __spans[key] = [];
@@ -692,28 +692,37 @@ async function walletApiJson(path) {
 }
 function __snapshot() {
   const out = {};
+  const titles = {};
+  const stale = {};
   for (const id of (__state.spanWallets || [])) {
     for (const attr of ['data-live-balance-for', 'data-live-balance-ccd-for']) {
       const k = '[' + attr + '="' + id + '"]';
       out[k] = (__spans[k] || []).map(s => s.textContent);
+      titles[k] = (__spans[k] || []).map(s => s.title || '');
+      stale[k] = (__spans[k] || []).map(s => !!(s.dataset && s.dataset.balanceStale === '1'));
     }
   }
-  return { spans: out };
+  return { spans: out, titles: titles, stale: stale, calls: __calls };
 }
 `,
       extractFunctionSource('fmtMicroCcd'),
       extractFunctionSource('fmtCcdBalance'),
+      'const BALANCE_FRESH_MS = 60000;',
+      'const lastGoodBalanceAt = {};',
+      extractFunctionSource('balanceSpanHasGoodValue'),
+      extractFunctionSource('markBalanceSpanStale'),
+      extractFunctionSource('clearBalanceSpanStale'),
       ('async ' + extractFunctionSource('refreshLiveBalances')),
     ],
     exports: ['refreshLiveBalances'],
     data: {},
-    free: ['document', 'CSS', 'walletApiJson', 'fmtMicroCcd', 'fmtCcdBalance'],
+    free: ['document', 'CSS', 'apiJsonTimeout', 'fmtMicroCcd', 'fmtCcdBalance', 'BALANCE_FRESH_MS', 'lastGoodBalanceAt', 'balanceSpanHasGoodValue', 'markBalanceSpanStale', 'clearBalanceSpanStale'],
   });
-  const run = async (wallets: unknown[], balanceTable: Record<string, unknown>, spanWallets: string[]) => {
+  const run = async (wallets: unknown[], balanceTable: Record<string, unknown>, spanWallets: string[], options?: { force?: boolean }) => {
     session.setState({ balanceTable, spanWallets });
-    await session.callAsync('refreshLiveBalances', [wallets]);
-    const snap = session.snapshot() as { spans: Record<string, string[]> };
-    return snap.spans;
+    await session.callAsync('refreshLiveBalances', options === undefined ? [wallets] : [wallets, options]);
+    const snap = session.snapshot() as { spans: Record<string, string[]>; titles: Record<string, string[]>; stale: Record<string, boolean[]>; calls: Record<string, number> };
+    return snap;
   };
   return { run };
 }
@@ -749,7 +758,7 @@ test('30. wallet list signature tracks record fields and the panel gate', () => 
   eq(page.walletListSignature([w], gateReady), page.walletListSignature([liveWallet1004()], gateReady), 'same record plus same gate shares a signature');
 });
 
-test('31. hero balance formats the live read and says Not available on failure', async () => {
+test('31. hero balance formats the live read; a failure names its cause only before any good value, and preserves the last good value after one', async () => {
   eq(page.fmtCcdBalance('18119.091738', '18119091738'), '18,119.09 CCD', 'live read formats to 2 decimals');
   eq(page.fmtCcdBalance(null, '18131047160'), '18,131.05 CCD', 'micro-only read derives CCD');
   eq(page.fmtCcdBalance('not-a-number', null), 'Not available', 'unparsable read is honest');
@@ -760,12 +769,31 @@ test('31. hero balance formats the live read and says Not available on failure',
   ok(card.includes('18,131,047,160 µCCD — funding observation from the wallet record, not a chain read'), 'µCCD line is labelled a funding observation');
   const h = makeBalanceHarness();
   const walletArg = [{ walletId: 'w_10d170ca7938666a2fcf26e4' }];
-  const okSpans = await h.run(walletArg, { 'w_10d170ca7938666a2fcf26e4': { status: 200, body: { ok: true, available: true, balanceMicroCcd: '18119091738', balanceCcd: '18119.091738' } } }, ['w_10d170ca7938666a2fcf26e4']);
-  eq(okSpans['[data-live-balance-ccd-for="w_10d170ca7938666a2fcf26e4"]'][0], '18,119.09 CCD', 'live read fills the hero CCD span');
-  eq(okSpans['[data-live-balance-for="w_10d170ca7938666a2fcf26e4"]'][0], '18,119,091,738 µCCD (18119.091738 CCD)', 'live read fills the legacy span');
-  const badSpans = await h.run(walletArg, { 'w_10d170ca7938666a2fcf26e4': { status: 503, body: null } }, ['w_10d170ca7938666a2fcf26e4']);
-  eq(badSpans['[data-live-balance-ccd-for="w_10d170ca7938666a2fcf26e4"]'][0], 'Not available', 'failed read shows Not available in the hero');
-  eq(badSpans['[data-live-balance-for="w_10d170ca7938666a2fcf26e4"]'][0], 'Not available', 'failed read shows Not available in the legacy span');
+  const okSnap = await h.run(walletArg, { 'w_10d170ca7938666a2fcf26e4': { status: 200, body: { ok: true, available: true, balanceMicroCcd: '18119091738', balanceCcd: '18119.091738' } } }, ['w_10d170ca7938666a2fcf26e4']);
+  eq(okSnap.spans['[data-live-balance-ccd-for="w_10d170ca7938666a2fcf26e4"]'][0], '18,119.09 CCD', 'live read fills the hero CCD span');
+  eq(okSnap.spans['[data-live-balance-for="w_10d170ca7938666a2fcf26e4"]'][0], '18,119,091,738 µCCD (18119.091738 CCD)', 'live read fills the legacy span');
+  eq(okSnap.calls['w_10d170ca7938666a2fcf26e4'], 1, 'a good read is not retried');
+  // A failed re-read after a good value never overwrites it — the
+  // number stays, the reason rides on the span as a stale marker.
+  // (The freshness skip would also spare this fetch; force it so
+  // the preserve path itself is exercised.)
+  const badSnap = await h.run(walletArg, { 'w_10d170ca7938666a2fcf26e4': { status: 503, body: null } }, ['w_10d170ca7938666a2fcf26e4'], { force: true });
+  eq(badSnap.calls['w_10d170ca7938666a2fcf26e4'], 5, 'a forced re-read fetches again (4 attempts on a retryable 503)');
+  eq(badSnap.spans['[data-live-balance-ccd-for="w_10d170ca7938666a2fcf26e4"]'][0], '18,119.09 CCD', 'a failed re-read keeps the last good hero value');
+  eq(badSnap.spans['[data-live-balance-for="w_10d170ca7938666a2fcf26e4"]'][0], '18,119,091,738 µCCD (18119.091738 CCD)', 'a failed re-read keeps the last good legacy value');
+  ok(badSnap.titles['[data-live-balance-ccd-for="w_10d170ca7938666a2fcf26e4"]'][0].includes('Not available — balance read failed (HTTP 503)'), 'the failure reason rides on the hero span title');
+  ok(badSnap.titles['[data-live-balance-ccd-for="w_10d170ca7938666a2fcf26e4"]'][0].includes('showing last good balance'), 'the title says the shown value is the last good one');
+  eq(badSnap.stale['[data-live-balance-ccd-for="w_10d170ca7938666a2fcf26e4"]'][0], true, 'the hero span is marked stale after a failed re-read');
+  // A later good read clears the marker and keeps the live value.
+  const goodAgain = await h.run(walletArg, { 'w_10d170ca7938666a2fcf26e4': { status: 200, body: { ok: true, available: true, balanceMicroCcd: '18119091738', balanceCcd: '18119.091738' } } }, ['w_10d170ca7938666a2fcf26e4'], { force: true });
+  eq(goodAgain.stale['[data-live-balance-ccd-for="w_10d170ca7938666a2fcf26e4"]'][0], false, 'a good read clears the stale marker');
+  eq(goodAgain.titles['[data-live-balance-ccd-for="w_10d170ca7938666a2fcf26e4"]'][0], '', 'a good read clears the stale title');
+  // Control: with no good value yet, the same failure still names
+  // its cause in the span, exactly as before.
+  const fresh = makeBalanceHarness();
+  const freshBad = await fresh.run(walletArg, { 'w_10d170ca7938666a2fcf26e4': { status: 503, body: null } }, ['w_10d170ca7938666a2fcf26e4']);
+  eq(freshBad.spans['[data-live-balance-ccd-for="w_10d170ca7938666a2fcf26e4"]'][0], 'Not available — balance read failed (HTTP 503)', 'a failed first read still names the HTTP failure in the hero');
+  eq(freshBad.spans['[data-live-balance-for="w_10d170ca7938666a2fcf26e4"]'][0], 'Not available — balance read failed (HTTP 503)', 'a failed first read still names the HTTP failure in the legacy span');
 });
 
 test('32. activity shows the real finalized payments, never a placeholder', () => {
@@ -857,6 +885,343 @@ test('36. wallet card styles: hero, orange Send, collapsible details, narrow act
   ok(narrow.includes('.wallet-actions'), 'actions collapse below 480px');
   ok(narrow.includes('grid-template-columns: 1fr'), 'actions stack to one column when narrow');
   ok(cssRule('.runtime-pipeline-bar').includes('grid-template-columns: repeat(auto-fit, minmax(220px, 1fr))'), 'diagnostic bar still collapses by card width');
+});
+
+test('37. balance, wallet list and wallet detail reads need no pairing session', async () => {
+  // The three public reads go through the session-free helper now:
+  // no session credential exists anywhere in the balance harness,
+  // yet the hero still fills — the read no longer needs a session.
+  const balances = extractFunctionSource('refreshLiveBalances');
+  ok(balances.includes("apiJsonTimeout('/api/wallet/balance?walletId="), 'balance read uses the session-free helper');
+  notOk(balances.includes('walletApiJson'), 'balance read no longer touches the session helper');
+  const wallets = extractFunctionSource('fetchOwnerWallets');
+  ok(wallets.includes("apiJsonTimeout('/api/wallets?owner="), 'wallet list read uses the session-free helper');
+  notOk(wallets.includes('walletApiJson'), 'wallet list read no longer touches the session helper');
+  const one = extractFunctionSource('fetchAgentWallet');
+  ok(one.includes("apiJsonTimeout('/api/wallet?walletId="), 'single wallet read uses the session-free helper');
+  notOk(one.includes('walletApiJson'), 'single wallet read no longer touches the session helper');
+  // The session helper itself is still reserved for the reads that
+  // genuinely need a session (A2A task history).
+  const a2a = extractFunctionSource('a2aSessionFetch');
+  ok(a2a.includes('walletApiJson'), 'A2A task-history reads still use the session helper');
+  // Routing: the session-free helper routes /api/wallet/balance,
+  // /api/wallets and /api/wallet to the pairing service same-origin.
+  const routing = readFileSync(join(root, 'web', 'api-routing.mjs'), 'utf8');
+  ok(routing.includes("['/api/wallet', 'pairing']"), '/api/wallet routes to pairing');
+  ok(routing.includes("['/api/wallets', 'pairing']"), '/api/wallets routes to pairing');
+  // Live proof in the harness: no session stub at all, hero fills.
+  const h = makeBalanceHarness();
+  const snap = await h.run([{ walletId: 'w_10d170ca7938666a2fcf26e4' }], { 'w_10d170ca7938666a2fcf26e4': { status: 200, body: { ok: true, available: true, balanceMicroCcd: '18119091738', balanceCcd: '18119.091738' } } }, ['w_10d170ca7938666a2fcf26e4']);
+  eq(snap.spans['[data-live-balance-ccd-for="w_10d170ca7938666a2fcf26e4"]'][0], '18,119.09 CCD', 'hero fills with no session anywhere in the harness');
+});
+
+test('38. a transient balance failure is retried, then fills the hero', async () => {
+  const h = makeBalanceHarness();
+  const walletArg = [{ walletId: 'w_10d170ca7938666a2fcf26e4' }];
+  const flaky = [
+    { __error: true, message: 'api_unreachable' },
+    { __error: true, message: 'request_timeout' },
+    { status: 200, body: { ok: true, available: true, balanceMicroCcd: '18119091738', balanceCcd: '18119.091738' } },
+  ];
+  const snap = await h.run(walletArg, { 'w_10d170ca7938666a2fcf26e4': flaky }, ['w_10d170ca7938666a2fcf26e4']);
+  eq(snap.calls['w_10d170ca7938666a2fcf26e4'], 3, 'two transient failures then a success take 3 attempts');
+  eq(snap.spans['[data-live-balance-ccd-for="w_10d170ca7938666a2fcf26e4"]'][0], '18,119.09 CCD', 'retried read fills the hero');
+  // The backoff schedule itself (500 / 1000 / 2000 ms) is asserted
+  // from source: the harness timer fires at once, so the test cannot
+  // observe the delay, only the attempts.
+  ok(extractFunctionSource('refreshLiveBalances').includes('500 * (attempt + 1)'), 'retries back off 500 / 1000 / 2000 ms');
+  // A definitive failure is not retried: a 404 wallet is one attempt.
+  const h2 = makeBalanceHarness();
+  const gone = await h2.run(walletArg, { 'w_10d170ca7938666a2fcf26e4': { status: 404, body: { ok: false, error: 'wallet_not_found' } } }, ['w_10d170ca7938666a2fcf26e4']);
+  eq(gone.calls['w_10d170ca7938666a2fcf26e4'], 1, 'a 404 is definitive, no retry');
+  eq(gone.spans['[data-live-balance-ccd-for="w_10d170ca7938666a2fcf26e4"]'][0], 'Not available — balance read failed (HTTP 404)', 'a 404 names itself');
+});
+
+test('39. balance failure reasons are told apart in the hero', async () => {
+  const h = makeBalanceHarness();
+  const walletArg = [{ walletId: 'w_10d170ca7938666a2fcf26e4' }];
+  const hero = (snap: { spans: Record<string, string[]> }) => snap.spans['[data-live-balance-ccd-for="w_10d170ca7938666a2fcf26e4"]'][0];
+  const down = await h.run(walletArg, { 'w_10d170ca7938666a2fcf26e4': { __error: true, message: 'api_unreachable' } }, ['w_10d170ca7938666a2fcf26e4']);
+  eq(hero(down), 'Not available — backend unreachable', 'unreachable backend says so');
+  const slow = await h.run(walletArg, { 'w_10d170ca7938666a2fcf26e4': { __error: true, message: 'request_timeout' } }, ['w_10d170ca7938666a2fcf26e4']);
+  eq(hero(slow), 'Not available — request timed out', 'a timeout says so');
+  const node = await h.run(walletArg, { 'w_10d170ca7938666a2fcf26e4': { status: 502, body: { ok: false, error: 'node_unavailable' } } }, ['w_10d170ca7938666a2fcf26e4']);
+  eq(hero(node), 'Not available — Concordium node unavailable', 'a down node says so');
+  const hNoAccount = makeBalanceHarness();
+  const noAccount = await hNoAccount.run(walletArg, { 'w_10d170ca7938666a2fcf26e4': { status: 200, body: { ok: true, available: false, reason: 'account_not_found', balanceMicroCcd: null, balanceCcd: null } } }, ['w_10d170ca7938666a2fcf26e4']);
+  eq(hero(noAccount), 'Not available', 'a wallet with no on-chain account stays plain Not available');
+  eq(noAccount.calls['w_10d170ca7938666a2fcf26e4'], 1, 'a no-account answer is definitive, no retry');
+});
+
+test('40. the hero carries a manual balance refresh that re-runs the live read in place', () => {
+  const card = page.agentWalletCardHtml(liveWallet1004(), null);
+  ok(card.includes('class="btn-sm-ghost wallet-balance-refresh-btn"'), 'hero has a Refresh balance button');
+  ok(card.includes('data-refresh-balance-for="w_10d170ca7938666a2fcf26e4"'), 'refresh button names its wallet');
+  ok(card.includes('>Refresh balance</button>'), 'refresh button is labelled');
+  const bind = extractFunctionSource('bindWalletCardActions');
+  ok(bind.includes("'.wallet-balance-refresh-btn'"), 'card actions bind the refresh button');
+  ok(bind.includes('refreshOneLiveBalance'), 'refresh button re-runs the live balance read');
+  ok(bind.includes('btn.dataset.refreshBalanceFor'), 'refresh button reads its wallet from the button');
+  const one = extractFunctionSource('refreshOneLiveBalance');
+  ok(one.includes('refreshLiveBalances([{ walletId }], { force: true })'), 'manual refresh reuses the same in-place balance refresh, forced');
+  ok(one.includes("btn.textContent = 'Refreshing…'"), 'manual refresh shows it is working');
+  notOk(one.includes('innerHTML'), 'manual refresh never rebuilds the card');
+});
+
+// loadAgentWallets in the vm, with the page's document and wallet
+// reads stubbed: the mount / status / badge elements persist across
+// calls exactly as they do on the page, so a second refresh with the
+// same data must leave the status text and the mount untouched. The
+// card HTML itself is stubbed (its content is covered by tests 31/34);
+// what is asserted here is the status line and the mount.
+function makeWalletListHarness() {
+  const session = new CapabilityFreeSession({
+    sources: [
+      `
+let latestAgentIdentities = null;
+let latestIdentityGates = null;
+let __fetchCalls = 0;
+let __bindCalls = 0;
+const __elements = {
+  'agent-wallets-mount': { innerHTML: '', dataset: {} },
+  'agent-wallets-status': { textContent: 'Loading agent wallets…' },
+  'agent-wallets-badge': { textContent: 'LOADING', className: 'badge-inconclusive' },
+};
+const document = {
+  getElementById: function (id) { return __elements[id] || null; },
+};
+function ownerIdentity() {
+  return { state: 'session-active', account: '4dWn8miA4PB7qE7mQpAPtG71JNWz5BBsNJPuq98znRF5evZg4d', network: 'ccd:4221332d34e1694168c2a0c0b3fd0f27', agentId: '1004', session: null };
+}
+async function fetchOwnerWallets() {
+  __fetchCalls++;
+  const w = __state.wallets;
+  if (!Array.isArray(w)) throw new Error('wallets_malformed');
+  return w;
+}
+function agentWalletCardHtml() { return '<div class="agent-runtime-card">CARD</div>'; }
+function panelPaymentGateFor() { return null; }
+function bindWalletCardActions() { __bindCalls++; }
+async function refreshLiveBalances() {}
+async function fillWalletActivity() {}
+function __snapshot() {
+  return {
+    mount: __elements['agent-wallets-mount'].innerHTML,
+    status: __elements['agent-wallets-status'].textContent,
+    badge: __elements['agent-wallets-badge'].textContent,
+    fetchCalls: __fetchCalls,
+    bindCalls: __bindCalls,
+  };
+}
+`,
+      extractFunctionSource('errText'),
+      extractFunctionSource('escapeHtml'),
+      extractFunctionSource('walletCardSignature'),
+      extractFunctionSource('walletListSignature'),
+      extractFunctionSource('renderWalletListInto'),
+      extractFunctionSource('setBadgeText'),
+      ('async ' + extractFunctionSource('loadAgentWallets')),
+    ],
+    exports: ['loadAgentWallets'],
+    data: {},
+    free: ['document', 'ownerIdentity', 'fetchOwnerWallets', 'agentWalletCardHtml', 'panelPaymentGateFor', 'bindWalletCardActions', 'refreshLiveBalances', 'fillWalletActivity', 'errText', 'escapeHtml', 'walletCardSignature', 'walletListSignature', 'renderWalletListInto', 'setBadgeText', 'latestAgentIdentities', 'latestIdentityGates'],
+  });
+  const run = async (wallets: unknown[]) => {
+    session.setState({ wallets });
+    await session.callAsync('loadAgentWallets', []);
+    const snap = session.snapshot() as { mount: string; status: string; badge: string; fetchCalls: number; bindCalls: number };
+    return snap;
+  };
+  return { run };
+}
+
+test('41. a second wallet-list refresh does not move the cards', async () => {
+  // The status line sits directly above the cards: the old code reset
+  // it to the 1-line 'Loading…' text on EVERY refresh, collapsing its
+  // height so the cards jumped up, then back down when the long
+  // success text returned. The loading text now shows only on the
+  // first load (mount still empty); a refresh keeps the current text
+  // until the new data arrives, and the success text is written only
+  // when it actually changed.
+  const src = extractFunctionSource('loadAgentWallets');
+  ok(src.includes("if (statusEl && mount.innerHTML === '') statusEl.textContent = 'Loading agent wallets…';"), 'loading text only when the mount is still empty');
+  ok(src.includes('if (statusEl.textContent !== loadedText) statusEl.textContent = loadedText;'), 'success text written only when it changed');
+  const agentsSrc = extractFunctionSource('loadAgentsPage');
+  ok(agentsSrc.includes("if (statusEl && grid.innerHTML === '') statusEl.textContent = 'Loading your agents…';"), 'agents list has the same first-load-only rule');
+  ok(agentsSrc.includes('if (statusEl.textContent !== loadedText) statusEl.textContent = loadedText;'), 'agents success text written only when it changed');
+  ok(html.includes('min-height: 57px;'), 'status lines reserve their loaded height');
+  const narrow = html.slice(html.indexOf('@media (max-width: 480px)'));
+  ok(narrow.includes('min-height: 95px;'), 'status lines reserve the 5-line phone height under 480px');
+  const h = makeWalletListHarness();
+  const wallets = [liveWallet1004()];
+  const first = await h.run(wallets);
+  ok(first.status.startsWith('1 agent wallet for owner '), 'first load writes the long success text');
+  eq(first.mount, '<div class="agent-runtime-card">CARD</div>', 'first load renders the cards');
+  eq(first.fetchCalls, 1, 'first load fetches once');
+  eq(first.bindCalls, 1, 'first load binds the card actions');
+  const second = await h.run(wallets);
+  eq(second.status, first.status, 'second refresh leaves the status text untouched');
+  eq(second.mount, first.mount, 'second refresh leaves the mount untouched');
+  eq(second.fetchCalls, 2, 'second refresh still refetches');
+  eq(second.bindCalls, 1, 'second refresh does not rebind (same signature, no rebuild)');
+});
+
+test('42. a second balance refresh inside the freshness window does not re-fetch; explicit refreshes always do', async () => {
+  ok(html.includes('const BALANCE_FRESH_MS = 60000;'), 'a good read stays fresh for 60 s');
+  const h = makeBalanceHarness();
+  const walletArg = [{ walletId: 'w_10d170ca7938666a2fcf26e4' }];
+  const table = { 'w_10d170ca7938666a2fcf26e4': { status: 200, body: { ok: true, available: true, balanceMicroCcd: '18119091738', balanceCcd: '18119.091738' } } };
+  const first = await h.run(walletArg, table, ['w_10d170ca7938666a2fcf26e4']);
+  eq(first.calls['w_10d170ca7938666a2fcf26e4'], 1, 'first refresh reads once');
+  const second = await h.run(walletArg, table, ['w_10d170ca7938666a2fcf26e4']);
+  eq(second.calls['w_10d170ca7938666a2fcf26e4'], 1, 'second refresh inside the window does not re-fetch');
+  eq(second.spans['[data-live-balance-ccd-for="w_10d170ca7938666a2fcf26e4"]'][0], '18,119.09 CCD', 'the skipped refresh leaves the good value untouched');
+  const forced = await h.run(walletArg, table, ['w_10d170ca7938666a2fcf26e4'], { force: true });
+  eq(forced.calls['w_10d170ca7938666a2fcf26e4'], 2, 'an explicit refresh re-reads even inside the window');
+  // Routing: only the explicit paths force. Route entry, the
+  // identity-panel resolve, and the Agents/detail loaders call
+  // without force; the Refresh ↻ button and the settled checkout do.
+  const wallets = extractFunctionSource('loadAgentWallets');
+  ok(wallets.includes('void refreshLiveBalances(wallets, { force: !!forceRefresh });'), 'the wallet list refreshes balances with the caller force flag');
+  ok(html.includes("addEventListener('click', () => loadAgentWallets(true))"), 'Refresh ↻ forces the re-read');
+  const checkout = extractFunctionSource('runAgentCheckout');
+  ok(checkout.includes('void loadAgentWallets(true);'), 'a settled checkout forces the re-read');
+  notOk(checkout.includes('void refreshLiveBalances([wallet]);'), 'a settled checkout no longer fires a second, duplicate balance read');
+  ok(extractFunctionSource('loadAgentsPage').includes('void refreshLiveBalances(wallets);'), 'the Agents list refreshes balances without force');
+  ok(extractFunctionSource('showAgentWalletDetail').includes('void refreshLiveBalances([w]);'), 'the wallet detail refreshes balances without force');
+});
+
+// fillWalletActivity in the vm, with the payments read and the
+// activity renderer stubbed: the mounts persist across calls exactly
+// as they do on the page, so a failed read after a good render must
+// leave the mounted rows untouched. The renderer itself is covered
+// by tests 32/33; what is asserted here is the preserve rule.
+function makeActivityHarness() {
+  const session = new CapabilityFreeSession({
+    sources: [
+      `
+const __mounts = {};
+const document = {
+  querySelectorAll: function (sel) {
+    const m = String(sel).match(/data-wallet-activity-for="([^"]+)"/);
+    const id = m ? m[1] : String(sel);
+    if (!__mounts[id]) __mounts[id] = { innerHTML: 'Loading payment activity…', dataset: {}, title: '' };
+    return [__mounts[id]];
+  },
+};
+const CSS = { escape: function (s) { return String(s); } };
+async function fetchPaymentList() {
+  if (__state.fail) throw new Error(__state.failMessage || 'api_unreachable');
+  return __state.payments || [];
+}
+function walletActivityHtml() { return '<div class="wallet-activity-row">GOOD ACTIVITY</div>'; }
+function errText(err) { return err && err.message ? String(err.message) : 'unknown error'; }
+function escapeHtml(s) { return String(s); }
+function __snapshot() {
+  const out = {};
+  for (const id of Object.keys(__mounts)) out[id] = { html: __mounts[id].innerHTML, loaded: __mounts[id].dataset.activityLoaded || '', title: __mounts[id].title || '' };
+  return { mounts: out };
+}
+`,
+      ('async ' + extractFunctionSource('fillWalletActivity')),
+    ],
+    exports: ['fillWalletActivity'],
+    data: {},
+    free: ['document', 'CSS', 'fetchPaymentList', 'walletActivityHtml', 'errText', 'escapeHtml', 'realTransactionsData'],
+  });
+  const run = async (wallets: unknown[], fail: boolean, failMessage?: string) => {
+    session.setState({ fail, failMessage: failMessage || '', payments: [] });
+    await session.callAsync('fillWalletActivity', [wallets]);
+    const snap = session.snapshot() as { mounts: Record<string, { html: string; loaded: string; title: string }> };
+    return snap;
+  };
+  return { run };
+}
+
+test('43. a failed activity read preserves the last good activity', async () => {
+  const h = makeActivityHarness();
+  const walletArg = [{ walletId: 'w_10d170ca7938666a2fcf26e4' }];
+  const first = await h.run(walletArg, false);
+  eq(first.mounts['w_10d170ca7938666a2fcf26e4'].html, '<div class="wallet-activity-row">GOOD ACTIVITY</div>', 'a good read fills the mount');
+  eq(first.mounts['w_10d170ca7938666a2fcf26e4'].loaded, '1', 'a good read marks the mount loaded');
+  const failed = await h.run(walletArg, true, 'api_unreachable');
+  eq(failed.mounts['w_10d170ca7938666a2fcf26e4'].html, '<div class="wallet-activity-row">GOOD ACTIVITY</div>', 'a failed read keeps the last good activity');
+  ok(failed.mounts['w_10d170ca7938666a2fcf26e4'].title.includes('api_unreachable'), 'the failure reason rides on the mount title');
+  ok(failed.mounts['w_10d170ca7938666a2fcf26e4'].title.includes('retained'), 'the title says the shown activity is retained');
+  // Control: with no good content yet, the same failure writes the
+  // honest unavailable state.
+  const fresh = makeActivityHarness();
+  const freshBad = await fresh.run(walletArg, true, 'api_unreachable');
+  ok(freshBad.mounts['w_10d170ca7938666a2fcf26e4'].html.includes('Payment activity unavailable'), 'a failed first read still says activity is unavailable');
+  ok(freshBad.mounts['w_10d170ca7938666a2fcf26e4'].html.includes('No activity shown'), 'a failed first read shows no rows');
+});
+
+// setLivePaymentStatus in the vm, with the summary text tracked by a
+// setter so repeated writes are countable: the same message twice
+// must write once.
+function makePaymentStatusHarness() {
+  const session = new CapabilityFreeSession({
+    sources: [
+      `
+let lastLivePaymentSummary = '5 returned records · 1 finalized with evidence · 0 unknown outcomes. Counts apply to the returned list, not all-time activity.';
+let __writes = 0;
+const __summary = {
+  _text: '',
+  set textContent(v) { this._text = String(v); __writes++; },
+  get textContent() { return this._text; },
+};
+const __count = { title: '' };
+const document = {
+  getElementById: function (id) {
+    if (id === 'live-payment-summary') return __summary;
+    if (id === 'live-tx-count') return __count;
+    return null;
+  },
+};
+function __snapshot() { return { writes: __writes, text: __summary.textContent }; }
+`,
+      extractFunctionSource('setLivePaymentStatus'),
+    ],
+    exports: ['setLivePaymentStatus'],
+    data: {},
+    free: ['document', 'lastLivePaymentSummary'],
+  });
+  const run = async (message: string) => {
+    await session.callAsync('setLivePaymentStatus', [message]);
+    const snap = session.snapshot() as { writes: number; text: string };
+    return snap;
+  };
+  return { run };
+}
+
+test('44. status line and hero are stable: no rewrite when the data is the same', async () => {
+  // Hero slot: one line, always — the placeholder is one line and
+  // the filled value is one line, so the slot cannot change height
+  // between loading and loaded.
+  const heroRule = cssRule('.wallet-hero-balance');
+  ok(heroRule.includes('min-height: 1.15em;'), 'hero balance reserves exactly one line');
+  const card = page.agentWalletCardHtml(liveWallet1004(), null);
+  ok(card.includes('<div class="wallet-hero-balance"><span data-live-balance-ccd-for="w_10d170ca7938666a2fcf26e4">Loading…</span></div>'), 'hero placeholder is one line');
+  // Badge slot: the widest badge text is reserved from first paint.
+  ok(cssRule('#agent-wallets-badge').includes('min-width: 126px;'), 'wallet badge reserves its widest text');
+  // Activity slot: one row is reserved.
+  ok(cssRule('[data-wallet-activity-for]').includes('min-height: 46px;'), 'activity mount reserves one row');
+  // Payment summary: the 30 s refresh publishes the same success
+  // text for an unchanged payload as the full render, and the
+  // status writer skips an identical write — so an unchanged
+  // refresh performs no DOM write on the summary at all.
+  const loader = extractFunctionSource('loadLiveTxTable');
+  ok(loader.includes("setLivePaymentStatus('API response received. Counts describe the displayed list, not an all-time total.');"), 'the unchanged shortcut publishes the same success text as the full render');
+  const status = extractFunctionSource('setLivePaymentStatus');
+  ok(status.includes('if (summary && summary.textContent !== next) summary.textContent = next;'), 'the status is written only when it changed');
+  // Behavioural probe: the same message twice writes once.
+  const h = makePaymentStatusHarness();
+  const first = await h.run('API response received. Counts describe the displayed list, not an all-time total.');
+  eq(first.writes, 1, 'first status write lands');
+  const second = await h.run('API response received. Counts describe the displayed list, not an all-time total.');
+  eq(second.writes, 1, 'the same status again writes nothing');
+  const changed = await h.run('STALE — refresh failed: network unavailable. Last displayed records and counts are retained.');
+  eq(changed.writes, 2, 'a different status still writes');
 });
 
 // ═══ runner ═════════════════════════════════════════════════════════════

@@ -2685,6 +2685,41 @@
       overflow-wrap: anywhere;
     }
 
+    /* The wallet-list status lines sit directly above the cards, so
+       their height is the cards' vertical position: the success text
+       wraps to ~3 lines on desktop and ~5 lines on a phone, while the
+       loading text is 1 line. Reserve that height even while loading,
+       so a text change alone cannot move the cards. The no-reset
+       rule in the loaders is the primary fix; this is the backstop. */
+    #agent-wallets-status,
+    #agents-status-line {
+      min-height: 57px;
+    }
+
+    /* The wallet badge swaps LOADING → LIVE — BACKEND / UNAVAILABLE /
+       EMPTY. Reserve the widest value (LIVE — BACKEND, 14 mono chars
+       ≈ 120px with padding and dot) so the swap cannot push the
+       Refresh button or wrap the header. */
+    #agent-wallets-badge {
+      min-width: 126px;
+      justify-content: center;
+    }
+
+    /* The live-payment summary and the wallet-detail status are
+       status lines above content, same as the wallet-list status
+       above: reserve their loaded height so a shorter message
+       (STALE / ERROR / Loading…) cannot pull the content below up.
+       57px ≈ 3 lines at the summary size; 38px ≈ 2 lines at the
+       12.5px detail size. Both are floors, not caps: a longer wrap
+       on a narrow phone still grows past them. */
+    #live-payment-summary {
+      min-height: 57px;
+    }
+
+    #agent-wallet-detail-status {
+      min-height: 38px;
+    }
+
     /* Wallet card (crypto-wallet layout): hero balance, address row,
        Send / Receive actions, Assets, Activity, collapsible details.
        The action row collapses to one column on narrow cards. */
@@ -2703,6 +2738,17 @@
       font-weight: 800;
       line-height: 1.15;
       overflow-wrap: anywhere;
+      /* One line, always: the placeholder below is one line too, so
+         the slot is the same height empty, filled, or failed — the
+         value arriving cannot push the elements below down. */
+      min-height: 1.15em;
+    }
+
+    /* A balance span that keeps its last good value after a failed
+       refresh carries a dotted underline — a visible stale cue that
+       adds no box and moves nothing. */
+    [data-balance-stale="1"] {
+      text-decoration: underline dotted;
     }
 
     .wallet-hero-sub {
@@ -2822,6 +2868,14 @@
       padding: 9px 2px;
       border-bottom: 1px solid var(--border-hairline);
       font-size: 13px;
+    }
+
+    /* The activity mount reserves one row (46px: 28px icon + 18px
+       padding) so the placeholder, the error line, and the first
+       loaded row all occupy the same slot; only genuine multi-row
+       content grows past it. */
+    [data-wallet-activity-for] {
+      min-height: 46px;
     }
 
     .wallet-activity-row:last-child {
@@ -6063,30 +6117,141 @@
     // 'Not available' — never the stored record balance, never a
     // placeholder number. The stored `balanceMicroCcd` on the wallet
     // record is a funding observation, not a chain read, and is never
-    // shown as the balance.
-    async function refreshLiveBalances(wallets) {
+    // shown as the balance. Transient failures are retried (up to 3
+    // retries, backoff 500 / 1000 / 2000 ms); a definitive answer —
+    // a 200, a 4xx, or a no-account read — is never retried. Values
+    // are always written in place; this never rebuilds the card.
+    // Preserve-last-good: a failed read never overwrites a span that
+    // already shows a good value — the number stays and the reason
+    // rides on the span as a stale marker (title / aria-label /
+    // dotted underline) instead. The failure text is written only
+    // into a span that never held a good value, so a displayed
+    // balance can never flicker to an error and back. A successful
+    // read stays fresh for BALANCE_FRESH_MS: a re-render that neither
+    // rebuilds the list nor follows an explicit refresh skips the
+    // chain read while every span still shows that good value.
+    // `options.force` is for explicit refreshes only (the Refresh
+    // balance button, the Refresh ↻ button, after a settled
+    // checkout): those always re-read.
+    const BALANCE_FRESH_MS = 60000;
+    const lastGoodBalanceAt = {};
+    // Whether a balance span already shows a value from a successful
+    // live read. Empty, still-loading, and previously-failed spans
+    // hold no good value.
+    function balanceSpanHasGoodValue(span) {
+      if (!span || typeof span.textContent !== 'string') return false;
+      const t = span.textContent;
+      return t !== '' && t.indexOf('Loading live balance') !== 0 && t.indexOf('Not available') !== 0;
+    }
+    // Mark a span that keeps its last good balance after a failed
+    // refresh: the reason rides on the span itself and a dotted
+    // underline marks it stale — neither rewrites the number nor
+    // moves the layout. The guards keep this safe on the plain-object
+    // spans the test harness uses (no setAttribute / dataset there).
+    function markBalanceSpanStale(span, reason) {
+      if (!span || typeof span !== 'object') return;
+      const note = reason + ' — showing last good balance.';
+      span.title = note;
+      if (typeof span.setAttribute === 'function') span.setAttribute('aria-label', note);
+      if (span.dataset && typeof span.dataset === 'object') span.dataset.balanceStale = '1';
+    }
+    function clearBalanceSpanStale(span) {
+      if (!span || typeof span !== 'object') return;
+      span.title = '';
+      if (typeof span.removeAttribute === 'function') span.removeAttribute('aria-label');
+      if (span.dataset && typeof span.dataset === 'object') delete span.dataset.balanceStale;
+    }
+    async function refreshLiveBalances(wallets, options) {
+      const force = !!(options && options.force);
       for (const w of wallets) {
         const spans = document.querySelectorAll('[data-live-balance-for="' + CSS.escape(w.walletId) + '"]');
         const ccdSpans = document.querySelectorAll('[data-live-balance-ccd-for="' + CSS.escape(w.walletId) + '"]');
         if (!spans.length && !ccdSpans.length) continue;
+        // Freshness skip: every span already shows a good value from
+        // a read inside the window, and nobody asked for an explicit
+        // refresh — no chain read, no write, no flicker. A rebuilt
+        // list cannot take this path: its fresh spans still say
+        // 'Loading live balance…', so they hold no good value yet.
+        let allGood = true;
+        spans.forEach((s) => { if (!balanceSpanHasGoodValue(s)) allGood = false; });
+        ccdSpans.forEach((s) => { if (!balanceSpanHasGoodValue(s)) allGood = false; });
+        const lastOk = lastGoodBalanceAt[w.walletId];
+        if (!force && allGood && typeof lastOk === 'number' && Date.now() - lastOk < BALANCE_FRESH_MS) continue;
         let body = null;
-        try {
-          const res = await walletApiJson('/api/wallet/balance?walletId=' + encodeURIComponent(w.walletId), undefined, 10000);
-          body = res.status === 200 ? res.body : null;
-        } catch {
-          body = null;
+        let failure = null;
+        for (let attempt = 0; attempt < 4; attempt++) {
+          let retryable = false;
+          try {
+            const res = await apiJsonTimeout('/api/wallet/balance?walletId=' + encodeURIComponent(w.walletId), undefined, 10000);
+            if (res.status === 200) { body = res.body; failure = null; break; }
+            failure = { kind: 'http', status: res.status, error: res.body && res.body.error ? String(res.body.error) : '' };
+            retryable = res.status >= 500 || res.status === 429 || res.status === 408;
+          } catch (err) {
+            const message = err && err.message ? String(err.message) : 'unknown error';
+            failure = { kind: 'error', message };
+            retryable = message === 'api_unreachable' || message === 'request_timeout';
+          }
+          if (!retryable || attempt === 3) break;
+          try { await new Promise((resolve) => setTimeout(resolve, 500 * (attempt + 1))); } catch { /* no timer here — retry at once */ }
         }
-        const text = body && body.ok === true && body.available === true && typeof body.balanceMicroCcd === 'string'
-          ? fmtMicroCcd(body.balanceMicroCcd) + (typeof body.balanceCcd === 'string' ? ' (' + body.balanceCcd + ' CCD)' : '')
-          : 'Not available';
-        spans.forEach((s) => { s.textContent = text; });
+        const failedText = !failure ? 'Not available'
+          : failure.kind === 'http' && (failure.status === 502 || failure.error === 'node_unavailable')
+            ? 'Not available — Concordium node unavailable'
+            : failure.kind === 'http'
+              ? 'Not available — balance read failed (HTTP ' + failure.status + ')'
+              : failure.message === 'api_unreachable'
+                ? 'Not available — backend unreachable'
+                : failure.message === 'request_timeout'
+                  ? 'Not available — request timed out'
+                  : failure.message === 'session_unavailable'
+                    ? 'Not available — session ended — reconnect to refresh'
+                    : 'Not available';
+        const readOk = body && body.ok === true && body.available === true;
+        if (readOk) lastGoodBalanceAt[w.walletId] = Date.now();
+        if (readOk && typeof body.balanceMicroCcd === 'string') {
+          const text = fmtMicroCcd(body.balanceMicroCcd) + (typeof body.balanceCcd === 'string' ? ' (' + body.balanceCcd + ' CCD)' : '');
+          spans.forEach((s) => { s.textContent = text; });
+          spans.forEach((s) => { clearBalanceSpanStale(s); });
+        } else {
+          // Preserve-last-good: a failed read never overwrites a
+          // span that already shows a good value — the number stays
+          // and the reason rides on the span as a stale marker. The
+          // failure text is written only into a span that never held
+          // a good value.
+          spans.forEach((s) => {
+            if (balanceSpanHasGoodValue(s)) markBalanceSpanStale(s, failedText);
+            else { s.textContent = failedText; s.title = failedText; }
+          });
+        }
         // The hero / Assets figure is CCD, from the same live read:
-        // a failed read shows 'Not available' here too — never the
-        // stored record balance, never a placeholder number.
-        const ccdText = body && body.ok === true && body.available === true
-          ? fmtCcdBalance(typeof body.balanceCcd === 'string' ? body.balanceCcd : null, typeof body.balanceMicroCcd === 'string' ? body.balanceMicroCcd : null)
-          : 'Not available';
-        ccdSpans.forEach((s) => { s.textContent = ccdText; });
+        // a failed read shows the failure reason here too — never the
+        // stored record balance, never a placeholder number — unless
+        // the span already shows a good value, which is kept.
+        if (readOk) {
+          const ccdText = fmtCcdBalance(typeof body.balanceCcd === 'string' ? body.balanceCcd : null, typeof body.balanceMicroCcd === 'string' ? body.balanceMicroCcd : null);
+          ccdSpans.forEach((s) => { s.textContent = ccdText; });
+          ccdSpans.forEach((s) => { clearBalanceSpanStale(s); });
+        } else {
+          ccdSpans.forEach((s) => {
+            if (balanceSpanHasGoodValue(s)) markBalanceSpanStale(s, failedText);
+            else { s.textContent = failedText; s.title = failedText; }
+          });
+        }
+      }
+    }
+
+    // Re-read the live balance for one wallet card on demand (the
+    // Refresh balance button in the card hero). Session-free, like
+    // refreshLiveBalances above: it only re-runs the public chain
+    // read for this wallet, in place — it never rebuilds the card
+    // and never touches the session. A manual refresh is explicit,
+    // so it always re-reads, even inside the freshness window.
+    async function refreshOneLiveBalance(walletId, btn) {
+      if (btn) btn.textContent = 'Refreshing…';
+      try {
+        await refreshLiveBalances([{ walletId }], { force: true });
+      } finally {
+        if (btn) btn.textContent = 'Refresh balance';
       }
     }
 
@@ -6314,7 +6479,7 @@
           </div>
           <div class="wallet-hero">
             <div class="wallet-hero-label">Balance · live chain read</div>
-            <div class="wallet-hero-balance"><span data-live-balance-ccd-for="${escapeHtml(w.walletId)}">Loading live balance…</span></div>
+            <div class="wallet-hero-balance"><span data-live-balance-ccd-for="${escapeHtml(w.walletId)}">Loading…</span></div>
             <div class="wallet-hero-sub">${fundingObservation}</div>
           </div>
           ${addressRow}
@@ -6348,9 +6513,13 @@
 
     // Fill every wallet-activity mount in place from a single
     // GET /api/payments read (the same source as the Transactions
-    // table). A failed read renders an honest unavailable state in
-    // each mount — never placeholder rows — and never rebuilds the
-    // cards themselves, so activity loading cannot move the page.
+    // table). Preserve-last-good: a failed read never overwrites a
+    // mount that already shows activity — the rows stay and the
+    // reason rides on the mount's title instead. The error markup is
+    // written only into a mount that never held good content, and a
+    // mount that loads successfully is marked so the next failure
+    // can tell. Never rebuilds the cards themselves, so activity
+    // loading cannot move the page.
     async function fillWalletActivity(wallets) {
       const list = Array.isArray(wallets) ? wallets : [];
       if (!list.length) return;
@@ -6365,9 +6534,17 @@
       list.forEach(w => {
         const mounts = document.querySelectorAll('[data-wallet-activity-for="' + CSS.escape(w.walletId) + '"]');
         mounts.forEach(mount => {
-          mount.innerHTML = error
-            ? '<p style="font-size:12.5px;color:var(--text-secondary);margin:0;">Payment activity unavailable — ' + escapeHtml(errText(error)) + '. No activity shown.</p>'
-            : walletActivityHtml(payments, w, archive);
+          if (error) {
+            if (mount.dataset && mount.dataset.activityLoaded === '1') {
+              mount.title = 'Payment activity unavailable — ' + errText(error) + '. Last shown activity retained.';
+            } else {
+              mount.innerHTML = '<p style="font-size:12.5px;color:var(--text-secondary);margin:0;">Payment activity unavailable — ' + escapeHtml(errText(error)) + '. No activity shown.</p>';
+            }
+            return;
+          }
+          mount.innerHTML = walletActivityHtml(payments, w, archive);
+          if (mount.dataset) mount.dataset.activityLoaded = '1';
+          mount.title = '';
         });
       });
     }
@@ -7510,9 +7687,16 @@
        valid count untouched, and while the first load is still pending the
        KPI honestly shows "—" instead of a stale number or 0. */
     let lastLivePaymentSummary = '';
+    // Write the payment status only when the composed text actually
+    // changes: the 30 s refresh calls this with the same success
+    // text when the payload is unchanged, and rewriting identical
+    // text is a needless DOM write on a line whose height the table
+    // below depends on. The title on the count is layout-free and
+    // is always updated.
     function setLivePaymentStatus(message) {
       const summary = document.getElementById('live-payment-summary');
-      if (summary) summary.textContent = (lastLivePaymentSummary ? lastLivePaymentSummary + ' ' : '') + message + ' Read-only: no payment is made by this page.';
+      const next = (lastLivePaymentSummary ? lastLivePaymentSummary + ' ' : '') + message + ' Read-only: no payment is made by this page.';
+      if (summary && summary.textContent !== next) summary.textContent = next;
       const count = document.getElementById('live-tx-count');
       if (count) count.title = message;
     }
@@ -8062,7 +8246,11 @@
         // shortcut — and it must not clear the repair warning first, so
         // the success status is written only inside the healthy branch.
         if (!liveTxDisplayRepairRequired) {
-          setLivePaymentStatus('Latest API request succeeded. Counts describe the displayed list, not an all-time total.');
+          // Same success text as the full render below, so the
+          // write-only-when-changed guard in setLivePaymentStatus
+          // makes an unchanged refresh a true no-op: same payload,
+          // same text, no DOM write at all.
+          setLivePaymentStatus('API response received. Counts describe the displayed list, not an all-time total.');
           // A prior rollback may have left the displayed rows without
           // listeners (re-binding failed while the failure was armed).
           // Recover them on the unchanged path so interactivity returns
@@ -9402,9 +9590,19 @@
       }
     }
 
+    // Write a badge only when its text or class actually changes:
+    // the badge slot is width-reserved, so a rewrite alone cannot
+    // move it — but a skipped write is still one less DOM write on
+    // every refresh.
+    function setBadgeText(badgeEl, text, cls) {
+      if (!badgeEl) return;
+      if (badgeEl.textContent !== text) badgeEl.textContent = text;
+      if (badgeEl.className !== cls) badgeEl.className = cls;
+    }
+
     function setAgentsBadge(text, cls) {
       const b = document.getElementById('agents-live-badge');
-      if (b) { b.textContent = text; b.className = cls; }
+      setBadgeText(b, text, cls);
     }
 
     async function loadAgentsPage(subParam) {
@@ -9563,7 +9761,11 @@
         delete bodyEl.dataset.walletListSignature;
         return;
       }
-      statusEl.textContent = 'Loading wallet detail…';
+      // Same rule as the list loaders: the status line sits above the
+      // card, so resetting it to the 1-line 'Loading…' text on every
+      // refresh collapses its height and the card jumps. Show it only
+      // on the first load (body still empty).
+      if (bodyEl.innerHTML === '') statusEl.textContent = 'Loading wallet detail…';
       let data;
       try {
         data = await fetchAgentWallet(walletId);
@@ -9586,7 +9788,8 @@
         delete bodyEl.dataset.walletListSignature;
         return;
       }
-      statusEl.textContent = 'Agent #' + escapeHtml(String(w.agentId)) + ' · Wallet ' + escapeHtml(w.walletId) + ' · Owner ' + escapeHtml(w.ownerWalletAddress) + ' · ' + escapeHtml(w.network);
+      const detailText = 'Agent #' + escapeHtml(String(w.agentId)) + ' · Wallet ' + escapeHtml(w.walletId) + ' · Owner ' + escapeHtml(w.ownerWalletAddress) + ' · ' + escapeHtml(w.network);
+      if (statusEl.textContent !== detailText) statusEl.textContent = detailText;
       const confirmedAddress = confirmedAccountAddress(w);
       const canControl = w.status !== 'revoked' && w.status !== 'recovery_required';
       const events = Array.isArray(data.events) ? data.events : [];
@@ -9798,8 +10001,11 @@
         const txLine = txHash ? ' Transaction: <code>' + escapeHtml(txHash) + '</code>' + (explorer ? ' · <a target="_blank" rel="noopener" href="' + escapeHtml(explorer) + '">View on CCDExplorer →</a>' : '') : '';
         if (confirmed.status === 200 && body.ok === true && body.status === 'finalized') {
           say('<strong>Paid — finalized on chain.</strong> Amount: <strong>' + escapeHtml(fmtMicroCcd(checkout.amountMicroCcd)) + '</strong> · To: <code>' + escapeHtml(checkout.payTo) + '</code>.' + txLine + ' <a href="#/transactions" class="text-link">View in Transactions →</a>');
-          void loadAgentWallets();
-          void refreshLiveBalances([wallet]);
+          // The payment changed this wallet's balance: force the
+          // list refresh (which re-reads balances) instead of firing
+          // a second, duplicate balance read for the same wallet
+          // alongside it.
+          void loadAgentWallets(true);
         } else if (body.status === 'pending') {
           say('<strong>Settled, not yet finalized.</strong> The facilitator returned a transaction, but the chain has not finalized it yet. Do not treat this as paid.' + txLine + ' Re-check it in <a href="#/transactions" class="text-link">Transactions</a>.');
         } else if (body.status === 'unknown') {
@@ -10483,7 +10689,13 @@
        agent wallets of the connected owner, each with its own address,
        network, status, funding state and balance (from the backend
        wallet record — never fetched from the node in the browser). */
-    async function loadAgentWallets() {
+    // `forceRefresh` is for explicit refreshes only (the Refresh ↻
+    // button, after a settled checkout): those re-read balances even
+    // inside the freshness window. Every other caller — route entry,
+    // identity-panel resolve, connect — passes nothing, so a second
+    // load while the last good read is still fresh skips the chain
+    // read instead of flickering the balances.
+    async function loadAgentWallets(forceRefresh) {
       const mount = document.getElementById('agent-wallets-mount');
       const statusEl = document.getElementById('agent-wallets-status');
       const badgeEl = document.getElementById('agent-wallets-badge');
@@ -10493,7 +10705,7 @@
         if (statusEl) statusEl.textContent = 'No active owner session — connect your Concordium Wallet from the header to see your agent wallets.';
         /* T1.1: no session means no data — the badge must not keep the
            static LIVE text. */
-        if (badgeEl) { badgeEl.textContent = 'UNAVAILABLE'; badgeEl.className = 'badge-failed'; }
+        setBadgeText(badgeEl, 'UNAVAILABLE', 'badge-failed');
         mount.innerHTML = '';
         return;
       }
@@ -10503,27 +10715,30 @@
         wallets = await fetchOwnerWallets();
       } catch (err) {
         if (statusEl) statusEl.innerHTML = 'Agent wallets unavailable — ' + escapeHtml(errText(err)) + ' No agent wallet data shown.';
-        if (badgeEl) { badgeEl.textContent = 'UNAVAILABLE'; badgeEl.className = 'badge-failed'; }
+        setBadgeText(badgeEl, 'UNAVAILABLE', 'badge-failed');
         mount.innerHTML = '';
         return;
       }
       if (!wallets.length) {
-        if (badgeEl) { badgeEl.textContent = 'EMPTY'; badgeEl.className = 'badge-inconclusive'; }
+        setBadgeText(badgeEl, 'EMPTY', 'badge-inconclusive');
         if (statusEl) statusEl.textContent = 'No agent wallets yet — create an agent on the My Agents page first.';
         mount.innerHTML = '';
         return;
       }
-      if (badgeEl) { badgeEl.textContent = 'LIVE — BACKEND'; badgeEl.className = 'badge-live'; }
-      if (statusEl) statusEl.textContent = wallets.length + ' agent wallet' + (wallets.length === 1 ? '' : 's') + ' for owner ' + owner.account + '. Balances are read live from the chain per wallet (GET /api/wallet/balance); when the read fails the balance shows Not available, never a stored or placeholder value.';
+      setBadgeText(badgeEl, 'LIVE — BACKEND', 'badge-live');
+      if (statusEl) {
+        const loadedText = wallets.length + ' agent wallet' + (wallets.length === 1 ? '' : 's') + ' for owner ' + owner.account + '. Balances are read live from the chain per wallet (GET /api/wallet/balance); a failed read keeps the last good balance on screen, never a stored or placeholder value.';
+        if (statusEl.textContent !== loadedText) statusEl.textContent = loadedText;
+      }
       const gatesByAgent = latestAgentIdentities && latestIdentityGates ? { [String(latestAgentIdentities.tokenId)]: latestIdentityGates } : {};
       const listSignature = walletListSignature(wallets, gatesByAgent);
       const rebuilt = renderWalletListInto(mount, listSignature, () => wallets.map(w => agentWalletCardHtml(w, panelPaymentGateFor(w.agentId), '')).join(''));
       if (rebuilt) bindWalletCardActions(mount);
-      void refreshLiveBalances(wallets);
+      void refreshLiveBalances(wallets, { force: !!forceRefresh });
       void fillWalletActivity(wallets);
 
     }
-    document.getElementById('refresh-agent-wallets-btn').addEventListener('click', () => loadAgentWallets());
+    document.getElementById('refresh-agent-wallets-btn').addEventListener('click', () => loadAgentWallets(true));
     loadAgentWallets();
 
     /* Permissions (#/permissions) — LIVE: reads and writes the real

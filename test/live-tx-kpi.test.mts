@@ -2731,11 +2731,16 @@ test('52. a genuinely deferred response.json() cannot overwrite a newer accepted
     await Promise.resolve();
     ok(!old2Done, 'the older loader is still suspended on its pending JSON (reject scenario)');
     // 4-5. Start and complete the newer request (identical B payload, so
-    // the healthy display takes the unchanged-signature shortcut).
+    // the healthy display takes the unchanged-signature shortcut). The
+    // shortcut publishes the same success text as a full render, so
+    // the shortcut itself is proven by the table assignment count,
+    // not by a distinct message.
+    const setsBeforeNew2 = h.mount.sets;
     const loadNew2 = h.harness.refreshLiveTxTable();
     h.deliverFetch(0, { ok: true, body: { payments: payloadB } });
     await loadNew2;
-    ok(h.summary.textContent.includes('Latest API request succeeded'), 'the newer refresh completed via the healthy shortcut');
+    eq(h.mount.sets, setsBeforeNew2, 'the newer refresh took the unchanged shortcut (no table rewrite)');
+    ok(h.summary.textContent.includes('API response received'), 'the newer refresh published success');
     eq(h.harness.lastLiveTxSignature, afterNewer.signature, 'the newer refresh kept signature B');
     const afterNewer2 = snapshot();
     // 6-7. Reject the older JSON; the loader consumes the rejection in its
