@@ -109,3 +109,69 @@ test('07. wallet hero carries the soft glow wash', () => {
   assert.ok(m, '.wallet-hero rule present');
   assert.ok((m[1] as string).includes('background-image: var(--hero-glow)'), 'hero glow applied');
 });
+
+test('08. nav icons are prominent: 22px, opacity .92, stroke-width 2', () => {
+  const css = polishBlock(styleBlock());
+  const m = css.match(/\.nav-icon\s*\{([^}]*)\}/);
+  assert.ok(m, '.nav-icon rule present in the polish block');
+  assert.ok((m[1] as string).includes('width: 22px'), 'nav icon is 22px');
+  assert.ok((m[1] as string).includes('opacity: 0.92'), 'nav icon opacity is .92');
+  assert.ok((m[1] as string).includes('stroke-width: 2'), 'nav icon stroke is 2');
+  assert.ok(!html.includes('stroke-width="1.75"'), 'no 1.75 icon stroke remains');
+  const icons = html.match(/class="nav-icon"[^>]*stroke-width="2"/g) ?? [];
+  assert.equal(icons.length, 15, 'all 15 nav icons (11 rail + 4 mobile) use stroke-width 2');
+});
+
+test('09. icon classes exist at the mandated sizes and the emblem uses the hero glow', () => {
+  const css = polishBlock(styleBlock());
+  for (const [sel, size] of [
+    ['.at-sec-icon', '22px'],
+    ['.at-kpi-icon', '20px'],
+    ['.at-btn-icon', '16px'],
+    ['.at-sec-num', '28px'],
+    ['.at-empty-icon', '40px'],
+    ['.at-status-ic', '14px'],
+  ] as const) {
+    const m = css.match(new RegExp(sel.replace('.', '\\.') + '\\s*\\{([^}]*)\\}'));
+    assert.ok(m, `${sel} rule present`);
+    assert.ok((m[1] as string).includes(`width: ${size}`), `${sel} is ${size}`);
+  }
+  const emblem = css.match(/\.at-emblem\s*\{([^}]*)\}/);
+  assert.ok(emblem, '.at-emblem rule present');
+  assert.ok((emblem[1] as string).includes('background-image: var(--hero-glow)'), 'emblem uses the hero glow token');
+});
+
+test('10. every tab carries its numbered section marker 01–11 exactly once', () => {
+  for (let n = 1; n <= 11; n++) {
+    const marker = `<span class="at-sec-num" aria-hidden="true">${String(n).padStart(2, '0')}</span>`;
+    assert.equal(html.split(marker).length - 1, 1, `marker ${marker} appears once`);
+  }
+});
+
+test('11. icon svgs share one vocabulary: 24x24, no fill, currentColor, stroke 2', () => {
+  const svgs = html.match(/<svg class="at-(?:sec|kpi|btn|empty|status)-[^"]*"[^>]*>/g) ?? [];
+  assert.ok(svgs.length > 100, `icon svgs present (found ${svgs.length})`);
+  for (const tag of svgs) {
+    for (const attr of ['viewBox="0 0 24 24"', 'fill="none"', 'stroke="currentColor"', 'stroke-width="2"']) {
+      assert.ok(tag.includes(attr), `icon svg carries ${attr}: ${tag.slice(0, 80)}`);
+    }
+  }
+});
+
+test('12. primary buttons and copy buttons carry an icon', () => {
+  assert.ok(html.includes('</svg>Refresh balance</button>'), 'Refresh balance has an icon');
+  assert.ok(html.includes('</svg>Prepare &amp; Send</button>'), 'Prepare & Send has an icon');
+  assert.ok(html.includes('</svg>Pay with x402</button>'), 'Pay with x402 has an icon');
+  const copyWithIcon = (html.match(/<\/svg>Copy<\/button>/g) ?? []).length;
+  const copyTotal = (html.match(/>Copy<\/button>/g) ?? []).length;
+  assert.equal(copyTotal, 9, 'nine Copy buttons');
+  assert.equal(copyWithIcon, copyTotal, 'every Copy button carries an icon');
+  assert.ok(html.includes('class="brand-logo at-emblem"'), 'brand carries the shield emblem');
+  assert.ok(html.includes('class="at-emblem" viewBox="0 0 320 240"'), 'hero shield carries the emblem');
+});
+
+test('13. status badges carry a status icon', () => {
+  for (const cls of ['badge-live', 'badge-pending', 'badge-failed', 'badge-inconclusive', 'badge-demo']) {
+    assert.ok(html.includes(`<span class="${cls}"><svg class="at-status-ic"`), `${cls} badges carry a status icon`);
+  }
+});
