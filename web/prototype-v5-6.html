@@ -42,16 +42,16 @@
 
     :root {
       /* AgentTrust Design Language — Light, Flat, Restrained */
-      --bg-base: #FFFFFF;
-      --bg-subtle: #F5F5F5;
+      --bg-base: #F8FAFC;
+      --bg-subtle: #F1F5F9;
       --bg-surface: #FFFFFF;
       --bg-surface-elevated: #FFFFFF;
       --bg-elevated: #FFFFFF;
-      --bg-surface-inset: #F5F5F5;
+      --bg-surface-inset: #F1F5F9;
       --bg-sidebar: #FFFFFF;
 
       /* Flat Architectural Hairlines */
-      --border-hairline: #E5E7EB;
+      --border-hairline: rgba(15, 23, 42, 0.08);
       --border-subtle: #D1D5DB;
       --border-elevated: #111111;
       --border-highlight: #38BDF8;
@@ -83,8 +83,11 @@
       --radius-md: 10px;
       --radius-lg: 12px;
       --radius-pill: 9999px;
-      --shadow-surface: none;
-      --shadow-elevated: 0 1px 2px rgba(17, 17, 17, 0.04);
+      --shadow-surface: 0 1px 2px rgba(15, 23, 42, 0.05);
+      --shadow-elevated: 0 1px 2px rgba(15, 23, 42, 0.06), 0 8px 24px rgba(15, 23, 42, 0.08);
+      --shadow-card: 0 1px 2px rgba(15, 23, 42, 0.05), 0 1px 3px rgba(15, 23, 42, 0.03);
+      --card-top-highlight: inset 0 1px 0 rgba(255, 255, 255, 0.75);
+      --hero-glow: radial-gradient(ellipse 90% 70% at 50% 0%, rgba(56, 189, 248, 0.10), transparent 70%);
 
       /* Font Stacks */
       --font-sans: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
@@ -151,13 +154,13 @@
 
     [data-theme="dark"] {
       --bg-base: #030712;
-      --bg-subtle: #0A1633;
-      --bg-surface: #0A1633;
-      --bg-surface-elevated: #0F1D42;
-      --bg-elevated: #0F1D42;
-      --bg-surface-inset: #060D1F;
+      --bg-subtle: #0B1832;
+      --bg-surface: #0D1C3D;
+      --bg-surface-elevated: #122449;
+      --bg-elevated: #122449;
+      --bg-surface-inset: #071022;
       --bg-sidebar: #030712;
-      --border-hairline: #1E293B;
+      --border-hairline: rgba(148, 163, 184, 0.16);
       --border-subtle: #334155;
       --border-elevated: #475569;
       --border-highlight: #38BDF8;
@@ -168,6 +171,11 @@
       --accent-hover: #7DD3FC;
       --accent-soft: rgba(56, 189, 248, 0.14);
       --on-accent: #030712;
+      --shadow-surface: 0 1px 2px rgba(0, 0, 0, 0.35);
+      --shadow-elevated: 0 1px 2px rgba(0, 0, 0, 0.40), 0 12px 32px rgba(0, 0, 0, 0.45);
+      --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.35), 0 2px 8px rgba(0, 0, 0, 0.25);
+      --card-top-highlight: inset 0 1px 0 rgba(255, 255, 255, 0.06);
+      --hero-glow: radial-gradient(ellipse 90% 70% at 50% 0%, rgba(56, 189, 248, 0.16), transparent 70%);
       --accent-blue-soft: rgba(37, 99, 235, 0.16);
       --accent-lime-bg: #365314;
       --accent-lime-border: #65A30D;
@@ -4485,6 +4493,116 @@
     .at-footer-links a { font-size: 13.5px; color: var(--text-secondary); text-decoration: none; white-space: nowrap; }
     .at-footer-links a:hover { color: var(--text-primary); }
     .at-footer-meta { font-size: 12.5px; color: var(--text-muted); }
+
+    /* =====================================================================
+       UI POLISH 2026-12-05 — paint-only elevation, typography and control
+       refinement (Linear / Stripe / Vercel register, light + dark).
+       CSS only: no DOM, ID, class, copy, JS, endpoint or data change.
+       Protected floors are untouched: status lines 57px/95px, hero
+       1.15em, badge 126px, activity 46px, summary 57px, detail-status
+       38px. New tokens live in :root / [data-theme="dark"] above:
+       --shadow-card, --card-top-highlight, --hero-glow.
+       ===================================================================== */
+
+    /* --- 1. Surface elevation: cards lift off the canvas, hairline
+           borders stay 1px, top-edge highlight on primary cards. --- */
+    .glass-card,
+    .glass-panel-elevated,
+    .flat-panel,
+    .stat-card {
+      box-shadow: var(--shadow-card), var(--card-top-highlight);
+    }
+
+    /* --- 2. KPI & hero numerals: tabular figures, tighter tracking,
+           soft glow wash behind the wallet hero balance. --- */
+    .wallet-hero-balance,
+    .stat-value,
+    .at-kpi-strip strong,
+    .provider-metric-val {
+      font-variant-numeric: tabular-nums;
+    }
+    .wallet-hero-balance {
+      letter-spacing: -0.02em;
+    }
+    .wallet-hero {
+      background-image: var(--hero-glow);
+      border-radius: var(--radius-md);
+      padding: 10px 8px 6px;
+    }
+    .wallet-hero-label {
+      font-weight: 600;
+      letter-spacing: 0.06em;
+      text-transform: uppercase;
+    }
+    .stat-label {
+      letter-spacing: 0.01em;
+    }
+
+    /* --- 3. Controls, pills & tables: 150ms ease, calm hover, soft
+           focus ring; click/focus behaviour unchanged. --- */
+    .btn-accent,
+    .btn-black-pill,
+    .btn-sm-accent,
+    .btn-sm-ghost,
+    .btn-ghost,
+    .wallet-send-btn,
+    .wallet-receive-btn,
+    .filter-chip,
+    .period-btn,
+    .tx-copy-btn,
+    .wallet-copy-btn,
+    .form-input,
+    .form-select,
+    .at-dropdown-btn {
+      transition: background-color 150ms ease, border-color 150ms ease,
+        color 150ms ease, box-shadow 150ms ease;
+    }
+    .wallet-copy-btn:hover {
+      border-color: var(--accent);
+      color: var(--accent);
+    }
+    .tx-copy-btn:hover,
+    .wallet-copy-btn:hover {
+      background: var(--bg-subtle);
+    }
+    .form-input:focus,
+    .form-select:focus {
+      box-shadow: 0 0 0 3px var(--accent-soft);
+    }
+    .period-btn:hover:not(.active) {
+      color: var(--text-primary);
+      background: var(--bg-subtle);
+    }
+    .tx-table tr {
+      transition: background-color 150ms ease;
+    }
+    .tx-table tbody tr:hover {
+      background: var(--bg-subtle);
+    }
+    .badge-demo,
+    .badge-live,
+    .badge-pending,
+    .badge-inconclusive,
+    .badge-failed,
+    .badge-verified,
+    .badge-placeholder {
+      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.25);
+    }
+    .badge-live::before,
+    .badge-pending::before,
+    .badge-failed::before,
+    .badge-inconclusive::before {
+      flex-shrink: 0;
+      box-shadow: 0 0 0 2px rgba(100, 116, 139, 0.25);
+    }
+
+    /* --- 4. Spacing rhythm: airier section headers, same density. --- */
+    .at-page-header {
+      margin-bottom: var(--space-5);
+    }
+    .page-view {
+      gap: 24px;
+    }
 </style>
 </head>
 <body>
