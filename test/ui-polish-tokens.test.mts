@@ -175,3 +175,21 @@ test('13. status badges carry a status icon', () => {
     assert.ok(html.includes(`<span class="${cls}"><svg class="at-status-ic"`), `${cls} badges carry a status icon`);
   }
 });
+
+test('14. pending and failed badges follow theme tokens, not hardcoded light colors', () => {
+  const css = styleBlock();
+  const pending = css.match(/\.badge-pending\s*\{([^}]*)\}/);
+  const failed = css.match(/\.badge-failed\s*\{([^}]*)\}/);
+  assert.ok(pending, '.badge-pending rule present');
+  assert.ok(failed, '.badge-failed rule present');
+  assert.ok((pending[1] as string).includes('background: var(--warning-bg)'), 'pending background follows the theme token');
+  assert.ok((pending[1] as string).includes('color: var(--warning)'), 'pending text follows the theme token');
+  assert.ok((failed[1] as string).includes('background: var(--danger-bg)'), 'failed background follows the theme token');
+  assert.ok((failed[1] as string).includes('color: var(--danger)'), 'failed text follows the theme token');
+  assert.ok(!(pending[1] as string).includes('#FEF3C7'), 'pending has no hardcoded light background');
+  assert.ok(!(failed[1] as string).includes('#FEE2E2'), 'failed has no hardcoded light background');
+  const dark = darkRoot(css);
+  for (const token of ['--warning: #FDE68A', '--warning-bg: #451A03', '--danger: #FECACA', '--danger-bg: #450A0A']) {
+    assert.ok(dark.includes(token), `dark theme defines ${token}`);
+  }
+});
