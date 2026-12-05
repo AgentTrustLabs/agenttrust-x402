@@ -519,6 +519,64 @@ test('24. dashboard metrics come from the live list only; empty and error states
   notOk(/stat-value">\d/.test(dash), 'no hardcoded stat values in the dashboard markup');
 });
 
+
+// ── My Agents: live wallet record without provisioning fields ────────────
+
+test('25. live 1004 record: funded address confirmed, readiness not reported without a panel gate', () => {
+  // The live GET /api/wallets record for agent 1004 (shape observed
+  // 2026-12-04): accountAddress + funded + stored balance, and NO
+  // provisioning / deploymentStatus / credentialIndex / threshold /
+  // paymentReady / paymentReadinessMissing fields at all. Undefined
+  // overrides drop those keys when the record crosses into the vm.
+  const live = pageWallet({
+    accountAddress: '32VsMpTYVive9NbxYWdZw8AE5YYxNbkxmXfqocvUJaU7XdDU2E',
+    fundingStatus: 'funded',
+    balanceMicroCcd: '18131047160',
+    provisioning: undefined, deploymentStatus: undefined,
+    credentialIndex: undefined, threshold: undefined,
+    paymentReady: undefined, paymentReadinessMissing: undefined,
+    paymentReadiness: undefined, recoveryCredentialStatus: undefined,
+  });
+  eq(page.confirmedAccountAddress(live), '32VsMpTYVive9NbxYWdZw8AE5YYxNbkxmXfqocvUJaU7XdDU2E', 'funded record address is the confirmed account');
+  notOk(page.noAccountProven(live), 'absent provisioning state proves no absence');
+  ok(page.provisioningHtml(live).includes('not reported'), 'provisioning line says not reported');
+  const out = page.walletReadinessHtml(live);
+  ok(out.includes('<span class="badge-inconclusive">NOT REPORTED</span>'), 'absent verdict reads NOT REPORTED');
+  notOk(out.includes('<span class="badge-inconclusive">NOT PAYMENT READY</span>'), 'no false not-ready badge');
+  const ready = page.walletReadinessHtml(live, { paymentReady: true, paymentReason: 'ready_expiry_unreported', permissionExpiryUnknown: true });
+  ok(ready.includes('<span class="badge-live">PAYMENT READY</span>'), 'panel-ready gate shows PAYMENT READY on the card');
+  notOk(ready.includes('NOT PAYMENT READY'), 'no contradicting verdict');
+});
+
+test('26. card templates never claim no account from absent provisioning data', () => {
+  // ACCOUNT lines: confirmed address, else proven-absence wording,
+  // else the honest reported wording.
+  eq(html.split("noAccountProven(w) ? 'No confirmed on-chain account yet' : 'No confirmed on-chain account reported'").length - 1, 2, 'two proven-absence wordings in the shared card (ACCOUNT line + address row)');
+  // Agents-list pending paragraph only when no account is proven.
+  const cardSrc = extractFunctionSource('agentWalletCardHtml');
+  ok(extractFunctionSource('loadAgentsPage').includes('!confirmedAddress && noAccountProven(w)'), 'agents-list pending paragraph gated on proven absence');
+  ok(html.includes('No confirmed on-chain account reported — the API did not report a provisioning state, so account existence is not established from this record.'), 'agents-list honest fallback present');
+  // Wallet-page funding paragraph: same gate.
+  ok(cardSrc.includes('noAccountProven(w)'), 'shared card receive panel gated on proven absence');
+  ok(html.includes('No confirmed on-chain account reported — the API did not report a provisioning state, so funding readiness is not established from this record.'), 'wallet-page honest fallback present');
+  // Readiness renders take the panel gate.
+  eq(html.split('agentWalletCardHtml(w, panelPaymentGateFor(w.agentId)').length - 1, 2, 'two render sites use the shared card with the panel gate (wallet list + detail; the agents list renders compact rows instead)');
+  ok(cardSrc.includes('walletReadinessHtml(w, panelGate)'), 'shared card renders readiness from the panel gate once');
+  // The panel refreshes the lists after the gates resolve.
+  const panel = extractFunctionSource('renderIdentityPanel');
+  ok(panel.includes('void loadAgentWallets()'), 'panel refreshes the wallet list');
+  ok(panel.includes('void loadAgentsPage()'), 'panel refreshes the agents list');
+  // Provisioning-flow messages for a genuinely new wallet keep the
+  // pending wording (that path is genuinely correct).
+  eq(html.split("No confirmed on-chain account yet — credential deployment pending.'));").length - 1, 3, 'three provision-flow messages keep the pending wording');
+});
+
+test('27. x402 pre-check refuses on an unconfirmed account without claiming none exists', () => {
+  ok(html.includes('has no confirmed on-chain account (status: '), 'pre-check names confirmation, not existence');
+  notOk(html.includes('has no on-chain account yet (status: '), 'old existence claim gone');
+  ok(html.includes('until its Concordium account is confirmed. No payment attempted.'), 'pre-check states the confirmation requirement');
+});
+
 test('28. wallet card fields collapse by card width and long values wrap', () => {
   // The bar collapses on its own width: auto-fit tracks are sized
   // against the grid container, so a narrow card on a wide-viewport
@@ -852,14 +910,22 @@ test('34. wallet details start closed and keep every diagnostic field', () => {
   ok(noGate.includes('NOT REPORTED'), 'no panel gate means NOT REPORTED, never not-ready');
 });
 
-test('35. all three render sites share the card and fill activity in place', () => {
-  for (const name of ['loadAgentWallets', 'loadAgentsPage', 'showAgentWalletDetail']) {
+test('35. wallet list and detail share the card; the agents list renders compact rows', () => {
+  for (const name of ['loadAgentWallets', 'showAgentWalletDetail']) {
     const fnSrc = extractFunctionSource(name);
     ok(fnSrc.includes('agentWalletCardHtml(w, panelPaymentGateFor(w.agentId)'), name + ' renders the shared card');
     ok(fnSrc.includes('renderWalletListInto'), name + ' renders through the render-once gate');
     ok(fnSrc.includes('void fillWalletActivity('), name + ' fills activity in place');
     ok(fnSrc.includes('bindWalletCardActions'), name + ' binds card actions after a rebuild');
   }
+  // The agents list renders compact rows instead of the full wallet card:
+  // no Send/Receive/Assets/Activity there; each row links to the Wallet page.
+  const agentsSrc = extractFunctionSource('loadAgentsPage');
+  notOk(agentsSrc.includes('agentWalletCardHtml(w, panelPaymentGateFor(w.agentId)'), 'loadAgentsPage does not render the shared card');
+  ok(agentsSrc.includes('renderWalletListInto'), 'loadAgentsPage renders through the render-once gate');
+  ok(agentsSrc.includes('agentCompactRowHtml'), 'loadAgentsPage renders compact agent rows');
+  notOk(agentsSrc.includes('void fillWalletActivity('), 'loadAgentsPage does not fill activity');
+  ok(extractFunctionSource('agentCompactRowHtml').includes('href="#/wallet"'), 'compact row links to the Wallet page');
   notOk(extractFunctionSource('loadAgentWallets').includes('mount.innerHTML = wallets.map'), 'wallet list no longer rebuilds from the map');
   notOk(extractFunctionSource('loadAgentsPage').includes('grid.innerHTML = wallets.map'), 'agents list no longer rebuilds from the map');
   const detail = extractFunctionSource('showAgentWalletDetail');
