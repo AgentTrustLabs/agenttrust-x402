@@ -627,6 +627,18 @@
       min-width: 160px;
     }
 
+    /* Mobile top-bar page title: hidden on desktop, shown <=768px. */
+    .at-mobile-page-title {
+      display: none;
+      font-weight: 700;
+      font-size: 15px;
+      color: var(--text-primary);
+      min-width: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
     .search-box {
       position: relative;
       width: 100%;
@@ -2274,6 +2286,25 @@
       margin-top: 4px;
     }
 
+    /* Compact "API not configured" alert: one short line + a Settings
+       CTA; the long cause sits behind this closed Details toggle.
+       (Distinct from details.at-details, the bordered accordion.) */
+    .at-api-details {
+      margin-top: 8px;
+      font-size: 12px;
+      font-weight: 400;
+      line-height: 1.55;
+      color: var(--text-secondary);
+    }
+    .at-api-details summary {
+      cursor: pointer;
+      color: var(--text-primary);
+      font-weight: 600;
+    }
+    .at-api-details summary:hover {
+      color: var(--accent);
+    }
+
     .btn-retry-registry {
       min-height: 44px;
       padding: 10px 18px;
@@ -2666,6 +2697,296 @@
       flex-direction: column;
       gap: 12px;
     }
+
+    /* Long values on the wallet card (Receive line, funding line) and
+       in the wallet-page identity panel (registry owner, wallet
+       address) wrap instead of overflowing their column. */
+    .agent-runtime-card > * {
+      min-width: 0;
+    }
+
+    .agent-runtime-card code,
+    #identity-panel code {
+      overflow-wrap: anywhere;
+      word-break: break-all;
+    }
+
+    #identity-roles > div,
+    #identity-gates > div {
+      overflow-wrap: anywhere;
+    }
+
+    /* The wallet-list status lines sit directly above the cards, so
+       their height is the cards' vertical position: the success text
+       wraps to ~3 lines on desktop and ~5 lines on a phone, while the
+       loading text is 1 line. Reserve that height even while loading,
+       so a text change alone cannot move the cards. The no-reset
+       rule in the loaders is the primary fix; this is the backstop. */
+    #agent-wallets-status,
+    #agents-status-line {
+      min-height: 57px;
+    }
+
+    /* The wallet badge swaps LOADING → LIVE — BACKEND / UNAVAILABLE /
+       EMPTY. Reserve the widest value (LIVE — BACKEND, 14 mono chars
+       ≈ 120px with padding and dot) so the swap cannot push the
+       Refresh button or wrap the header. */
+    #agent-wallets-badge {
+      min-width: 126px;
+      justify-content: center;
+    }
+
+    /* The live-payment summary and the wallet-detail status are
+       status lines above content, same as the wallet-list status
+       above: reserve their loaded height so a shorter message
+       (STALE / ERROR / Loading…) cannot pull the content below up.
+       57px ≈ 3 lines at the summary size; 38px ≈ 2 lines at the
+       12.5px detail size. Both are floors, not caps: a longer wrap
+       on a narrow phone still grows past them. */
+    #live-payment-summary {
+      min-height: 57px;
+    }
+
+    #agent-wallet-detail-status {
+      min-height: 38px;
+    }
+
+    /* Wallet card (crypto-wallet layout): hero balance, address row,
+       Send / Receive actions, Assets, Activity, collapsible details.
+       The action row collapses to one column on narrow cards. */
+    .wallet-hero {
+      text-align: center;
+      padding: 6px 0 2px;
+    }
+
+    .wallet-hero-label {
+      font-size: 12px;
+      color: var(--text-muted);
+    }
+
+    .wallet-hero-balance {
+      font-size: clamp(28px, 7vw, 40px);
+      font-weight: 800;
+      line-height: 1.15;
+      overflow-wrap: anywhere;
+      /* One line, always: the placeholder below is one line too, so
+         the slot is the same height empty, filled, or failed — the
+         value arriving cannot push the elements below down. */
+      min-height: 1.15em;
+    }
+
+    /* A balance span that keeps its last good value after a failed
+       refresh carries a dotted underline — a visible stale cue that
+       adds no box and moves nothing. */
+    [data-balance-stale="1"] {
+      text-decoration: underline dotted;
+    }
+
+    .wallet-hero-sub {
+      font-size: 13px;
+      color: var(--text-secondary);
+      margin-top: 2px;
+      overflow-wrap: anywhere;
+    }
+
+    .wallet-address-row {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+      padding: 9px 11px;
+      border-radius: var(--radius-xs);
+      background: var(--bg-subtle);
+      border: 1px solid var(--border-hairline);
+      font-size: 13px;
+    }
+
+    .wallet-address-row code {
+      font-size: 13px;
+    }
+
+    .wallet-copy-btn {
+      padding: 3px 9px;
+      border-radius: var(--radius-pill);
+      background: var(--bg-base);
+      border: 1px solid var(--border-subtle);
+      color: var(--text-primary);
+      font-size: 11.5px;
+      font-weight: 600;
+      cursor: pointer;
+      font-family: inherit;
+    }
+
+    /* Copy button inside tables (hash / task id / payTo cells). */
+    .tx-copy-btn {
+      padding: 3px 9px;
+      border-radius: var(--radius-pill);
+      background: var(--bg-base);
+      border: 1px solid var(--border-subtle);
+      color: var(--text-primary);
+      font-size: 11.5px;
+      font-weight: 600;
+      cursor: pointer;
+      font-family: inherit;
+      white-space: nowrap;
+    }
+    .tx-copy-btn:hover {
+      border-color: var(--accent);
+      color: var(--accent);
+    }
+
+    .wallet-actions {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 10px;
+    }
+
+    @media (max-width: 480px) {
+      .wallet-actions {
+        grid-template-columns: 1fr;
+      }
+      #agent-wallets-status,
+      #agents-status-line {
+        min-height: 95px;
+      }
+    }
+
+    .wallet-send-btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      padding: 12px 16px;
+      border-radius: var(--radius-pill);
+      background: #F97316;
+      border: 1px solid #F97316;
+      color: #FFFFFF;
+      font-size: 15px;
+      font-weight: 700;
+      text-decoration: none;
+      cursor: pointer;
+      font-family: inherit;
+    }
+
+    .wallet-send-btn:hover {
+      background: #EA580C;
+      border-color: #EA580C;
+      color: #FFFFFF;
+    }
+
+    .wallet-receive-btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      padding: 12px 16px;
+      border-radius: var(--radius-pill);
+      background: transparent;
+      border: 1px solid var(--border-subtle);
+      color: var(--text-primary);
+      font-size: 15px;
+      font-weight: 700;
+      cursor: pointer;
+      font-family: inherit;
+    }
+
+    .wallet-receive-btn:hover {
+      border-color: var(--accent);
+      color: var(--accent);
+    }
+
+    .wallet-section-title {
+      font-size: 13px;
+      font-weight: 700;
+      color: var(--text-secondary);
+      text-align: center;
+      margin: 4px 0 0;
+    }
+
+    .wallet-asset-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 10px 12px;
+      border: 1px solid var(--border-hairline);
+      border-radius: var(--radius-xs);
+      background: var(--bg-subtle);
+    }
+
+    .wallet-activity-row {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      padding: 9px 2px;
+      border-bottom: 1px solid var(--border-hairline);
+      font-size: 13px;
+    }
+
+    /* The activity mount reserves one row (46px: 28px icon + 18px
+       padding) so the placeholder, the error line, and the first
+       loaded row all occupy the same slot; only genuine multi-row
+       content grows past it. */
+    [data-wallet-activity-for] {
+      min-height: 46px;
+    }
+
+    .wallet-activity-row:last-child {
+      border-bottom: 0;
+    }
+
+    .wallet-activity-icon {
+      flex-shrink: 0;
+      width: 28px;
+      height: 28px;
+      border-radius: 50%;
+      background: var(--success-bg);
+      color: var(--success);
+      border: 1px solid var(--success);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 14px;
+      font-weight: 700;
+    }
+
+    .wallet-activity-icon-archive {
+      background: var(--bg-subtle);
+      color: var(--text-secondary);
+      border-color: var(--border-subtle);
+    }
+
+    .wallet-details {
+      border: 1px solid var(--border-hairline);
+      border-radius: var(--radius-xs);
+      background: var(--bg-subtle);
+      padding: 10px 12px;
+    }
+
+    .wallet-details summary {
+      cursor: pointer;
+      font-weight: 600;
+      font-size: 13.5px;
+      list-style: none;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+    }
+
+    .wallet-details summary::-webkit-details-marker {
+      display: none;
+    }
+
+    .wallet-details summary::after {
+      content: '\2304';
+      font-size: 16px;
+      color: var(--text-secondary);
+    }
+
+    .wallet-details[open] summary::after {
+      content: '\2303';
+    }
+
 
     .runtime-pipeline-bar {
       display: grid;
@@ -3132,6 +3453,7 @@
 
     .tx-table-wrap {
       overflow-x: auto;
+      -webkit-overflow-scrolling: touch;
     }
 
     .tx-table {
@@ -3145,7 +3467,7 @@
       padding: 10px 10px;
       color: var(--text-muted);
       font-size: 10.5px;
-      font-family: var(--font-mono);
+      font-family: var(--font-sans);
       text-transform: uppercase;
       letter-spacing: 0.05em;
       font-weight: 700;
@@ -3157,9 +3479,22 @@
     .tx-table td {
       padding: 11px 10px;
       border-bottom: 1px solid var(--border-hairline);
-      font-family: var(--font-mono);
+      font-family: var(--font-sans);
       font-size: 12px;
       white-space: nowrap;
+      min-width: 0;
+    }
+
+    /* Monospace is reserved for technical values inside tables. */
+    .tx-table td code,
+    .tx-table td .tx-hash,
+    .tx-table td a.tx-link {
+      font-family: var(--font-mono);
+    }
+    .tx-table td code,
+    .tx-table td .tx-hash {
+      overflow-wrap: anywhere;
+      word-break: break-all;
     }
 
     .tx-table tr.clickable-tx {
@@ -3740,6 +4075,13 @@
         padding: 10px 12px;
         gap: 8px;
       }
+      /* One title, no wordmark: hamburger + logo + page title + Connect. */
+      .at-mobile-page-title {
+        display: block;
+      }
+      .at-global-header .brand > div {
+        display: none;
+      }
       .at-header-center {
         order: 3;
         flex: 1 1 100%;
@@ -4136,15 +4478,13 @@
       background: var(--bg-surface);
       margin-top: 8px;
     }
-    .at-footer-inner { max-width: 1280px; margin: 0 auto; padding: 40px 20px 24px; }
-    .at-footer-grid { display: grid; grid-template-columns: 1fr; gap: 32px; }
-    @media (min-width: 768px) { .at-footer-grid { grid-template-columns: 2fr 1fr 1fr 1fr; gap: 40px; } }
-    .at-footer-brand p { font-size: 14px; color: var(--text-secondary); line-height: 1.6; max-width: 280px; margin-top: 12px; }
-    .at-footer-brand .brand-logo { width: 32px; height: 32px; }
-    .at-footer-col h4 { font-size: 13px; font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase; color: var(--text-primary); margin-bottom: 16px; }
-    .at-footer-col a { display: block; font-size: 14px; color: var(--text-secondary); margin-bottom: 10px; text-decoration: none; }
-    .at-footer-col a:hover { color: var(--text-primary); }
-    .at-footer-bottom { border-top: 1px solid var(--border-hairline); margin-top: 40px; padding-top: 24px; display: flex; flex-wrap: wrap; gap: 8px 24px; justify-content: space-between; font-size: 13px; color: var(--text-muted); }
+    .at-footer-inner { max-width: 1280px; margin: 0 auto; padding: 20px 20px 24px; }
+    .at-footer-compact { display: flex; flex-direction: column; gap: 12px; }
+    .at-footer-compact .brand-logo { width: 28px; height: 28px; }
+    .at-footer-links { display: flex; flex-wrap: wrap; gap: 6px 20px; }
+    .at-footer-links a { font-size: 13.5px; color: var(--text-secondary); text-decoration: none; white-space: nowrap; }
+    .at-footer-links a:hover { color: var(--text-primary); }
+    .at-footer-meta { font-size: 12.5px; color: var(--text-muted); }
 </style>
 </head>
 <body>
@@ -4172,6 +4512,7 @@
         </div>
       </a>
 
+      <span class="at-mobile-page-title" id="mobile-page-title">Dashboard</span>
     </div>
 
     <div class="at-header-center">
@@ -4830,7 +5171,7 @@
 
         <div class="at-state-panel" id="a2a-state-panel" role="status" aria-live="polite" hidden>
           <div class="at-state-title">The website cannot currently reach the A2A API.</div>
-          <div class="at-state-body">No A2A API base URL is configured in this website build, so no request was made. The A2A backend itself exists; this website build has no connection to it. Task submission and history are unavailable here. <a href="#/identity" class="text-link">View agent identity</a> for token #1004.</div>
+          <div class="at-state-body">The A2A API is not configured — task submission and history are unavailable here. <a href="#/settings" class="text-link">Open Settings</a> to check the API configuration. <a href="#/identity" class="text-link">View agent identity</a> for token #1004.<details class="at-api-details"><summary>Details</summary>No A2A API base URL is configured in this website build, so no request was made. The A2A backend itself exists; this website build has no connection to it.</details></div>
         </div>
 
         <!-- Agent Card (fetched live from the A2A server). -->
@@ -5517,6 +5858,23 @@
             </div>
           </div>
 
+          <!-- API configuration (build-time): the one place that names
+               which service base URL is missing, so the "not configured"
+               banners can link here instead of repeating the long cause.
+               Base URLs are set at build time, not in this browser. -->
+          <div class="inspector-card" id="settings-card-api-config">
+            <div class="card-header">
+              <span class="card-title">API configuration</span>
+              <span class="badge-inconclusive">BUILD-TIME</span>
+            </div>
+            <div style="font-size:12.5px;color:var(--text-secondary);margin-bottom:12px;">API base URLs are set at build time (<code>AGENTTRUST_PAIRING_API_BASE_URL</code>, <code>AGENTTRUST_RESOURCE_API_BASE_URL</code>, <code>AGENTTRUST_A2A_API_BASE_URL</code>), not in this browser. A missing base URL means the website makes no request to that service — nothing is silently substituted.</div>
+            <div class="kv-list" id="settings-api-config-rows">
+              <div class="kv-row"><span class="kv-label">Pairing API</span><span class="kv-val">Loading…</span></div>
+              <div class="kv-row"><span class="kv-label">Resource API</span><span class="kv-val">Loading…</span></div>
+              <div class="kv-row"><span class="kv-label">A2A API</span><span class="kv-val">Loading…</span></div>
+            </div>
+          </div>
+
           <!-- Docs & Spec: protocol documentation, not preferences. -->
           <div class="inspector-card" id="settings-card-manifest">
             <div class="card-header">
@@ -5527,9 +5885,10 @@
               <span class="eyebrow-label" style="margin-bottom:8px;display:block;">SECTIONS</span>
               <ul class="docs-side-list">
                 <li><a href="#/settings" data-settings-scroll="settings-card-appearance">1. Local preferences</a></li>
-                <li><a href="#/settings" data-settings-scroll="settings-card-motion">2. Motion &amp; 3D Controls</a></li>
-                <li><a href="#/settings" data-settings-scroll="settings-card-manifest">3. On-Chain Truth Spec</a></li>
-                <li><a href="#/settings" data-settings-scroll="settings-card-boundaries">4. Prototype Boundaries</a></li>
+                <li><a href="#/settings" data-settings-scroll="settings-card-api-config">2. API configuration</a></li>
+                <li><a href="#/settings" data-settings-scroll="settings-card-motion">3. Motion &amp; 3D Controls</a></li>
+                <li><a href="#/settings" data-settings-scroll="settings-card-manifest">4. On-Chain Truth Spec</a></li>
+                <li><a href="#/settings" data-settings-scroll="settings-card-boundaries">5. Prototype Boundaries</a></li>
               </ul>
             </div>
             <div class="kv-list">
@@ -5565,45 +5924,28 @@
       <!-- Site footer (T4.3): once in the shell, renders on every route. -->
       <footer class="at-site-footer">
         <div class="at-footer-inner">
-          <div class="at-footer-grid">
-            <div class="at-footer-brand">
-              <a href="/" class="brand">
-                <svg class="brand-logo" viewBox="0 0 48 48" fill="none">
-                  <rect x="3" y="3" width="42" height="42" rx="10" fill="#0A1633"/>
-                  <path d="M24 10 12 36h6.5L24 24.5 29.5 36H36L24 10Z" fill="#FFFFFF"/>
-                  <rect x="19" y="29" width="10" height="4" rx="1" fill="#38BDF8"/>
-                </svg>
-                <div>
-                  <span class="brand-title">AgentTrust</span>
-                  <span class="brand-sub">x402</span>
-                </div>
-              </a>
-              <p>Secure &amp; transparent AI agent economy on Concordium. Identity, permission, and settlement — verifiable on-chain.</p>
-              <div style="margin-top:16px;"><span class="badge-live">Concordium Testnet</span></div>
-            </div>
-            <div class="at-footer-col">
-              <h4>Product</h4>
+          <div class="at-footer-compact">
+            <a href="#/dashboard" class="brand">
+              <svg class="brand-logo" viewBox="0 0 48 48" fill="none">
+                <rect x="3" y="3" width="42" height="42" rx="10" fill="#0A1633"/>
+                <path d="M24 10 12 36h6.5L24 24.5 29.5 36H36L24 10Z" fill="#FFFFFF"/>
+                <rect x="19" y="29" width="10" height="4" rx="1" fill="#38BDF8"/>
+              </svg>
+              <span class="brand-title">AgentTrust&nbsp;x402</span>
+            </a>
+            <nav class="at-footer-links" aria-label="Footer">
               <a href="#/dashboard">Dashboard</a>
               <a href="#/discover">Discover agents</a>
               <a href="#/transactions">Transactions</a>
-            </div>
-            <div class="at-footer-col">
-              <h4>Developers</h4>
-              <a href="#/settings">Docs &amp; Spec</a>
               <a href="#/identity">Agent identity</a>
+              <a href="#/settings">Settings</a>
               <a href="https://api.sabokun.my.id/agenttrust/.well-known/agent-card.json" target="_blank" rel="noopener">Agent card (JSON)</a>
               <a href="https://api.sabokun.my.id/agenttrust/api/payments" target="_blank" rel="noopener">Live payments API</a>
-            </div>
-            <div class="at-footer-col">
-              <h4>Resources</h4>
-              <a href="/">Landing page</a>
-              <a href="https://wallet.sabokun.my.id" target="_blank" rel="noopener">Production site</a>
               <a href="https://ccdexplorer.io/testnet/" target="_blank" rel="noopener">CCDExplorer (Testnet)</a>
-            </div>
-          </div>
-          <div class="at-footer-bottom">
-            <span>© 2026 AgentTrust x402</span>
-            <span>Built on Concordium · Powered by x402 · All figures are live Testnet data</span>
+              <a href="https://wallet.sabokun.my.id" target="_blank" rel="noopener">Production site</a>
+              <a href="/">Landing page</a>
+            </nav>
+            <span class="at-footer-meta">© 2026 AgentTrust x402 · Concordium Testnet · All figures are live Testnet data</span>
           </div>
         </div>
       </footer>
@@ -5789,8 +6131,11 @@
       if (m === 'wallet_unavailable') return 'Concordium Wallet unavailable — the extension could not be reached.';
       if (m === 'signature_rejected') return 'Signature rejected in the wallet — nothing was submitted.';
       if (m.startsWith('service_not_configured:')) {
+        // Short on purpose: the long cause ("no base URL is set, no
+        // request was made") lives behind a closed Details toggle at the
+        // two banner sites, never repeated inline on every page.
         const svc = m.slice('service_not_configured:'.length);
-        return `The ${svc} API is not configured — no base URL is set for it, so no request was made. No data shown.`;
+        return `The ${svc} API is not configured.`;
       }
       if (m.startsWith('unknown_api_route:')) {
         return `Unknown API route ${m.slice('unknown_api_route:'.length)} — no backend service owns it. No request was made.`;
@@ -5849,6 +6194,345 @@
           : 'Not available';
         spans.forEach((s) => { s.textContent = text; });
       }
+    }
+
+    // Re-read the live balance for one wallet card on demand (the
+    // Refresh balance button in the card hero). Session-free, like
+    // refreshLiveBalances above: it only re-runs the public chain
+    // read for this wallet, in place — it never rebuilds the card
+    // and never touches the session. A manual refresh is explicit,
+    // so it always re-reads, even inside the freshness window.
+    async function refreshOneLiveBalance(walletId, btn) {
+      if (btn) btn.textContent = 'Refreshing…';
+      try {
+        await refreshLiveBalances([{ walletId }], { force: true });
+      } finally {
+        if (btn) btn.textContent = 'Refresh balance';
+      }
+    }
+
+    // Wallet balance in CCD from a live chain read: `balanceCcd`
+    // when the read carries one, else derived from the read's
+    // `balanceMicroCcd` (1 CCD = 1,000,000 µCCD), two decimals.
+    // 'Not available' when neither parses — never a placeholder
+    // number, never the stored record balance.
+    function fmtCcdBalance(balanceCcd, balanceMicroCcd) {
+      let n = null;
+      if (typeof balanceCcd === 'string' && balanceCcd.trim() !== '') {
+        const parsed = Number(balanceCcd);
+        if (Number.isFinite(parsed)) n = parsed;
+      }
+      if (n === null && balanceMicroCcd !== null && balanceMicroCcd !== undefined && balanceMicroCcd !== '') {
+        const micro = Number(balanceMicroCcd);
+        if (Number.isFinite(micro)) n = micro / 1000000;
+      }
+      if (n === null) return 'Not available';
+      return n.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) + ' CCD';
+    }
+
+    // Truncated account address for the wallet card address row
+    // (first 8 + last 6 characters).
+    function shortAccountAddress(address) {
+      if (typeof address !== 'string' || !address) return 'not available';
+      return address.length > 16 ? address.slice(0, 8) + '…' + address.slice(-6) : address;
+    }
+
+    // Middle-truncate for long identifiers (hashes, token ids, task ids,
+    // payTo addresses): first `head` + '…' + last `tail` characters. The
+    // full value is kept in a title attribute and on the Copy button next
+    // to it, so truncation never destroys information. Short values pass
+    // through unchanged.
+    function middleTruncate(value, head, tail) {
+      if (typeof value !== 'string' || !value) return value || '';
+      const h = head || 8;
+      const t = tail || 8;
+      return value.length > h + t + 1 ? value.slice(0, h) + '…' + value.slice(-t) : value;
+    }
+
+    // Change signature for one wallet card: every rendered value
+    // that can change — the record fields the card shows plus the
+    // identity panel's payment gate for this agent. Two renders
+    // with the same signature show the same card, so the list
+    // renderer can skip rebuilding the DOM.
+    function walletCardSignature(w, gate) {
+      if (!w || typeof w !== 'object') return 'null';
+      const g = gate && typeof gate === 'object' ? gate : null;
+      return JSON.stringify([
+        w.walletId, w.agentId, w.status, w.fundingStatus,
+        w.balanceMicroCcd, w.accountAddress,
+        w.signingPublicKeyHex, w.recoveryPublicKeyHex, w.createdAt,
+        w.deploymentStatus, w.credentialIndex, w.threshold,
+        w.recoveryCredentialStatus, w.paymentReady,
+        w.paymentReadinessMissing,
+        w.provisioning && typeof w.provisioning === 'object' ? [w.provisioning.state, w.provisioning.detail, w.provisioning.accountAddress] : null,
+        w.paymentReadiness && typeof w.paymentReadiness === 'object' ? w.paymentReadiness : null,
+        g ? [g.paymentReady, g.paymentReason, g.permissionExpiryUnknown] : null,
+      ]);
+    }
+
+    // Change signature for a whole wallet list, in render order.
+    function walletListSignature(wallets, gatesByAgent) {
+      const list = Array.isArray(wallets) ? wallets : [];
+      const gates = gatesByAgent && typeof gatesByAgent === 'object' ? gatesByAgent : {};
+      return JSON.stringify(list.map(w => walletCardSignature(w, gates[String(w && w.agentId)] || null)));
+    }
+
+    // Render a wallet list into a mount only when its content
+    // changed: `buildHtml` runs only on a rebuild, and a mount
+    // whose signature matches keeps its DOM — its listeners, focus,
+    // input text, and scroll position — instead of being destroyed
+    // and rebuilt. Returns true when the mount was rebuilt.
+    function renderWalletListInto(mount, signature, buildHtml) {
+      if (!mount) return false;
+      const prev = mount.dataset ? mount.dataset.walletListSignature : undefined;
+      if (prev === signature && typeof mount.innerHTML === 'string' && mount.innerHTML.trim() !== '') return false;
+      mount.innerHTML = buildHtml();
+      if (mount.dataset) mount.dataset.walletListSignature = signature;
+      return true;
+    }
+
+    // Activity rows for one wallet, from the facilitator's stored
+    // payment records (GET /api/payments — the same source as the
+    // Transactions table) plus the labelled historical archive.
+    // A record belongs to this wallet when it names the agent or the
+    // wallet, or its sender is this wallet's confirmed account.
+    // Only finalized records are rows; anything else is not a
+    // payment. The direction comes from the record: sender is this
+    // wallet → Sent, otherwise Received. Archive rows are a
+    // separate, clearly labelled section — never live payments.
+    function walletActivityHtml(payments, wallet, archiveRows) {
+      const w = wallet && typeof wallet === 'object' ? wallet : {};
+      const addr = confirmedAccountAddress(w);
+      const list = Array.isArray(payments) ? payments : [];
+      const mine = list.filter(p => {
+        if (!p || typeof p !== 'object' || p.state !== 'finalized') return false;
+        if (p.agentId !== null && p.agentId !== undefined && String(p.agentId) === String(w.agentId)) return true;
+        if (p.walletId !== null && p.walletId !== undefined && String(p.walletId) === String(w.walletId)) return true;
+        if (addr !== null && typeof p.sender === 'string' && p.sender === addr) return true;
+        return false;
+      });
+      mine.sort((a, b) => {
+        const ta = Number(a.updatedAt);
+        const tb = Number(b.updatedAt);
+        if (Number.isFinite(ta) && Number.isFinite(tb)) return tb - ta;
+        if (Number.isFinite(ta)) return -1;
+        if (Number.isFinite(tb)) return 1;
+        return 0;
+      });
+      const archive = Array.isArray(archiveRows) ? archiveRows.filter(r => r && typeof r === 'object'
+        && typeof r.provider === 'string' && r.provider.indexOf('Token #' + String(w.agentId)) !== -1) : [];
+      const liveRows = mine.map(p => {
+        const h = typeof p.transactionHash === 'string' && p.transactionHash ? p.transactionHash : '';
+        const id = h || (typeof p.paymentDigest === 'string' ? p.paymentDigest : '');
+        const short = id ? escapeHtml(id.slice(0, 8)) + '…' + escapeHtml(id.slice(-8)) : 'not available';
+        const link = h ? '<a class="tx-link" target="_blank" rel="noopener" href="' + escapeHtml(ccdscanTxUrl(h)) + '">' + short + ' ↗</a>' : short;
+        const sent = addr !== null && typeof p.sender === 'string' && p.sender === addr;
+        const when = formatLiveTxTime(p.updatedAt);
+        return '<div class="wallet-activity-row">'
+          + '<span class="wallet-activity-icon">' + (sent ? '↑' : '↓') + '</span>'
+          + '<div style="flex:1;min-width:0;"><div style="font-weight:700;">' + (sent ? 'Sent ' : 'Received ') + escapeHtml(formatLiveAmount(p)) + '</div>'
+          + '<div style="font-size:12px;color:var(--text-secondary);">' + link + '</div></div>'
+          + '<div style="text-align:right;flex-shrink:0;"><span class="badge-live">Finalized</span>'
+          + '<div style="font-size:12px;color:var(--text-secondary);margin-top:2px;">' + escapeHtml(when) + '</div></div>'
+          + '</div>';
+      }).join('');
+      const archiveRowsHtml = archive.map(r => {
+        const h = typeof r.hash === 'string' ? r.hash : '';
+        const short = h ? escapeHtml(h.slice(0, 8)) + '…' + escapeHtml(h.slice(-8)) : 'not available';
+        const link = h && typeof r.url === 'string' && r.url
+          ? '<a class="tx-link" target="_blank" rel="noopener" href="' + escapeHtml(r.url) + '">' + short + ' ↗</a>'
+          : short;
+        return '<div class="wallet-activity-row">'
+          + '<span class="wallet-activity-icon wallet-activity-icon-archive">↓</span>'
+          + '<div style="flex:1;min-width:0;"><div style="font-weight:700;">Received ' + escapeHtml(typeof r.amount === 'string' && r.amount ? r.amount : '1 µCCD') + '</div>'
+          + '<div style="font-size:12px;color:var(--text-secondary);">' + link + '</div></div>'
+          + '<div style="text-align:right;flex-shrink:0;"><span class="badge-inconclusive">Archive</span>'
+          + '<div style="font-size:12px;color:var(--text-secondary);margin-top:2px;">' + escapeHtml(typeof r.timestamp === 'string' && r.timestamp ? r.timestamp : 'not recorded') + '</div></div>'
+          + '</div>';
+      }).join('');
+      const archiveSection = archiveRowsHtml
+        ? '<div style="margin-top:8px;"><div style="font-size:12px;color:var(--text-secondary);font-weight:700;margin-bottom:2px;">Historical archive — finality not confirmed</div>'
+          + archiveRowsHtml
+          + '<div style="font-size:12px;color:var(--text-secondary);margin-top:4px;">Archive records are not counted as live payments.</div></div>'
+        : '';
+      if (!liveRows && !archiveSection) {
+        return '<p style="font-size:12.5px;color:var(--text-secondary);margin:0;">No finalized payments recorded for this wallet yet.</p>';
+      }
+      return (liveRows || '<p style="font-size:12.5px;color:var(--text-secondary);margin:0;">No finalized payments recorded for this wallet yet.</p>') + archiveSection;
+    }
+
+    // One wallet card in the crypto-wallet layout, shared by the My
+    // Agents list, the wallet detail view, and the Wallet page list,
+    // so the three places always show the same wallet the same way:
+    // a hero balance from the live chain read, the truncated
+    // address with copy + explorer link, Send / Receive, the Assets
+    // row, Activity from the payment records, and every diagnostic
+    // field inside a Wallet details section that starts closed.
+    // `extraAfterDetails` is caller-owned HTML rendered after the
+    // details section (controls, the send form, event history).
+    // The hero figure is the live read only: while it loads it says
+    // so, and when the read fails it names the cause — the
+    // µCCD line under it is the funding observation from the wallet
+    // record, labelled as such, never a chain read. The hero also
+    // carries a Refresh balance button: the live read is retried
+    // automatically on failure, and the button re-runs it on demand
+    // (session-free, in place — it never rebuilds the card).
+    function agentWalletCardHtml(w, panelGate, extraAfterDetails) {
+      const confirmedAddress = confirmedAccountAddress(w);
+      const statusBadge = w.status === 'active' ? '<span class="badge-live">ACTIVE</span>'
+        : w.status === 'paused' ? '<span class="badge-inconclusive">PAUSED</span>'
+        : w.status === 'revoked' ? '<span class="badge-failed">REVOKED</span>'
+        : w.status === 'recovery_required' ? '<span class="badge-failed">RECOVERY REQUIRED</span>'
+        : '<span class="badge-inconclusive">' + escapeHtml(String(w.status).toUpperCase()) + '</span>';
+      const fundingObservation = w.balanceMicroCcd !== null && w.balanceMicroCcd !== undefined && w.balanceMicroCcd !== ''
+        ? escapeHtml(fmtMicroCcd(w.balanceMicroCcd)) + ' — funding observation from the wallet record, not a chain read'
+        : 'funding observation not reported';
+      const addressRow = confirmedAddress
+        ? '<div class="wallet-address-row"><span style="color:var(--text-muted);">Address:</span><code title="' + escapeHtml(confirmedAddress) + '">' + escapeHtml(shortAccountAddress(confirmedAddress)) + '</code>'
+          + '<button type="button" class="wallet-copy-btn" data-copy-address="' + escapeHtml(confirmedAddress) + '">Copy</button>'
+          + '<a target="_blank" rel="noopener" href="' + escapeHtml(explorerAccountUrl(confirmedAddress)) + '">View on explorer ↗</a></div>'
+        : '<div class="wallet-address-row">' + (noAccountProven(w) ? 'No confirmed on-chain account yet' : 'No confirmed on-chain account reported') + '</div>';
+      const receivePanel = '<div data-wallet-receive-panel-for="' + escapeHtml(String(w.walletId)) + '" hidden style="padding:10px 12px;border:1px solid var(--border-hairline);border-radius:var(--radius-xs);background:var(--bg-subtle);font-size:12.5px;color:var(--text-secondary);">'
+        + (confirmedAddress
+          ? 'Receive CCD at <code>' + escapeHtml(confirmedAddress) + '</code> · <a target="_blank" rel="noopener" href="' + escapeHtml(explorerAccountUrl(confirmedAddress)) + '">View account on CCDExplorer →</a>'
+            + '<div style="margin-top:8px;">Fund this wallet: request Testnet CCD from the faucet — <a target="_blank" rel="noopener" href="' + escapeHtml(faucetUrlFor(confirmedAddress)) + '">faucet for ' + escapeHtml(confirmedAddress.slice(0, 10)) + '…</a> — or transfer CCD to <code>' + escapeHtml(confirmedAddress) + '</code> from your owner wallet.</div>'
+          : (noAccountProven(w)
+            ? 'No confirmed on-chain account yet — credential deployment pending. Funding is not possible until the account exists.'
+            : 'No confirmed on-chain account reported — the API did not report a provisioning state, so funding readiness is not established from this record.'))
+        + '</div>';
+      return `
+        <div class="agent-runtime-card">
+          <div class="disc-top">
+            <div>
+              <div class="provider-name-line" style="margin-bottom:4px;">
+                <span>Agent #${escapeHtml(String(w.agentId))}</span>
+                ${statusBadge}
+              </div>
+              <span class="provider-cat">CIS-8004 token #${escapeHtml(String(w.agentId))} · Wallet <code>${escapeHtml(w.walletId)}</code> · Concordium Testnet</span>
+            </div>
+          </div>
+          <div class="wallet-hero">
+            <div class="wallet-hero-label">Balance · live chain read</div>
+            <div class="wallet-hero-balance"><span data-live-balance-ccd-for="${escapeHtml(w.walletId)}">Loading…</span></div>
+            <div class="wallet-hero-sub">${fundingObservation}</div>
+            <div><button type="button" class="btn-sm-ghost wallet-balance-refresh-btn" data-refresh-balance-for="${escapeHtml(w.walletId)}">Refresh balance</button></div>
+          </div>
+          ${addressRow}
+          <div class="wallet-actions">
+            <a class="wallet-send-btn" href="#/agents/${escapeHtml(w.walletId)}">↗ Send</a>
+            <button type="button" class="wallet-receive-btn" data-receive-for="${escapeHtml(w.walletId)}">↓ Receive</button>
+          </div>
+          ${receivePanel}
+          <div class="wallet-section-title">Assets</div>
+          <div class="wallet-asset-row">
+            <div><div style="font-weight:700;">Concordium CCD</div><div style="font-size:12px;color:var(--text-secondary);">Concordium Native</div></div>
+            <div style="font-weight:700;"><span data-live-balance-ccd-for="${escapeHtml(w.walletId)}">Loading live balance…</span></div>
+          </div>
+          <div class="wallet-section-title">Activity</div>
+          <div data-wallet-activity-for="${escapeHtml(w.walletId)}">Loading payment activity…</div>
+          <details class="wallet-details">
+            <summary>Wallet details</summary>
+            <div class="runtime-pipeline-bar" style="margin-top:10px;">
+              <div><span style="color:var(--text-muted)">ACCOUNT:</span> ${confirmedAddress ? '<code>' + escapeHtml(confirmedAddress) + '</code>' : (noAccountProven(w) ? 'No confirmed on-chain account yet' : 'No confirmed on-chain account reported')}</div>
+              <div><span style="color:var(--text-muted)">FUNDING:</span> ${escapeHtml(w.fundingStatus)} · Balance: <span data-live-balance-for="${escapeHtml(w.walletId)}">Loading live balance…</span></div>
+              <div><span style="color:var(--text-muted)">SIGNING KEY:</span> <code>${escapeHtml(shortKeyHex(w.signingPublicKeyHex))}</code></div>
+              <div><span style="color:var(--text-muted)">RECOVERY PUBLIC KEY:</span> <code>${escapeHtml(shortKeyHex(w.recoveryPublicKeyHex))}</code></div>
+              <div><span style="color:var(--text-muted)">CREATED:</span> ${w.createdAt ? escapeHtml(new Date(w.createdAt).toLocaleString()) : 'not recorded'}</div>
+              ${walletReadinessHtml(w, panelGate)}
+            </div>
+          </details>
+          ${extraAfterDetails || ''}
+        </div>
+      `;
+    }
+
+    // Fill every wallet-activity mount in place from a single
+    // GET /api/payments read (the same source as the Transactions
+    // table). Preserve-last-good: a failed read never overwrites a
+    // mount that already shows activity — the rows stay and the
+    // reason rides on the mount's title instead. The error markup is
+    // written only into a mount that never held good content, and a
+    // mount that loads successfully is marked so the next failure
+    // can tell. Never rebuilds the cards themselves, so activity
+    // loading cannot move the page.
+    async function fillWalletActivity(wallets) {
+      const list = Array.isArray(wallets) ? wallets : [];
+      if (!list.length) return;
+      let payments = null;
+      let error = null;
+      try {
+        payments = await fetchPaymentList();
+      } catch (err) {
+        error = err;
+      }
+      const archive = (typeof realTransactionsData !== 'undefined' && Array.isArray(realTransactionsData)) ? realTransactionsData : [];
+      list.forEach(w => {
+        const mounts = document.querySelectorAll('[data-wallet-activity-for="' + CSS.escape(w.walletId) + '"]');
+        mounts.forEach(mount => {
+          if (error) {
+            if (mount.dataset && mount.dataset.activityLoaded === '1') {
+              mount.title = 'Payment activity unavailable — ' + errText(error) + '. Last shown activity retained.';
+            } else {
+              mount.innerHTML = '<p style="font-size:12.5px;color:var(--text-secondary);margin:0;">Payment activity unavailable — ' + escapeHtml(errText(error)) + '. No activity shown.</p>';
+            }
+            return;
+          }
+          mount.innerHTML = walletActivityHtml(payments, w, archive);
+          if (mount.dataset) mount.dataset.activityLoaded = '1';
+          mount.title = '';
+        });
+      });
+    }
+
+    // Bind the per-card Copy / Receive buttons inside `root`.
+    // Called only after a rebuild: a skipped rebuild keeps the
+    // bindings on the untouched DOM. Copy uses the clipboard when
+    // available and falls back to a selection copy.
+    function bindWalletCardActions(root) {
+      if (!root || typeof root.querySelectorAll !== 'function') return;
+      root.querySelectorAll('.wallet-copy-btn').forEach(btn => {
+        if (btn.dataset.copyBound) return;
+        btn.dataset.copyBound = '1';
+        btn.addEventListener('click', () => {
+          const value = btn.dataset.copyAddress || '';
+          const done = () => {
+            const label = btn.textContent;
+            btn.textContent = 'Copied';
+            setTimeout(() => { btn.textContent = label; }, 1500);
+          };
+          if (typeof navigator !== 'undefined' && navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+            navigator.clipboard.writeText(value).then(done, () => { btn.textContent = 'Copy failed'; });
+          } else if (typeof document !== 'undefined' && document.execCommand) {
+            const ta = document.createElement('textarea');
+            ta.value = value;
+            document.body.appendChild(ta);
+            ta.select();
+            try { document.execCommand('copy'); done(); } catch { btn.textContent = 'Copy failed'; }
+            document.body.removeChild(ta);
+          } else {
+            btn.textContent = 'Copy unavailable';
+          }
+        });
+      });
+      root.querySelectorAll('.wallet-receive-btn').forEach(btn => {
+        if (btn.dataset.receiveBound) return;
+        btn.dataset.receiveBound = '1';
+        btn.addEventListener('click', () => {
+          const card = btn.closest ? btn.closest('.agent-runtime-card') : null;
+          const scope = card || document;
+          const panel = scope.querySelector('[data-wallet-receive-panel-for="' + CSS.escape(btn.dataset.receiveFor || '') + '"]');
+          if (!panel) return;
+          panel.hidden = !panel.hidden;
+          btn.textContent = panel.hidden ? '↓ Receive' : '↑ Hide receive';
+        });
+      });
+      root.querySelectorAll('.wallet-balance-refresh-btn').forEach(btn => {
+        if (btn.dataset.refreshBound) return;
+        btn.dataset.refreshBound = '1';
+        btn.addEventListener('click', () => {
+          if (btn.dataset.refreshBalanceFor) void refreshOneLiveBalance(btn.dataset.refreshBalanceFor, btn);
+        });
+      });
     }
 
     /** CCDExplorer Testnet account URL for a confirmed address (public chain data). */
@@ -6318,6 +7002,25 @@
     }
     updateSettingsThemeBtnLabel();
 
+    /* Settings API configuration card: one row per service from the
+       build-time API_CONFIG — status only (host when a URL base is set),
+       never a value the browser could change. */
+    (function fillSettingsApiConfig() {
+      const rowsEl = document.getElementById('settings-api-config-rows');
+      if (!rowsEl || typeof API_CONFIG !== 'object' || !API_CONFIG) return;
+      const labels = { pairing: 'Pairing API', resource: 'Resource API', a2a: 'A2A API' };
+      rowsEl.innerHTML = Object.keys(labels).map(key => {
+        const entry = API_CONFIG[key] || {};
+        const host = entry.source === 'url' && entry.base
+          ? (function () { try { return new URL(entry.base).host; } catch { return ''; } })()
+          : '';
+        const val = entry.configured
+          ? 'Configured' + (host ? ' · ' + host : entry.source === 'same-origin' ? ' · same origin' : '')
+          : 'Not configured — no requests are made to this service';
+        return '<div class="kv-row"><span class="kv-label">' + labels[key] + '</span><span class="kv-val">' + escapeHtml(val) + '</span></div>';
+      }).join('');
+    })();
+
     function toggleTheme() {
       const next = htmlEl.getAttribute('data-theme') === 'light' ? 'dark' : 'light';
       htmlEl.setAttribute('data-theme', next);
@@ -6389,6 +7092,24 @@
         btn.innerHTML = 'Copied ' + '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-3px"><circle cx="12" cy="12" r="9"/><path d="m8.5 12.2 2.4 2.4 4.6-4.8" stroke="#60A5FA"/></svg>';
         setTimeout(() => { btn.textContent = prev; }, 1200);
       });
+    });
+
+    /* Copy buttons inside tables (tx hashes, task ids, payTo): the rows
+       navigate on click, so this listens in the capture phase on each
+       table wrapper and stops the event before it reaches the row.
+       The wrappers persist across innerHTML re-renders, so one binding
+       covers every render. */
+    document.querySelectorAll('.tx-table-wrap').forEach(wrap => {
+      wrap.addEventListener('click', e => {
+        const btn = e.target && e.target.closest ? e.target.closest('.tx-copy-btn') : null;
+        if (!btn || !wrap.contains(btn)) return;
+        e.stopPropagation();
+        const val = btn.dataset.copy || '';
+        if (navigator.clipboard && val) navigator.clipboard.writeText(val).catch(() => {});
+        const prev = btn.textContent;
+        btn.textContent = 'Copied ✓';
+        setTimeout(() => { btn.textContent = prev; }, 1200);
+      }, true);
     });
 
     /* =========================================================================
@@ -6585,7 +7306,7 @@
             ${rows.map(tx => `
               <tr class="clickable-tx" data-tx-hash="${tx.hash}">
                 <td><span class="badge-demo">HISTORICAL ARCHIVE</span></td>
-                <td><a class="tx-link" target="_blank" rel="noopener" href="${tx.url}" onclick="event.stopPropagation()">${tx.shortHash} ↗</a></td>
+                <td><a class="tx-link" target="_blank" rel="noopener" href="${tx.url}" onclick="event.stopPropagation()"><code class="tx-hash" title="${tx.hash}">${tx.shortHash}</code> ↗</a> <button type="button" class="tx-copy-btn" data-copy="${tx.hash}" title="Copy full transaction hash">Copy</button></td>
                 <td>#${tx.block}</td>
                 <td><strong>${tx.amount}</strong></td>
                 <td><span style="font-size:12px;color:var(--text-secondary);">Finality not confirmed · not counted as finalized</span></td>
@@ -6867,7 +7588,7 @@
                 <td><strong>${formatLiveAmount(p)}</strong></td>
                 <td>${liveRowStateBadge(p)}</td>
                 <td>${renderLiveProofProgress(p)}</td>
-                <td>${p.transactionHash ? `<a class="tx-link" target="_blank" rel="noopener" href="${escapeHtml(ccdscanTxUrl(p.transactionHash))}" onclick="event.stopPropagation()">${escapeHtml(p.transactionHash.slice(0, 8))}…${escapeHtml(p.transactionHash.slice(-8))} ↗</a>` : `<span style="font-family:var(--font-mono);font-size:12px;">${escapeHtml(p.paymentDigest.slice(0, 8))}…${escapeHtml(p.paymentDigest.slice(-8))}</span>`}</td>
+                <td>${p.transactionHash ? `<a class="tx-link" target="_blank" rel="noopener" href="${escapeHtml(ccdscanTxUrl(p.transactionHash))}" onclick="event.stopPropagation()"><code class="tx-hash" title="${escapeHtml(p.transactionHash)}">${escapeHtml(p.transactionHash.slice(0, 8))}…${escapeHtml(p.transactionHash.slice(-8))}</code> ↗</a> <button type="button" class="tx-copy-btn" data-copy="${escapeHtml(p.transactionHash)}" title="Copy full transaction hash">Copy</button>` : `<span style="font-family:var(--font-mono);font-size:12px;"><code class="tx-hash" title="${escapeHtml(p.paymentDigest)}">${escapeHtml(p.paymentDigest.slice(0, 8))}…${escapeHtml(p.paymentDigest.slice(-8))}</code></span> <button type="button" class="tx-copy-btn" data-copy="${escapeHtml(p.paymentDigest)}" title="Copy full payment digest">Copy</button>`}</td>
                 <td><a href="#/transactions/${escapeHtml(p.transactionHash || p.paymentDigest)}" class="btn-sm-ghost" onclick="event.stopPropagation()">Inspect →</a></td>
               </tr>
             `).join('')}
@@ -8494,16 +9215,23 @@
         // that does not provide errText (escapeHtml is provided). The
         // routing/configuration error carries its code in the message.
         const raw = err && err.message ? String(err.message) : 'unknown error';
-        const cause = raw.startsWith('service_not_configured:')
-          ? 'The ' + raw.slice('service_not_configured:'.length) + ' API is not configured — no base URL is set for it, so no request was made. No data shown.'
+        const svcName = raw.startsWith('service_not_configured:')
+          ? raw.slice('service_not_configured:'.length)
+          : null;
+        const cause = svcName
+          ? 'The ' + svcName + ' API is not configured.'
           : raw.startsWith('invalid_api_base_url:')
             ? 'The ' + raw.slice('invalid_api_base_url:'.length) + ' API base URL is invalid. No request was made. No data shown.'
             : raw.startsWith('unknown_api_route:')
               ? 'Unknown API route ' + raw.slice('unknown_api_route:'.length) + ' — no backend service owns it. No request was made. No data shown.'
               : raw;
         failRegistry(
-          'Service registry unavailable — ' + escapeHtml(cause) + ' No provider data shown — nothing here is simulated.',
-          'Status: ' + escapeHtml(cause) + ' · 0 fabricated records',
+          'Service registry unavailable — ' + escapeHtml(cause) + ' No provider data shown — nothing here is simulated.'
+            + (svcName
+              ? '<details class="at-api-details"><summary>Details</summary>' + escapeHtml('No base URL is set for the ' + svcName + ' API in this website build, so no request was made.') + '</details>'
+              : ''),
+          'Status: ' + escapeHtml(cause) + ' · 0 fabricated records'
+            + (svcName ? ' · <a href="#/settings" class="text-link">Configure in Settings</a>' : ''),
         );
         clearTimeout(timeoutId);
         return;
@@ -8753,7 +9481,7 @@
                 <td>${escapeHtml(s.name)}</td>
                 <td>${escapeHtml(LIVE_CATEGORY_LABELS[s.category] || s.category)}</td>
                 <td><strong>${s.pricing ? escapeHtml(String(s.pricing.amountMicroCcd)) + ' µ' + escapeHtml(String(s.pricing.asset)) : 'not available'}</strong></td>
-                <td style="font-family:var(--font-mono);font-size:11px;">${s.pricing && s.pricing.payTo ? escapeHtml(s.pricing.payTo) : 'not available'}</td>
+                <td>${s.pricing && s.pricing.payTo ? '<code class="tx-hash" title="' + escapeHtml(s.pricing.payTo) + '">' + escapeHtml(middleTruncate(s.pricing.payTo, 8, 8)) + '</code> <button type="button" class="tx-copy-btn" data-copy="' + escapeHtml(s.pricing.payTo) + '" title="Copy full payTo address">Copy</button>' : 'not available'}</td>
                 <td>${escapeHtml(s.status)}${s.available ? '' : ' (unavailable)'}</td>
               </tr>
             `).join('')}
@@ -9425,11 +10153,10 @@
       statusEl.textContent = res.total + ' task record' + (res.total === 1 ? '' : 's') + ' (showing ' + tasks.length + ').';
       listEl.innerHTML = '<table class="tx-table"><thead><tr><th>Task ID</th><th>Skill</th><th>State</th><th>Payment</th><th>Updated</th><th></th></tr></thead><tbody>' + tasks.map(t => {
         const id = String(t.taskId || '');
-        const shortId = id.length > 13 ? id.slice(0, 8) + '…' + id.slice(-4) : id;
         const state = String(t.taskState || 'not stated');
         const pay = String(t.paymentStatus || 'not stated');
         const updated = t.updatedAt ? new Date(t.updatedAt).toLocaleString() : 'not recorded';
-        return '<tr class="clickable-tx"><td><code>' + escapeHtml(shortId) + '</code></td><td>' + escapeHtml(String(t.skillId || 'not stated')) + '</td><td>' + escapeHtml(state) + '</td><td>' + escapeHtml(pay) + '</td><td>' + escapeHtml(updated) + '</td><td><a class="text-link" href="#/a2a/' + escapeHtml(encodeURIComponent(id)) + '">View →</a></td></tr>';
+        return '<tr class="clickable-tx"><td><code class="tx-hash" title="' + escapeHtml(id) + '">' + escapeHtml(middleTruncate(id, 8, 4)) + '</code> <button type="button" class="tx-copy-btn" data-copy="' + escapeHtml(id) + '" title="Copy full task id">Copy</button></td><td>' + escapeHtml(String(t.skillId || 'not stated')) + '</td><td>' + escapeHtml(state) + '</td><td>' + escapeHtml(pay) + '</td><td>' + escapeHtml(updated) + '</td><td><a class="text-link" href="#/a2a/' + escapeHtml(encodeURIComponent(id)) + '">View →</a></td></tr>';
       }).join('') + '</tbody></table>';
     }
 
@@ -11059,7 +11786,23 @@
 
       currentActiveRoute = baseRoute;
 
-      /* Leaving the A2A page stops its GetTask polling (the A2A server
+      /* Mobile top bar: show the active page title (the only top-bar
+         label on small screens). Local map on purpose: this function is
+         extracted verbatim by tests, so it must not call helpers defined
+         outside it. */
+      const mobilePageTitle = document.getElementById('mobile-page-title');
+      if (mobilePageTitle) {
+        const routeTitles = {
+          dashboard: 'Dashboard', providers: 'Providers', discover: 'Discover',
+          agents: 'Agents', a2a: 'A2A Tasks', wallet: 'Wallet',
+          permissions: 'Permissions', identity: 'Identity',
+          transactions: 'Transactions', analytics: 'Analytics',
+          settings: 'Settings',
+        };
+        mobilePageTitle.textContent = routeTitles[baseRoute] || 'Dashboard';
+      }
+
+      /* Leaving the A2A page stops its task-record polling (the A2A server
          has no live push bus, so polling is the only refresh path). */
       if (baseRoute !== 'a2a') stopA2APolling();
 
