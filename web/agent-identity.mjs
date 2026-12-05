@@ -43,6 +43,17 @@ export function sameAccount(a, b) {
 }
 
 /**
+ * The case-original spelling of one account: trimmed, never
+ * lowercased, null when the source did not resolve it. Copy only —
+ * never a comparison or signing value.
+ */
+export function originalAccount(value) {
+  if (typeof value !== 'string') return null;
+  const v = value.trim();
+  return v.length > 0 ? v : null;
+}
+
+/**
  * Resolve the four roles for one agent from verified sources.
  * Every input is an address taken from its source (registry, session,
  * server config, wallet record) or null when that source did not
@@ -51,16 +62,31 @@ export function sameAccount(a, b) {
  */
 export function resolveAgentIdentities(input = {}) {
   const tokenId = typeof input.tokenId === 'string' && input.tokenId.length > 0 ? input.tokenId : null;
-  const signer = normalizeAccount(input.pairingSigner ?? input.signer ?? null);
-  const owner = normalizeAccount(input.registryOwner ?? input.owner ?? null);
-  const delegate = normalizeAccount(input.configuredAuthorizer ?? input.delegate ?? null);
-  const sender = normalizeAccount(input.paymentSender ?? input.sender ?? null);
+  const rawSigner = input.pairingSigner ?? input.signer ?? null;
+  const rawOwner = input.registryOwner ?? input.owner ?? null;
+  const rawDelegate = input.configuredAuthorizer ?? input.delegate ?? null;
+  const rawSender = input.paymentSender ?? input.sender ?? null;
+  const signer = normalizeAccount(rawSigner);
+  const owner = normalizeAccount(rawOwner);
+  const delegate = normalizeAccount(rawDelegate);
+  const sender = normalizeAccount(rawSender);
   return {
     tokenId,
     signer,
     owner,
     delegate,
     sender,
+    // Case-original spellings of the same four accounts, trimmed but
+    // never lowercased, for Copy: the canonical lowercase values
+    // above stay the only values used for display, comparison,
+    // signing and gate evaluation. Null when the source did not
+    // resolve the role.
+    originals: {
+      signer: originalAccount(rawSigner),
+      owner: originalAccount(rawOwner),
+      delegate: originalAccount(rawDelegate),
+      sender: originalAccount(rawSender),
+    },
     ownerIsSigner: owner !== null && signer !== null && owner === signer,
     signerIsDelegate: signer !== null && delegate !== null && signer === delegate,
     ownerIsDelegate: owner !== null && delegate !== null && owner === delegate,
@@ -76,11 +102,12 @@ export function resolveAgentIdentities(input = {}) {
  */
 export function identityRoleRows(identities) {
   const id = identities ?? {};
+  const originals = id.originals ?? {};
   return [
-    { key: 'signer', role: 'Pairing signer', account: id.signer ?? null },
-    { key: 'owner', role: 'Registry owner', account: id.owner ?? null },
-    { key: 'delegate', role: 'Provisioning authorizer (delegate / operator)', account: id.delegate ?? null },
-    { key: 'sender', role: 'Payment sender (agent wallet)', account: id.sender ?? null },
+    { key: 'signer', role: 'Pairing signer', account: id.signer ?? null, copyAccount: originals.signer ?? id.signer ?? null },
+    { key: 'owner', role: 'Registry owner', account: id.owner ?? null, copyAccount: originals.owner ?? id.owner ?? null },
+    { key: 'delegate', role: 'Provisioning authorizer (delegate / operator)', account: id.delegate ?? null, copyAccount: originals.delegate ?? id.delegate ?? null },
+    { key: 'sender', role: 'Payment sender (agent wallet)', account: id.sender ?? null, copyAccount: originals.sender ?? id.sender ?? null },
   ];
 }
 

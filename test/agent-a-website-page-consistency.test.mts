@@ -508,8 +508,14 @@ test('24. dashboard metrics come from the live list only; empty and error states
   const src = extractFunctionSource('loadRealStats');
   ok(src.includes('fetchPaymentList()'), 'stats read the live payment list');
   ok(src.includes('No payment records yet — the facilitator has settled nothing.'), 'empty state is honest');
-  ok(src.includes('badge-inconclusive">EMPTY'), 'empty badge');
-  ok(src.includes('badge-failed">UNAVAILABLE'), 'error badge');
+  // Re-pin (operator-ordered icon fix): the badges used to read
+  // text-then-icon (EMPTY<svg, UNAVAILABLE<svg); they now read
+  // icon-then-text like every other status badge, so the pin moves
+  // with the order.
+  ok(src.includes('badge-inconclusive"><svg'), 'empty badge carries its status icon first');
+  ok(src.includes('</svg>EMPTY'), 'empty badge reads icon, then text');
+  ok(src.includes('badge-failed"><svg'), 'error badge carries its status icon first');
+  ok(src.includes('</svg>UNAVAILABLE'), 'error badge reads icon, then text');
   ok(src.includes("payments.filter(p => p.state === 'finalized')"), 'finalized counted from the list');
   ok(src.includes("payments.filter(p => p.state === 'outcome_unknown')"), 'outcome_unknown counted from the list');
   notOk(src.includes('data-target'), 'no hardcoded count-up targets in the stats loader');
@@ -1030,8 +1036,17 @@ test('40. the hero carries a manual balance refresh that re-runs the live read i
   ok(bind.includes('btn.dataset.refreshBalanceFor'), 'refresh button reads its wallet from the button');
   const one = extractFunctionSource('refreshOneLiveBalance');
   ok(one.includes('refreshLiveBalances([{ walletId }], { force: true })'), 'manual refresh reuses the same in-place balance refresh, forced');
-  ok(one.includes("btn.textContent = 'Refreshing…'"), 'manual refresh shows it is working');
-  notOk(one.includes('innerHTML'), 'manual refresh never rebuilds the card');
+  ok(one.includes("'Refreshing…'"), 'manual refresh shows it is working');
+  // Re-pin (operator-ordered icon fix): the old pin asserted
+  // `btn.textContent = 'Refreshing…'` and no innerHTML at all — but
+  // a textContent write wipes the button's refresh svg, so the
+  // button stayed icon-less until the card re-rendered. The refresh
+  // state now swaps through innerHTML with the icon kept, and the
+  // original icon + label are restored after the read; the card
+  // itself is still never rebuilt (only the button's own markup).
+  ok(one.includes('iconHtml'), 'manual refresh keeps the button icon while working');
+  ok(one.includes('btn.innerHTML = prevHtml'), 'the button restores its original icon + label after the read');
+  notOk(one.includes('btn.textContent'), 'manual refresh never wipes the button children with textContent');
 });
 
 // loadAgentWallets in the vm, with the page's document and wallet
@@ -1065,6 +1080,16 @@ async function fetchOwnerWallets() {
   if (!Array.isArray(w)) throw new Error('wallets_malformed');
   return w;
 }
+// Session-free list helpers, stubbed: this harness always runs with
+// a session-active owner, so the public branch never executes — the
+// stubs exist only so the sandbox allowlists the names the loader
+// references.
+async function fetchPublicOwner() {
+  return null;
+}
+async function fetchWalletsForOwner() {
+  throw new Error('wallets_not_connected');
+}
 function agentWalletCardHtml() { return '<div class="agent-runtime-card">CARD</div>'; }
 function panelPaymentGateFor() { return null; }
 function bindWalletCardActions() { __bindCalls++; }
@@ -1090,7 +1115,7 @@ function __snapshot() {
     ],
     exports: ['loadAgentWallets'],
     data: {},
-    free: ['document', 'ownerIdentity', 'fetchOwnerWallets', 'agentWalletCardHtml', 'panelPaymentGateFor', 'bindWalletCardActions', 'refreshLiveBalances', 'fillWalletActivity', 'errText', 'escapeHtml', 'walletCardSignature', 'walletListSignature', 'renderWalletListInto', 'setBadgeText', 'latestAgentIdentities', 'latestIdentityGates'],
+    free: ['document', 'ownerIdentity', 'fetchOwnerWallets', 'fetchPublicOwner', 'fetchWalletsForOwner', 'agentWalletCardHtml', 'panelPaymentGateFor', 'bindWalletCardActions', 'refreshLiveBalances', 'fillWalletActivity', 'errText', 'escapeHtml', 'walletCardSignature', 'walletListSignature', 'renderWalletListInto', 'setBadgeText', 'latestAgentIdentities', 'latestIdentityGates'],
   });
   const run = async (wallets: unknown[]) => {
     session.setState({ wallets });

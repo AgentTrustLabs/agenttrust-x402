@@ -1431,9 +1431,11 @@
 
     /* A lone card (loading / error / empty state) does not stretch a
        3-column row: the row is constrained to the card's own width until
-       a real second card exists. */
+       a real second card exists. The 300px floor clamps to the width
+       actually available, so a lone card cannot overflow a viewport
+       narrower than ~348px (300px + gaps + page padding). */
     .stats-grid:has(> :only-child) {
-      grid-template-columns: minmax(300px, 460px);
+      grid-template-columns: minmax(min(300px, 100%), 460px);
     }
 
     .stat-card {
@@ -2710,6 +2712,19 @@
        Refresh button or wrap the header. */
     #agent-wallets-badge {
       min-width: 126px;
+      justify-content: center;
+    }
+
+    /* The Agents badge swaps LOADING → LIVE — BACKEND / EMPTY /
+       UNAVAILABLE — NO OWNER ACCESS. Reserve the widest value
+       (29 mono chars: 29 × (0.6em advance + 0.04em letter-spacing)
+       × 10.5px ≈ 195px of text + 16px padding + 5px dot + 5px gap
+       ≈ 221px, rounded up to 232px for font variance) so the swap
+       cannot shift the h1. The h1 wraps (flex-wrap on
+       .at-page-h1), so the 232px floor drops the badge to its own
+       line on a ≤480px phone instead of overflowing it. */
+    #agents-live-badge {
+      min-width: 232px;
       justify-content: center;
     }
 
@@ -6626,11 +6641,20 @@
     // and never touches the session. A manual refresh is explicit,
     // so it always re-reads, even inside the freshness window.
     async function refreshOneLiveBalance(walletId, btn) {
-      if (btn) btn.textContent = 'Refreshing…';
+      // The button carries a refresh svg + label: swap the label
+      // through innerHTML with the icon kept, never through
+      // textContent — a textContent write wipes the svg and the
+      // button stays icon-less until the card re-renders. The
+      // original markup is restored after the read, so clicking
+      // Refresh never costs the button its icon.
+      const prevHtml = btn ? btn.innerHTML : '';
+      const icon = btn && btn.querySelector ? btn.querySelector('svg') : null;
+      const iconHtml = icon ? icon.outerHTML : '';
+      if (btn) btn.innerHTML = iconHtml + 'Refreshing…';
       try {
         await refreshLiveBalances([{ walletId }], { force: true });
       } finally {
-        if (btn) btn.textContent = 'Refresh balance';
+        if (btn) btn.innerHTML = prevHtml;
       }
     }
 
@@ -6939,22 +6963,33 @@
         btn.dataset.copyBound = '1';
         btn.addEventListener('click', () => {
           const value = btn.dataset.copyAddress || '';
+          // The button carries a copy svg + label: feedback swaps
+          // through innerHTML with the icon kept, never through
+          // textContent — a textContent write wipes the svg and the
+          // restore would put back text only, so the button would
+          // stay icon-less until the card re-renders.
+          const prevHtml = btn.innerHTML;
+          const icon = btn.querySelector ? btn.querySelector('svg') : null;
+          const iconHtml = icon ? icon.outerHTML : '';
           const done = () => {
-            const label = btn.textContent;
-            btn.textContent = 'Copied';
-            setTimeout(() => { btn.textContent = label; }, 1500);
+            btn.innerHTML = iconHtml + 'Copied';
+            setTimeout(() => { btn.innerHTML = prevHtml; }, 1500);
+          };
+          const fail = (text) => {
+            btn.innerHTML = iconHtml + text;
+            setTimeout(() => { btn.innerHTML = prevHtml; }, 1500);
           };
           if (typeof navigator !== 'undefined' && navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
-            navigator.clipboard.writeText(value).then(done, () => { btn.textContent = 'Copy failed'; });
+            navigator.clipboard.writeText(value).then(done, () => fail('Copy failed'));
           } else if (typeof document !== 'undefined' && document.execCommand) {
             const ta = document.createElement('textarea');
             ta.value = value;
             document.body.appendChild(ta);
             ta.select();
-            try { document.execCommand('copy'); done(); } catch { btn.textContent = 'Copy failed'; }
+            try { document.execCommand('copy'); done(); } catch { fail('Copy failed'); }
             document.body.removeChild(ta);
           } else {
-            btn.textContent = 'Copy unavailable';
+            fail('Copy unavailable');
           }
         });
       });
@@ -7187,7 +7222,12 @@
         const raw = r && typeof r.account === 'string' ? r.account : '';
         if (!raw) return '<div class="identity-role-row"><span style="color:var(--text-muted)">' + role + ':</span> <span>not resolved</span></div>';
         const shown = raw.length > 18 ? raw.slice(0, 8) + '\u2026' + raw.slice(-6) : raw;
-        return '<div class="identity-role-row"><span style="color:var(--text-muted)">' + role + ':</span> <code title="' + escapeHtml(raw) + '">' + escapeHtml(shown) + '</code> <button type="button" class="identity-copy-btn" data-copy="' + escapeHtml(raw) + '" aria-label="Copy full address" title="Copy full address"><svg class="at-btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg></button></div>';
+        // Copy carries the case-original spelling from the verified
+        // source (r.copyAccount); the visible code stays the
+        // canonical lowercase truncate. A row built without
+        // copyAccount falls back to the displayed value.
+        const copy = r && typeof r.copyAccount === 'string' && r.copyAccount ? r.copyAccount : raw;
+        return '<div class="identity-role-row"><span style="color:var(--text-muted)">' + role + ':</span> <code title="' + escapeHtml(raw) + '">' + escapeHtml(shown) + '</code> <button type="button" class="identity-copy-btn" data-copy="' + escapeHtml(copy) + '" aria-label="Copy full address" title="Copy full address"><svg class="at-btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg></button></div>';
       }).join('');
       return items || '<div>No identities resolved.</div>';
     }
@@ -7599,6 +7639,36 @@
       return body.wallets;
     }
 
+    // Same list read for an explicitly given owner address — the
+    // session-free path. fetchOwnerWallets above keys on the live
+    // session owner and still throws wallet_not_connected without
+    // one; this one keys on a public owner resolved from GET
+    // /api/agent, so the Wallet page can render public data with no
+    // session. Same validation, same session-free helper. The read
+    // exposes no key material and the balance reads behind the
+    // rendered cards are public chain data.
+    async function fetchWalletsForOwner(ownerAddress) {
+      const { status, body } = await apiJsonTimeout('/api/wallets?owner=' + encodeURIComponent(ownerAddress), undefined, 10000);
+      if (status !== 200) throw new Error('wallets_http_' + status + (body && body.error ? ': ' + body.error : ''));
+      if (!body || body.ok !== true || !Array.isArray(body.wallets)) throw new Error('wallets_malformed');
+      return body.wallets;
+    }
+
+    // Public owner for the session-free Wallet list: the registry
+    // owner for the default agent, from GET /api/agent via
+    // fetchRegistryOwner (public chain data; the listing fallback is
+    // inside that helper). Null when no public owner resolves — the
+    // caller then reports honestly instead of inventing one.
+    async function fetchPublicOwner() {
+      let agentId = '';
+      try {
+        const cfg = await fetchPairingConfig();
+        if (cfg && cfg.defaultAgentId) agentId = String(cfg.defaultAgentId);
+      } catch { return null; }
+      if (!agentId) return null;
+      return fetchRegistryOwner(agentId);
+    }
+
     // GET /api/config — network + default agent id. Cached for the session.
     let cachedPairingConfig = null;
     async function fetchPairingConfig() {
@@ -7740,9 +7810,12 @@
         if (navigator.clipboard && val) {
           navigator.clipboard.writeText(val).catch(() => {});
         }
-        const prev = btn.textContent;
-        btn.innerHTML = 'Copied ' + '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-3px"><circle cx="12" cy="12" r="9"/><path d="m8.5 12.2 2.4 2.4 4.6-4.8" stroke="#60A5FA"/></svg>';
-        setTimeout(() => { btn.textContent = prev; }, 1200);
+        const prevHtml = btn.innerHTML;
+        btn.innerHTML = 'Copied ' + '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-3px"><circle cx="12" cy="12" r="9"/><path d="m8.5 12.2 2.4 2.4 4.6-4.8" stroke="#60A5FA"/></svg>';
+        // Restore the original markup (icon + label), not the text
+        // alone — a textContent restore would drop the copy svg
+        // after the first click.
+        setTimeout(() => { btn.innerHTML = prevHtml; }, 1200);
       });
     });
 
@@ -7758,9 +7831,15 @@
         e.stopPropagation();
         const val = btn.dataset.copy || '';
         if (navigator.clipboard && val) navigator.clipboard.writeText(val).catch(() => {});
-        const prev = btn.textContent;
-        btn.textContent = 'Copied \u2713';
-        setTimeout(() => { btn.textContent = prev; }, 1200);
+        // Same icon rule as the wallet copy button: the button
+        // carries a copy svg + label, so feedback swaps through
+        // innerHTML with the icon kept and restores the original
+        // markup — a textContent restore would drop the svg for good.
+        const prevHtml = btn.innerHTML;
+        const icon = btn.querySelector ? btn.querySelector('svg') : null;
+        const iconHtml = icon ? icon.outerHTML : '';
+        btn.innerHTML = iconHtml + 'Copied \u2713';
+        setTimeout(() => { btn.innerHTML = prevHtml; }, 1200);
       }, true);
     });
 
@@ -7877,7 +7956,7 @@
       } catch (err) {
         const msg = errText(err);
         grids.forEach(g => {
-          g.innerHTML = realStatsCardHTML('Payment Records', '—', msg, '<span class="badge-failed">UNAVAILABLE</span>', '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3h12v18l-2-1.5-2 1.5-2-1.5-2 1.5-2-1.5L6 21V3Z"/><path d="M9.5 8h5M9.5 12h5" stroke="#60A5FA"/></svg>');
+          g.innerHTML = realStatsCardHTML('Payment Records', '—', msg, '<span class="badge-failed"><svg class="at-status-ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="m15 9-6 6"/><path d="m9 9 6 6"/></svg>UNAVAILABLE</span>', '<svg class="at-kpi-icon" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3h12v18l-2-1.5-2 1.5-2-1.5-2 1.5-2-1.5L6 21V3Z"/><path d="M9.5 8h5M9.5 12h5" stroke="#60A5FA"/></svg>');
         });
         const summaryErr = document.getElementById('analytics-live-summary');
         if (summaryErr) summaryErr.textContent = 'Data temporarily unavailable. ' + msg + ' No totals are shown.';
@@ -7893,7 +7972,7 @@
       }
       if (payments.length === 0) {
         grids.forEach(g => {
-          g.innerHTML = realStatsCardHTML('Payment Records', '0', 'No payment records yet — the facilitator has settled nothing.', '<span class="badge-inconclusive">EMPTY</span>', '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3h12v18l-2-1.5-2 1.5-2-1.5-2 1.5-2-1.5L6 21V3Z"/><path d="M9.5 8h5M9.5 12h5" stroke="#60A5FA"/></svg>');
+          g.innerHTML = realStatsCardHTML('Payment Records', '0', 'No payment records yet — the facilitator has settled nothing.', '<span class="badge-inconclusive"><svg class="at-status-ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M22 12h-6l-2 3h-4l-2-3H2"/><path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"/></svg>EMPTY</span>', '<svg class="at-kpi-icon" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3h12v18l-2-1.5-2 1.5-2-1.5-2 1.5-2-1.5L6 21V3Z"/><path d="M9.5 8h5M9.5 12h5" stroke="#60A5FA"/></svg>');
         });
         const summaryEmpty = document.getElementById('analytics-live-summary');
         if (summaryEmpty) summaryEmpty.textContent = 'No payment records found.';
@@ -10338,10 +10417,23 @@
       try {
         wallets = await fetchOwnerWallets();
       } catch (err) {
-        setAgentsBadge('UNAVAILABLE — API ERROR', 'badge-inconclusive');
-        if (statusEl) statusEl.innerHTML = 'Agent wallets unavailable — ' + escapeHtml(errText(err)) + ' No agent data shown.';
-        grid.innerHTML = '';
-        if (emptyEl) emptyEl.hidden = true;
+        // Preserve-last-good, same rule as loadAgentWallets: a failed
+        // list read never clears rows that are already on screen. A
+        // first load (grid still empty) keeps the honest error and
+        // the UNAVAILABLE badge; a later failure keeps the rows,
+        // reports the error on the status line, and marks the badge
+        // stale (badge-inconclusive: the shown data is not fresh,
+        // not a failure verdict about the wallets themselves).
+        if (grid.innerHTML === '') {
+          setAgentsBadge('UNAVAILABLE — API ERROR', 'badge-inconclusive');
+          if (statusEl) statusEl.innerHTML = 'Agent wallets unavailable — ' + escapeHtml(errText(err)) + ' No agent data shown.';
+          grid.innerHTML = '';
+          if (emptyEl) emptyEl.hidden = true;
+        } else {
+          setAgentsBadge('LIVE — STALE', 'badge-inconclusive');
+          if (statusEl) statusEl.innerHTML = 'Agent wallets unavailable — ' + escapeHtml(errText(err)) + ' Last shown agents retained.';
+          if (emptyEl) emptyEl.hidden = true;
+        }
         /* T1.2: same as the early returns — the role summary ends here. */
         const roleElApiError = document.getElementById('agent-role-summary');
         if (roleElApiError) roleElApiError.textContent = 'Role summary unavailable. Provider identity, owner authorization and Agent A wallet state are shown separately when the launcher reports them.';
@@ -11367,33 +11459,80 @@
       const badgeEl = document.getElementById('agent-wallets-badge');
       if (!mount) return;
       const owner = ownerIdentity();
-      if (!owner || owner.state !== 'session-active') {
-        if (statusEl) statusEl.textContent = 'No active owner session — connect your Concordium Wallet from the header to see your agent wallets.';
-        /* T1.1: no session means no data — the badge must not keep the
-           static LIVE text. */
-        setBadgeText(badgeEl, 'UNAVAILABLE', 'badge-failed');
-        mount.innerHTML = '';
-        return;
-      }
-      if (statusEl) statusEl.textContent = 'Loading agent wallets…';
+      const hasSession = owner && owner.state === 'session-active';
       let wallets;
-      try {
-        wallets = await fetchOwnerWallets();
-      } catch (err) {
-        if (statusEl) statusEl.innerHTML = 'Agent wallets unavailable — ' + escapeHtml(errText(err)) + ' No agent wallet data shown.';
-        setBadgeText(badgeEl, 'UNAVAILABLE', 'badge-failed');
-        mount.innerHTML = '';
-        return;
+      if (!hasSession) {
+        // No session — render the public list instead of an empty
+        // page. The owner comes from the public registry record
+        // (GET /api/agent), never from a session; the list and the
+        // balances behind it are public chain data. Every action on
+        // the rendered cards still needs a session: Send opens the
+        // detail view (session-gated there), Pause/Revoke live only
+        // in that detail view, and authorize/revoke and the spending
+        // policy need a live wallet signature — all fail closed
+        // without one, so nothing here can act unauthenticated.
+        const publicOwner = await fetchPublicOwner();
+        if (!publicOwner) {
+          if (statusEl) statusEl.textContent = 'No active owner session and no public owner could be resolved — connect your Concordium Wallet from the header to see your agent wallets.';
+          setBadgeText(badgeEl, 'UNAVAILABLE', 'badge-failed');
+          return;
+        }
+        if (statusEl && mount.innerHTML === '') statusEl.textContent = 'Loading public wallet data…';
+        try {
+          wallets = await fetchWalletsForOwner(publicOwner);
+        } catch (err) {
+          // Preserve-last-good: a failed list read never clears cards
+          // that are already on screen — the error rides on the
+          // status line and the badge goes stale instead. The mount
+          // is cleared only on a first load, when nothing good was
+          // ever shown.
+          if (mount.innerHTML === '') {
+            if (statusEl) statusEl.innerHTML = 'Agent wallets unavailable — ' + escapeHtml(errText(err)) + ' No agent wallet data shown.';
+            setBadgeText(badgeEl, 'UNAVAILABLE', 'badge-failed');
+            mount.innerHTML = '';
+          } else {
+            if (statusEl) statusEl.innerHTML = 'Showing public wallet data — the wallet list could not be refreshed (' + escapeHtml(errText(err)) + '). Last shown wallets retained.';
+            setBadgeText(badgeEl, 'LIVE — STALE', 'badge-inconclusive');
+          }
+          return;
+        }
+      } else {
+        // The status line sits directly above the cards: resetting it to
+        // the 1-line 'Loading…' text on every refresh collapses its
+        // height and the cards jump up, then back down when the long
+        // success text returns. Show the loading text only on the first
+        // load (mount still empty); on a refresh the current text stays
+        // until the new data arrives.
+        if (statusEl && mount.innerHTML === '') statusEl.textContent = 'Loading agent wallets…';
+        try {
+          wallets = await fetchOwnerWallets();
+        } catch (err) {
+          // Preserve-last-good, same rule as the public path above.
+          if (mount.innerHTML === '') {
+            if (statusEl) statusEl.innerHTML = 'Agent wallets unavailable — ' + escapeHtml(errText(err)) + ' No agent wallet data shown.';
+            setBadgeText(badgeEl, 'UNAVAILABLE', 'badge-failed');
+            mount.innerHTML = '';
+          } else {
+            if (statusEl) statusEl.innerHTML = 'Agent wallets unavailable — ' + escapeHtml(errText(err)) + ' Last shown wallets retained.';
+            setBadgeText(badgeEl, 'LIVE — STALE', 'badge-inconclusive');
+          }
+          return;
+        }
       }
       if (!wallets.length) {
         setBadgeText(badgeEl, 'EMPTY', 'badge-inconclusive');
-        if (statusEl) statusEl.textContent = 'No agent wallets yet — create an agent on the My Agents page first.';
+        if (statusEl) statusEl.textContent = hasSession ? 'No agent wallets yet — create an agent on the My Agents page first.' : 'No agent wallets yet for the public owner — create an agent on the My Agents page first.';
         mount.innerHTML = '';
         return;
       }
       setBadgeText(badgeEl, 'LIVE — BACKEND', 'badge-live');
       if (statusEl) {
-        const loadedText = wallets.length + ' agent wallet' + (wallets.length === 1 ? '' : 's') + ' for owner ' + owner.account + '. Balances are read live from the chain per wallet (GET /api/wallet/balance); a failed read keeps the last good balance on screen, never a stored or placeholder value.';
+        // The loaded line never names the session owner when there
+        // is no session: the public line names the public data
+        // itself and says what needs a session.
+        const loadedText = hasSession
+          ? wallets.length + ' agent wallet' + (wallets.length === 1 ? '' : 's') + ' for owner ' + owner.account + '. Balances are read live from the chain per wallet (GET /api/wallet/balance); a failed read keeps the last good balance on screen, never a stored or placeholder value.'
+          : wallets.length + ' agent wallet' + (wallets.length === 1 ? '' : 's') + ' (public data — read-only). Showing public wallet data — connect your Concordium Wallet to use Send, Pause, Revoke.';
         if (statusEl.textContent !== loadedText) statusEl.textContent = loadedText;
       }
       const gatesByAgent = latestAgentIdentities && latestIdentityGates ? { [String(latestAgentIdentities.tokenId)]: latestIdentityGates } : {};

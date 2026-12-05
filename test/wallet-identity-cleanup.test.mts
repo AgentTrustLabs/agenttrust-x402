@@ -83,8 +83,8 @@ test('01. role rows truncate addresses and keep the full value on Copy', () => {
   ok(out.includes('4dwn8mia…evzg4d'), 'owner address truncates to 8…6 in the visible code');
   ok(out.includes('32vsmpty…xddu2e'), 'sender address truncates to 8…6');
   ok(out.includes('title="' + OWNER_1004.toLowerCase() + '"'), 'full owner address rides on the title');
-  ok(out.includes('data-copy="' + OWNER_1004.toLowerCase() + '"'), 'copy button carries the full owner address');
-  ok(out.includes('data-copy="' + SENDER_1004.toLowerCase() + '"'), 'copy button carries the full sender address');
+  ok(out.includes('data-copy="' + OWNER_1004 + '"'), 'copy button carries the case-original owner address');
+  ok(out.includes('data-copy="' + SENDER_1004 + '"'), 'copy button carries the case-original sender address');
   // No visible code element holds a full 50-character address.
   for (const m of out.matchAll(/<code[^>]*>([^<]*)<\/code>/g)) {
     ok(m[1].length <= 20, 'visible code stays short: ' + m[1]);

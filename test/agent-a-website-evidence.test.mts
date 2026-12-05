@@ -752,8 +752,14 @@ test('18. dashboard metrics come from the live list only; empty and error states
   const src = extractFunctionSource('loadRealStats');
   ok(src.includes('fetchPaymentList()'), 'stats read the live payment list');
   ok(src.includes('No payment records yet — the facilitator has settled nothing.'), 'empty state is honest');
-  ok(src.includes('badge-inconclusive">EMPTY'), 'empty badge');
-  ok(src.includes('badge-failed">UNAVAILABLE'), 'error badge');
+  // Re-pin (operator-ordered icon fix): the badges used to read
+  // text-then-icon (EMPTY<svg, UNAVAILABLE<svg); they now read
+  // icon-then-text like every other status badge, so the pin moves
+  // with the order.
+  ok(src.includes('badge-inconclusive"><svg'), 'empty badge carries its status icon first');
+  ok(src.includes('</svg>EMPTY'), 'empty badge reads icon, then text');
+  ok(src.includes('badge-failed"><svg'), 'error badge carries its status icon first');
+  ok(src.includes('</svg>UNAVAILABLE'), 'error badge reads icon, then text');
   ok(src.includes("payments.filter(p => p.state === 'finalized')"), 'finalized counted from the list');
   ok(src.includes("payments.filter(p => p.state === 'outcome_unknown')"), 'outcome_unknown counted from the list');
   notOk(src.includes('data-target'), 'no hardcoded count-up targets in the stats loader');
