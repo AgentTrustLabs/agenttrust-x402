@@ -5218,7 +5218,7 @@
           <div class="card-header">
             <div class="section-title-group">
               <span class="eyebrow-label">SETTLEMENTS</span>
-              <span class="card-title"><svg class="at-sec-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="3" width="20" height="5" rx="1"/><path d="M4 8v11a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8"/><path d="M10 12h4"/></svg>Earlier settlements — 11 November 2026 (Historical archive)</span>
+              <span class="card-title"><svg class="at-sec-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="3" width="20" height="5" rx="1"/><path d="M4 8v11a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8"/><path d="M10 12h4"/></svg>Earlier settlements — 25–30 November 2026 (Historical archive)</span>
               <span class="badge-live">LIVE - TESTNET</span>
             </div>
             <a href="#/transactions" class="btn-sm-ghost">Open Settlement Leaderboard <svg class="at-btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14"/><path d="m12 5 7 7-7 7"/></svg></a>
@@ -6027,10 +6027,10 @@
         <!-- Cryptographic Settlement Receipt Detail Panel (closed until a row is inspected) -->
         <div class="inspector-card" id="tx-detail-inspector" hidden></div>
 
-        <!-- Earlier Settlements — 11 November 2026 (Historical Archive), collapsed -->
+        <!-- Earlier Settlements — 25–30 November 2026 (Historical Archive), collapsed -->
         <details class="at-details" id="archive-details">
-          <summary>Historical archive &middot; 11 Nov 2026 <span class="badge-demo"><svg class="at-status-ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="3" width="20" height="5" rx="1"/><path d="M4 8v11a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8"/><path d="M10 12h4"/></svg>HISTORICAL ARCHIVE</span></summary>
-          <p class="at-summary-line" style="margin:8px 0 12px;">Four earlier settlements from 11 November 2026. Archive records are not counted in the live totals above, and their finality is not confirmed. The highlighted row is the settlement whose receipt is shown in the inspector above — select any row to inspect it.</p>
+          <summary>Historical archive &middot; 25–30 Nov 2026 <span class="badge-demo"><svg class="at-status-ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="3" width="20" height="5" rx="1"/><path d="M4 8v11a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8"/><path d="M10 12h4"/></svg>HISTORICAL ARCHIVE</span></summary>
+          <p class="at-summary-line" style="margin:8px 0 12px;">Four earlier settlements from 25–30 November 2026. Archive records are not counted in the live totals above, and their finality is not confirmed. The highlighted row is the settlement whose receipt is shown in the inspector above — select any row to inspect it.</p>
           <div class="tx-table-wrap" id="transactions-page-table-mount"></div>
         </details>
         <details class="at-details" style="margin-top:16px;">
@@ -7492,55 +7492,58 @@
     // NOTE (Workstream C): the demo provider catalog (topProvidersData /
     // discoveryData) was removed. All provider surfaces now render from the
     // live registry (GET /api/services). The historical settlement archive
-    // below (realTransactionsData) is real Testnet data and stays.
+    // below (realTransactionsData) is real Testnet data and stays: the four
+    // verified settlements — three 25 Nov 2026, one demo 30 Nov 2026, 1 µCCD
+    // each. Their fees were not recorded with the settlements, so the fee
+    // reads 'not recorded' rather than an invented figure.
     const realTransactionsData = [
       {
         rank: 1,
-        hash: 'b271dc8b69fcd0296b4087c01cb308646d7bc55c22f35001fb9702b6eddcfdbb',
-        shortHash: 'b271dc8b...eddcfdbb',
-        block: '50652456',
+        hash: 'fe610c1604d8cd23ae5dd02db49342423acb4dcbdf6bcc1187d0ba2b7eb13a81',
+        shortHash: 'fe610c16...7eb13a81',
+        block: '51258594',
         amount: '1 µCCD',
-        fee: '4.620843 CCD',
-        timestamp: '11 Nov 2026 09:16 WIB',
+        fee: 'not recorded',
+        timestamp: '25 Nov 2026 10:03 WIB',
         provider: 'AgentTrust Gateway (Token #1004 Testnet)',
-        service: 'Sponsored x402 Settlement #1',
-        url: 'https://testnet.ccdscan.io/?dcount=1&dentity=transaction&dhash=b271dc8b69fcd0296b4087c01cb308646d7bc55c22f35001fb9702b6eddcfdbb'
+        service: 'Sponsored x402 Settlement',
+        url: 'https://testnet.ccdscan.io/?dcount=1&dentity=transaction&dhash=fe610c1604d8cd23ae5dd02db49342423acb4dcbdf6bcc1187d0ba2b7eb13a81'
       },
       {
         rank: 2,
-        hash: 'c0f024d467b68663b79db5add7d7df7e7357a557460152f1349e7a2b3d564dd2',
-        shortHash: 'c0f024d4...3d564dd2',
-        block: '50658601',
+        hash: '6422a24186745847f17f5d74722013181ff6012116c2e45481e1bc9987755251',
+        shortHash: '6422a241...87755251',
+        block: '51267157',
         amount: '1 µCCD',
-        fee: '4.596853 CCD',
-        timestamp: '11 Nov 2026 12:41 WIB',
-        provider: 'AgentTrust Gateway (Token #1004 Testnet)',
-        service: 'Sponsored x402 Settlement #2',
-        url: 'https://testnet.ccdscan.io/?dcount=1&dentity=transaction&dhash=c0f024d467b68663b79db5add7d7df7e7357a557460152f1349e7a2b3d564dd2'
+        fee: 'not recorded',
+        timestamp: '25 Nov 2026 14:48 WIB',
+        provider: 'AgentTrust Gateway (Token #1500 Testnet)',
+        service: 'Sponsored x402 Settlement',
+        url: 'https://testnet.ccdscan.io/?dcount=1&dentity=transaction&dhash=6422a24186745847f17f5d74722013181ff6012116c2e45481e1bc9987755251'
       },
       {
         rank: 3,
-        hash: 'eb7673087a85ec1dece19824c342a52b42e516eb9898e28cc08c9046d8c57c63',
-        shortHash: 'eb767308...d8c57c63',
-        block: '50660860',
+        hash: 'bc3e0a8365a94d7d8937d5511d5525fbd5a28e95b39b4a52c0531b1bad2a9603',
+        shortHash: 'bc3e0a83...ad2a9603',
+        block: '51268084',
         amount: '1 µCCD',
-        fee: '4.588449 CCD',
-        timestamp: '11 Nov 2026 13:56 WIB',
-        provider: 'AgentTrust Gateway (Token #1004 Testnet)',
-        service: 'Sponsored x402 Settlement #3',
-        url: 'https://testnet.ccdscan.io/?dcount=1&dentity=transaction&dhash=eb7673087a85ec1dece19824c342a52b42e516eb9898e28cc08c9046d8c57c63'
+        fee: 'not recorded',
+        timestamp: '25 Nov 2026 15:19 WIB',
+        provider: 'AgentTrust Gateway (Token #1500 Testnet)',
+        service: 'Sponsored x402 Settlement',
+        url: 'https://testnet.ccdscan.io/?dcount=1&dentity=transaction&dhash=bc3e0a8365a94d7d8937d5511d5525fbd5a28e95b39b4a52c0531b1bad2a9603'
       },
       {
         rank: 4,
-        hash: '0867352111850fbecaa7e58127722969cf6538ebab2ede0d7d7fb0a8341f3057',
-        shortHash: '08673521...341f3057',
-        block: '50665344',
+        hash: '3cbc613941396ed5cca29757d2a7e2abdd2bfd726660c6c4bb7a9a197c28aa2e',
+        shortHash: '3cbc6139...7c28aa2e',
+        block: '51496776',
         amount: '1 µCCD',
-        fee: '4.533534 CCD',
-        timestamp: '11 Nov 2026 16:26 WIB',
+        fee: 'not recorded',
+        timestamp: '30 Nov 2026 22:30 WIB',
         provider: 'AgentTrust Gateway (Token #1004 Testnet)',
-        service: 'Sponsored x402 Settlement #4',
-        url: 'https://testnet.ccdscan.io/?dcount=1&dentity=transaction&dhash=0867352111850fbecaa7e58127722969cf6538ebab2ede0d7d7fb0a8341f3057'
+        service: 'Sponsored x402 Settlement — demo',
+        url: 'https://testnet.ccdscan.io/?dcount=1&dentity=transaction&dhash=3cbc613941396ed5cca29757d2a7e2abdd2bfd726660c6c4bb7a9a197c28aa2e'
       }
     ];
 
@@ -7657,7 +7660,7 @@
     /* The transaction ledger is split in two. The LIVE list (rendered by
        loadLiveTxTable below, from GET /api/payments) shows the
        facilitator's stored settlement records, newest first. The table
-       built here is the HISTORICAL ARCHIVE — the four 11 Nov 2026
+       built here is the HISTORICAL ARCHIVE — the four 25–30 Nov 2026
        settlements, kept as a clearly labelled archive because they are
        not in the facilitator's settlement records. Archive rows never
        carry a LIVE badge. */
@@ -8694,13 +8697,13 @@
     function renderTxDetailFallback(hash, title, bodyHtml, explorerUrl) {
       const el = document.getElementById('tx-detail-inspector');
       el.hidden = false;
-      // Archive records (11 Nov 2026) are not in the facilitator's
+      // Archive records (25–30 Nov 2026) are not in the facilitator's
       // settlement records: their finality is not confirmed, and live
       // verification and receipt fields are unavailable. Say so once,
       // instead of one "not available" box per field.
       const isArchive = realTransactionsData.some(t => t.hash === String(hash || '').toLowerCase());
       if (isArchive) {
-        bodyHtml = 'Finality not confirmed · not counted as finalized. This is a historical archive record from 11 November 2026; live verification and receipt fields are unavailable. ' + bodyHtml;
+        bodyHtml = 'Finality not confirmed · not counted as finalized. This is a historical archive record from 25–30 November 2026; live verification and receipt fields are unavailable. ' + bodyHtml;
       }
       el.innerHTML = `
         <div class="card-header">
@@ -12633,7 +12636,7 @@
         statusText: 'LIVE - TESTNET',
         badgeHtml: '<span class="badge-live">LIVE - TESTNET</span>',
         note: 'Four sponsored 1 microCCD x402 settlement transactions on Concordium Testnet, explorer-linked below — the historical archive (settlements not in the facilitator records). Three more finalized settlements are in the live facilitator records; see Transactions for all 7.',
-        meta: 'Archive blocks 50652456, 50658601, 50660860, 50665344 · 1 µCCD each · finality not confirmed · 3 finalized in total (blocks 51258594 – 51268084)',
+        meta: 'Archive blocks 51258594, 51267157, 51268084, 51496776 · 1 µCCD each · finality not confirmed · 3 finalized in total (blocks 51258594 – 51268084)',
         colorHex: 0x16a34a
       }
     ];

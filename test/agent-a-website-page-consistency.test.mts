@@ -668,15 +668,15 @@ const FOUR_PAYMENTS = [
 const ARCHIVE_ROWS = [
   {
     rank: 1,
-    hash: 'b271dc8b69fcd0296b4087c01cb308646d7bc55c22f35001fb9702b6eddcfdbb',
-    shortHash: 'b271dc8b...eddcfdbb',
-    block: '50652456',
+    hash: 'fe610c1604d8cd23ae5dd02db49342423acb4dcbdf6bcc1187d0ba2b7eb13a81',
+    shortHash: 'fe610c16...7eb13a81',
+    block: '51258594',
     amount: '1 µCCD',
-    fee: '4.620843 CCD',
-    timestamp: '11 Nov 2026 09:16 WIB',
+    fee: 'not recorded',
+    timestamp: '25 Nov 2026 10:03 WIB',
     provider: 'AgentTrust Gateway (Token #1004 Testnet)',
-    service: 'Sponsored x402 Settlement #1',
-    url: 'https://testnet.ccdscan.io/?dcount=1&dentity=transaction&dhash=b271dc8b69fcd0296b4087c01cb308646d7bc55c22f35001fb9702b6eddcfdbb',
+    service: 'Sponsored x402 Settlement',
+    url: 'https://testnet.ccdscan.io/?dcount=1&dentity=transaction&dhash=fe610c1604d8cd23ae5dd02db49342423acb4dcbdf6bcc1187d0ba2b7eb13a81',
   },
 ];
 
@@ -883,13 +883,26 @@ test('32. activity shows the real finalized payments, never a placeholder', () =
 });
 
 test('33. archive rows stay labelled archive, never live payments', () => {
-  const html = page.walletActivityHtml([], liveWallet1004(), ARCHIVE_ROWS);
-  ok(html.includes('Historical archive — finality not confirmed'), 'archive section is labelled');
-  ok(html.includes('b271dc8b…eddcfdbb'), 'archive row shows its real hash');
-  ok(html.includes('11 Nov 2026'), 'archive row shows its real date');
-  ok(html.includes('Archive'), 'archive rows carry the Archive label');
-  ok(html.includes('Archive records are not counted as live payments.'), 'archive is excluded from live counts');
-  notOk(html.includes('Finalized'), 'no Finalized label on archive-only activity');
+  const out = page.walletActivityHtml([], liveWallet1004(), ARCHIVE_ROWS);
+  ok(out.includes('Historical archive — finality not confirmed'), 'archive section is labelled');
+  ok(out.includes('fe610c16…7eb13a81'), 'archive row shows the verified 25 Nov hash');
+  ok(out.includes('25 Nov 2026'), 'archive row shows the verified 25 Nov date');
+  ok(out.includes('Archive'), 'archive rows carry the Archive label');
+  ok(out.includes('Archive records are not counted as live payments.'), 'archive is excluded from live counts');
+  notOk(out.includes('b271dc8b'), 'stale 11 Nov archive hash is gone');
+  notOk(out.includes('11 Nov 2026'), 'stale 11 Nov archive date is gone');
+  notOk(out.includes('Finalized'), 'no Finalized label on archive-only activity');
+  // The page's own archive set is the four verified settlements.
+  const archiveSrc = html.slice(html.indexOf('const realTransactionsData'));
+  for (const h of ['fe610c1604d8cd23ae5dd02db49342423acb4dcbdf6bcc1187d0ba2b7eb13a81', '6422a24186745847f17f5d74722013181ff6012116c2e45481e1bc9987755251', 'bc3e0a8365a94d7d8937d5511d5525fbd5a28e95b39b4a52c0531b1bad2a9603', '3cbc613941396ed5cca29757d2a7e2abdd2bfd726660c6c4bb7a9a197c28aa2e']) {
+    ok(archiveSrc.includes(h), 'archive carries verified settlement ' + h.slice(0, 8));
+  }
+  for (const block of ['51258594', '51267157', '51268084', '51496776']) {
+    ok(archiveSrc.includes("block: '" + block + "'"), 'archive carries block ' + block);
+  }
+  for (const h of ['b271dc8b69fcd0296b4087c01cb308646d7bc55c22f35001fb9702b6eddcfdbb', 'c0f024d467b68663b79db5add7d7df7e7357a557460152f1349e7a2b3d564dd2', 'eb7673087a85ec1dece19824c342a52b42e516eb9898e28cc08c9046d8c57c63', '0867352111850fbecaa7e58127722969cf6538ebab2ede0d7d7fb0a8341f3057']) {
+    notOk(archiveSrc.includes(h), 'stale settlement ' + h.slice(0, 8) + ' is gone from the archive');
+  }
 });
 
 test('34. wallet details start closed and keep every diagnostic field', () => {
