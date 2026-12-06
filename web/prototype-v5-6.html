@@ -2903,6 +2903,16 @@
       color: var(--accent);
     }
 
+    /* Receive QR: the rendered code is 180px and the mount caps at
+       180px, so the canvas / table / image can never push the panel
+       past the card width at 390px. */
+    [data-wallet-qr-for] canvas,
+    [data-wallet-qr-for] img,
+    [data-wallet-qr-for] table {
+      max-width: 100%;
+      height: auto;
+    }
+
     .wallet-section-title {
       font-size: 13px;
       font-weight: 700;
@@ -6663,6 +6673,7 @@
       const receivePanel = '<div data-wallet-receive-panel-for="' + escapeHtml(String(w.walletId)) + '" hidden style="padding:10px 12px;border:1px solid var(--border-hairline);border-radius:var(--radius-xs);background:var(--bg-subtle);font-size:12.5px;color:var(--text-secondary);">'
         + (confirmedAddress
           ? 'Receive CCD at <code>' + escapeHtml(confirmedAddress) + '</code> · <a target="_blank" rel="noopener" href="' + escapeHtml(explorerAccountUrl(confirmedAddress)) + '"><svg class="at-btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14"/><path d="m12 5 7 7-7 7"/></svg>View account on CCDExplorer</a>'
+            + '<div data-wallet-qr-for="' + escapeHtml(String(w.walletId)) + '" data-qr-address="' + escapeHtml(confirmedAddress) + '" style="margin-top:8px;max-width:180px;" role="img" aria-label="QR code for ' + escapeHtml(confirmedAddress) + '"></div>'
             + '<div style="margin-top:8px;">Fund this wallet: request Testnet CCD from the faucet — <a target="_blank" rel="noopener" href="' + escapeHtml(faucetUrlFor(confirmedAddress)) + '">faucet for ' + escapeHtml(confirmedAddress.slice(0, 10)) + '…</a> — or transfer CCD to <code>' + escapeHtml(confirmedAddress) + '</code> from your owner wallet.</div>'
           : (noAccountProven(w)
             ? 'No confirmed on-chain account yet — credential deployment pending. Funding is not possible until the account exists.'
@@ -6752,6 +6763,51 @@
       });
     }
 
+    // Receive QR code (vendored davidshimjs qrcodejs, MIT, zero
+    // dependencies — web/qrcode.js, copied to dist by web/build.mjs).
+    // Loaded lazily on the first Receive open, never on page load.
+    // The QR encodes the confirmed account address only, ~180px, and
+    // the full address stays visible as companion text next to it; if
+    // the library fails to load, the panel keeps that text and says
+    // the QR is unavailable instead of rendering a broken code.
+    let qrCodeLibPromise = null;
+    function loadQrCodeLib() {
+      if (typeof window !== 'undefined' && window.QRCode) return Promise.resolve(window.QRCode);
+      if (qrCodeLibPromise) return qrCodeLibPromise;
+      qrCodeLibPromise = new Promise((resolve, reject) => {
+        const s = document.createElement('script');
+        s.src = 'qrcode.js';
+        s.onload = () => (typeof window !== 'undefined' && window.QRCode ? resolve(window.QRCode) : reject(new Error('qrcode lib did not define QRCode')));
+        s.onerror = () => reject(new Error('qrcode lib failed to load'));
+        document.head.appendChild(s);
+      });
+      return qrCodeLibPromise;
+    }
+    function renderReceiveQrCode(panel, address) {
+      const mount = panel.querySelector('[data-wallet-qr-for]');
+      if (!mount || !address) return;
+      if (mount.dataset.qrRenderedFor === address) return;
+      loadQrCodeLib().then((QRCode) => {
+        mount.innerHTML = '';
+        try {
+          if (typeof QRCode.toCanvas === 'function') {
+            const canvas = document.createElement('canvas');
+            canvas.setAttribute('aria-label', 'QR code for ' + address);
+            mount.appendChild(canvas);
+            QRCode.toCanvas(canvas, address, { width: 180 }, (err) => {
+              if (err) mount.textContent = 'QR code unavailable — use the address above.';
+              else mount.dataset.qrRenderedFor = address;
+            });
+            return;
+          }
+          new QRCode(mount, { text: address, width: 180, height: 180, correctLevel: QRCode.CorrectLevel.M });
+          mount.dataset.qrRenderedFor = address;
+        } catch {
+          mount.textContent = 'QR code unavailable — use the address above.';
+        }
+      }).catch(() => { mount.textContent = 'QR code unavailable — use the address above.'; });
+    }
+
     // Bind the per-card Copy / Receive buttons inside `root`.
     // Called only after a rebuild: a skipped rebuild keeps the
     // bindings on the untouched DOM. Copy uses the clipboard when
@@ -6791,6 +6847,10 @@
           const panel = scope.querySelector('[data-wallet-receive-panel-for="' + CSS.escape(btn.dataset.receiveFor || '') + '"]');
           if (!panel) return;
           panel.hidden = !panel.hidden;
+          if (!panel.hidden) {
+            const mount = panel.querySelector('[data-wallet-qr-for]');
+            if (mount) renderReceiveQrCode(panel, mount.dataset.qrAddress || '');
+          }
           const receiveLabel = btn.querySelector ? btn.querySelector('[data-receive-label]') : null;
           if (receiveLabel) receiveLabel.textContent = panel.hidden ? 'Receive' : 'Hide receive';
           else btn.textContent = panel.hidden ? '↓ Receive' : '↑ Hide receive';

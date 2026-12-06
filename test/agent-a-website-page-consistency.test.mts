@@ -1379,6 +1379,97 @@ test('50. routes, actions and live data are unchanged by the layout refactor', (
   eq(cardSrc.split('badge-live').length - 1, 1, 'wallet card carries one live badge (status)');
 });
 
+test('51. role labels name the owner and the sender; live balances say live chain read; PAYMENT READY says no payment made', () => {
+  ok(html.includes('Connected · Owner '), 'header pill reads Connected · Owner');
+  ok(html.includes('Owner account (registry owner): '), 'header popover labels the owner account');
+  const card = page.agentWalletCardHtml(liveWallet1004(), null);
+  ok(card.includes('Payment sender (agent wallet):'), 'card address row labels the payment sender');
+  ok(card.includes('32VsMpTY…XdDU2E'), 'card shows the sender short address');
+  ok(card.includes('Owner:</span>'), 'card carries its own Owner row');
+  ok(card.includes('4dWn8miA…evZg4d'), 'card shows the record owner short address');
+  notOk(card.includes('>Address:</span>'), 'the bare Address: label is gone');
+  ok(card.includes('Concordium Native · live chain read'), 'Assets row carries the live chain read microcopy');
+  ok(extractFunctionSource('agentCompactRowHtml').includes('live chain read'), 'My Agents compact balance line carries the live chain read microcopy');
+  ok(html.includes('Account Balance <span'), 'owner Account Balance label carries the microcopy');
+  ok(html.includes('· live chain read</span>'), 'live chain read microcopy is visible');
+  ok(html.includes('id="wallet-field-balance-stale"'), 'owner balance has a visible stale-note slot');
+  ok(card.includes('<div style="border-top:1px solid var(--border-hairline);margin-top:10px;"></div>'), 'Activity and the details section are separated by a visible divider');
+  const ready = page.walletReadinessHtml(liveWallet1004(), { paymentReady: true, paymentReason: 'ready_expiry_unreported', permissionExpiryUnknown: true });
+  ok(ready.includes('ready to pay — no payment made'), 'PAYMENT READY carries the permanent no-payment-made sublabel');
+  const notReported = page.walletReadinessHtml(liveWallet1004());
+  notOk(notReported.includes('ready to pay — no payment made'), 'no sublabel without a ready verdict');
+});
+
+test('52. stale balance is visible next to the number, with the last good read time', () => {
+  const r = page.staleProbe();
+  ok(typeof r.noteText === 'string' && (r.noteText as string).startsWith('stale — last good '), 'note reads stale — last good <time>');
+  eq(r.noteClass, 'balance-stale-note', 'note carries the stale class');
+  ok(typeof r.spanTitle === 'string' && (r.spanTitle as string).includes('Not available — backend unreachable'), 'span keeps the failure reason as its title');
+  eq(r.spanStale, '1', 'span keeps the stale dataset flag');
+  eq(r.afterClearChildren, 1, 'clear removes the note');
+  eq(r.afterClearTitle, '', 'clear clears the title');
+  eq(r.afterClearStale, true, 'clear clears the stale flag');
+});
+
+test('53. lifecycle badges name each observable step and never say Finalized', () => {
+  const paired = page.checkoutLifecycleBadge('paired');
+  ok(paired.includes('>PAIRED<'), 'paired badge');
+  ok(paired.includes('badge-live'), 'paired is a live badge');
+  const created = page.checkoutLifecycleBadge('wallet_created');
+  ok(created.includes('>WALLET CREATED<'), 'wallet-created badge');
+  ok(created.includes('badge-live'), 'wallet-created is a live badge');
+  const signed = page.checkoutLifecycleBadge('signed');
+  ok(signed.includes('>SIGNED<'), 'signed badge');
+  ok(signed.includes('badge-live'), 'signed is a live badge');
+  for (const stage of ['broadcast', 'submitted']) {
+    const out = page.checkoutLifecycleBadge(stage);
+    ok(out.includes('SUBMITTED — AWAITING FINALIZATION'), stage + ' reads submitted, awaiting finalization');
+    ok(out.includes('badge-pending'), stage + ' is a pending badge');
+  }
+  for (const reason of ['user_rejected', 'signing_request_expired', 'session_mismatch']) {
+    const out = page.checkoutLifecycleBadge('failed', reason);
+    ok(out.includes('>FAILED'), 'failed badge');
+    ok(out.includes(reason), 'failed badge carries the existing reason: ' + reason);
+    ok(out.includes('badge-failed'), 'failed is a failed badge');
+  }
+  eq(page.checkoutLifecycleBadge('bogus'), '', 'unknown stage renders nothing');
+  for (const stage of ['paired', 'wallet_created', 'signed', 'broadcast', 'submitted', 'failed']) {
+    notOk(page.checkoutLifecycleBadge(stage, 'user_rejected').includes('Finalized'), 'lifecycle badge never says Finalized: ' + stage);
+  }
+  // Strips exist where the flows write them.
+  ok(html.includes('id="agent-send-lifecycle"'), 'Send form carries a lifecycle strip');
+  ok(html.includes('id="create-agent-lifecycle"'), 'create-agent form carries a lifecycle strip');
+  // Wiring: the create flow sets PAIRED after /api/pair and WALLET
+  // CREATED only when the provision response says created, and the
+  // checkout sets SIGNED after approval, SUBMITTED on confirm, FAILED
+  // on refusal / rejection / expiry — from the reasons already used.
+  const createSrc = extractFunctionSource('createAgentAndProvision');
+  ok(createSrc.includes("setLifecycleBadge('create-agent-lifecycle', 'paired')"), 'pair success sets PAIRED');
+  ok(createSrc.includes("setLifecycleBadge('create-agent-lifecycle', 'wallet_created')"), 'provision-created sets WALLET CREATED');
+  ok(createSrc.includes("setLifecycleBadge('create-agent-lifecycle', 'failed'"), 'create failures set FAILED');
+  eq(createSrc.split("'wallet_created'").length - 1, 1, 'WALLET CREATED is set in exactly one place (created === true only)');
+  const checkoutSrc = extractFunctionSource('runAgentCheckout');
+  ok(checkoutSrc.includes("setLifecycleBadge('agent-send-lifecycle', 'signed')"), 'approval success sets SIGNED');
+  ok(checkoutSrc.includes("setLifecycleBadge('agent-send-lifecycle', 'submitted')"), 'confirm sets SUBMITTED');
+  ok(checkoutSrc.includes("setLifecycleBadge('agent-send-lifecycle', 'failed'"), 'refusal / rejection sets FAILED');
+  ok(checkoutSrc.includes('// Lifecycle stays SUBMITTED even when finalized'), 'finalized keeps the submitted badge, outcome text separate');
+});
+
+test('54. Receive panel carries a QR mount for the confirmed address, capped at 180px', () => {
+  const card = page.agentWalletCardHtml(liveWallet1004(), null);
+  ok(card.includes('data-wallet-qr-for="w_10d170ca7938666a2fcf26e4"'), 'receive panel has a QR mount');
+  ok(card.includes('data-qr-address="32VsMpTYVive9NbxYWdZw8AE5YYxNbkxmXfqocvUJaU7XdDU2E"'), 'QR mount carries the full address');
+  ok(card.includes('aria-label="QR code for 32VsMpTYVive9NbxYWdZw8AE5YYxNbkxmXfqocvUJaU7XdDU2E"'), 'QR mount labels the full address');
+  ok(card.includes('max-width:180px;'), 'QR mount caps at 180px');
+  const noAccount = page.agentWalletCardHtml(liveWallet1500(), null);
+  notOk(noAccount.includes('data-wallet-qr-for'), 'no QR mount without a confirmed address');
+  ok(html.includes('[data-wallet-qr-for] canvas,'), 'CSS caps the rendered QR canvas');
+  ok(html.includes('[data-wallet-qr-for] table {'), 'CSS caps the rendered QR table');
+  const bindSrc = extractFunctionSource('bindWalletCardActions');
+  ok(bindSrc.includes('renderReceiveQrCode(panel,'), 'Receive open renders the QR');
+  ok(extractFunctionSource('loadQrCodeLib').includes("s.src = 'qrcode.js'"), 'QR lib loads lazily from the vendored file');
+});
+
 // ═══ runner ═════════════════════════════════════════════════════════════
 
 let failed = 0;

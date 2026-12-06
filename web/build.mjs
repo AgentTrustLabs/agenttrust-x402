@@ -77,6 +77,7 @@ copyFileSync(join(root, 'hero.webp'), join(root, 'dist', 'hero.webp'));
 copyFileSync(join(root, 'three.module.js'), join(root, 'dist', 'three.module.js'));
 copyFileSync(join(root, 'wallet-connect.mjs'), join(root, 'dist', 'wallet-connect.mjs'));
 copyFileSync(join(root, 'concordiumHelpers.min.js'), join(root, 'dist', 'concordiumHelpers.min.js'));
+copyFileSync(join(root, 'qrcode.js'), join(root, 'dist', 'qrcode.js'));
 copyFileSync(join(root, 'api-routing.mjs'), join(root, 'dist', 'api-routing.mjs'));
 copyFileSync(join(root, 'a2a-client.mjs'), join(root, 'dist', 'a2a-client.mjs'));
 console.log('built dist/index.html (landing)');
@@ -84,6 +85,7 @@ console.log(`built dist/app.html (pairing: ${pairingBase || '(same origin)'}, re
 console.log('built dist/hero.webp');
 console.log('built dist/three.module.js (vendored)');
 console.log('built dist/wallet-connect.mjs (vendored)');
+console.log('built dist/qrcode.js (vendored, davidshimjs qrcodejs, MIT)');
 console.log('built dist/concordiumHelpers.min.js (vendored, official helper 3.3.0)');
 console.log('built dist/api-routing.mjs (API service routing layer)');
 console.log('built dist/a2a-client.mjs (A2A client)');
