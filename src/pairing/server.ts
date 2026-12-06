@@ -1412,6 +1412,56 @@ function createApiHandler(deps: PairingServerDeps) {
       return;
     }
 
+    // Manual reconcile for a checkout left `pending` or `unknown`
+    // after confirm: re-read its settlement hash on chain and finalize
+    // or release it (see `reconcileCheckout`). Session-gated — the
+    // caller must hold the live pairing bearer <redacted> for the agent
+    // the checkout belongs to, the same credential the dashboard
+    // holds after pairing. A checkout that is already finalized,
+    // rejected, or expired is not reconcilable (409); a checkout the
+    // chain cannot resolve yet answers 200 with ok:false and
+    // `still_unresolved`, so the caller retries later.
+    if (method === 'POST' && url === '/api/x402/reconcile') {
+      if (!checkout) {
+        json(res, 503, { ok: false, error: 'checkout_unavailable' });
+        return;
+      }
+      const session = requireBearerSession(req, res);
+      if (session === null) return;
+      const body = await readJson(req);
+      const checkoutId = body?.['checkoutId'];
+      if (typeof checkoutId !== 'string') {
+        json(res, 400, { ok: false, error: 'invalid checkoutId' });
+        return;
+      }
+      // A session reconciles only its own agent's checkouts: a live
+      // session for another agent is 403, never a cross-agent
+      // reconcile. Unknown checkouts stay 404 from the service.
+      const existing = checkout.get(checkoutId);
+      if (existing !== null && existing.agentId !== session.agentId) {
+        json(res, 403, { ok: false, error: 'agent_mismatch' });
+        return;
+      }
+      const result = await checkout.reconcileCheckout({ checkoutId });
+      if (result.ok) {
+        json(res, 200, { ok: true, status: result.status, checkout: result.checkout });
+        return;
+      }
+      const status =
+        result.reason === 'unknown_checkout'
+          ? 404
+          : result.reason === 'checkout_not_reconcilable'
+            ? 409
+            : 200;
+      json(res, status, {
+        ok: false,
+        ...(result.status ? { status: result.status } : {}),
+        error: result.reason,
+        ...(result.checkout ? { checkout: result.checkout } : {}),
+      });
+      return;
+    }
+
     // ── Skills routes ───────────────────────────────────────────
     if (method === 'GET' && url === '/api/skills') {
       const skills = deps.skills;
