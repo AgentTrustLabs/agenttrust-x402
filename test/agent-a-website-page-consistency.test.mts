@@ -146,6 +146,30 @@ function __resetApiCounters() {
   __counters.apiJsonTimeout = {};
   return JSON.stringify({ ok: true });
 }
+// Minimal document stub: createElement only, for the stale-note tests.
+// The stub element carries dataset / className / textContent / remove;
+// parents are built by the __staleProbe driver below.
+const document = {
+  createElement: function (tag) {
+    const el = {
+      tagName: String(tag).toUpperCase(),
+      dataset: {},
+      className: '',
+      textContent: '',
+      parentNode: null,
+      nextSibling: null,
+      remove: function () {
+        const p = this.parentNode;
+        if (p && Array.isArray(p.children)) {
+          const i = p.children.indexOf(this);
+          if (i >= 0) p.children.splice(i, 1);
+        }
+        this.parentNode = null;
+      },
+    };
+    return el;
+  },
+};
 `;
 const pageSession = new CapabilityFreeSession({
   sources: [
@@ -186,6 +210,54 @@ const pageSession = new CapabilityFreeSession({
     extractFunctionSource('explorerAccountUrl'),
     extractFunctionSource('faucetUrlFor'),
     extractFunctionSource('shortKeyHex'),
+    extractFunctionSource('fmtStaleTime'),
+    extractFunctionSource('markBalanceSpanStale'),
+    extractFunctionSource('clearBalanceSpanStale'),
+    // Driver for the visible stale note: builds a fake parent + span
+    // inside the vm (no host object crosses), marks it stale, reads
+    // the inserted note back, then clears and checks it is gone.
+    `function __staleProbe() {
+      const parent = {
+        children: [],
+        insertBefore: function (child, ref) {
+          child.parentNode = this;
+          const i = ref ? this.children.indexOf(ref) : -1;
+          if (i >= 0) {
+            this.children.splice(i, 0, child);
+            if (i > 0) this.children[i - 1].nextSibling = child;
+            child.nextSibling = ref;
+          } else {
+            const last = this.children[this.children.length - 1];
+            if (last) last.nextSibling = child;
+            this.children.push(child);
+            child.nextSibling = null;
+          }
+        },
+      };
+      const span = {
+        textContent: '18,119.09 CCD',
+        title: '',
+        dataset: {},
+        parentNode: parent,
+        nextSibling: null,
+        setAttribute: function (k, v) { this[k] = v; },
+        removeAttribute: function (k) { delete this[k]; },
+      };
+      parent.children.push(span);
+      markBalanceSpanStale(span, 'Not available — backend unreachable', 1796000000000);
+      const note = parent.children.length > 1 ? parent.children[1] : null;
+      const marked = {
+        noteText: note ? note.textContent : null,
+        noteClass: note ? note.className : null,
+        spanTitle: span.title,
+        spanStale: span.dataset.balanceStale,
+      };
+      clearBalanceSpanStale(span);
+      marked.afterClearChildren = parent.children.length;
+      marked.afterClearTitle = span.title;
+      marked.afterClearStale = span.dataset.balanceStale === undefined;
+      return marked;
+    }`,
   ],
   exports: [
     'enrichLiveTxRows', 'shortAddr', 'formatLiveAmount', 'formatLiveFee',
@@ -198,9 +270,10 @@ const pageSession = new CapabilityFreeSession({
     'errText', 'fmtMicroCcd', 'fmtCcdBalance', 'shortAccountAddress', 'walletCardSignature',
     'walletListSignature', 'renderWalletListInto', 'walletActivityHtml',
     'agentWalletCardHtml', 'explorerAccountUrl', 'faucetUrlFor', 'shortKeyHex',
+    'fmtStaleTime', 'markBalanceSpanStale', 'clearBalanceSpanStale', '__staleProbe',
   ],
   data: { TESTNET_NETWORK_LABELS, READINESS_MISSING_PLAIN },
-  free: ['apiJsonTimeout', 'liveTxDetailCache'],
+  free: ['apiJsonTimeout', 'liveTxDetailCache', 'document'],
   controls: ['__resetApiCounters'],
 });
 
@@ -275,6 +348,7 @@ const page = {
   walletListSignature: (wallets: unknown, gates?: unknown) => pageCallSync('walletListSignature', wallets, gates ?? {}).value as string,
   walletActivityHtml: (payments: unknown, wallet: unknown, archive?: unknown) => pageCallSync('walletActivityHtml', payments, wallet, archive ?? []).value as string,
   agentWalletCardHtml: (w: unknown, gate?: unknown, extra?: unknown) => pageCallSync('agentWalletCardHtml', w, gate ?? null, extra ?? '').value as string,
+  staleProbe: () => pageCallSync('__staleProbe').value as Record<string, unknown>,
 };
 
 /** The API-shaped wallet object the page consumes (as `serialiseWallet` returns it). */
@@ -773,6 +847,7 @@ function __snapshot() {
       extractFunctionSource('fmtCcdBalance'),
       'const BALANCE_FRESH_MS = 60000;',
       'const lastGoodBalanceAt = {};',
+      extractFunctionSource('fmtStaleTime'),
       extractFunctionSource('balanceSpanHasGoodValue'),
       extractFunctionSource('markBalanceSpanStale'),
       extractFunctionSource('clearBalanceSpanStale'),
@@ -780,7 +855,7 @@ function __snapshot() {
     ],
     exports: ['refreshLiveBalances'],
     data: {},
-    free: ['document', 'CSS', 'apiJsonTimeout', 'fmtMicroCcd', 'fmtCcdBalance', 'BALANCE_FRESH_MS', 'lastGoodBalanceAt', 'balanceSpanHasGoodValue', 'markBalanceSpanStale', 'clearBalanceSpanStale'],
+    free: ['document', 'CSS', 'apiJsonTimeout', 'fmtMicroCcd', 'fmtCcdBalance', 'BALANCE_FRESH_MS', 'lastGoodBalanceAt', 'fmtStaleTime', 'balanceSpanHasGoodValue', 'markBalanceSpanStale', 'clearBalanceSpanStale'],
   });
   const run = async (wallets: unknown[], balanceTable: Record<string, unknown>, spanWallets: string[], options?: { force?: boolean }) => {
     session.setState({ balanceTable, spanWallets });
@@ -1313,6 +1388,128 @@ test('44. status line and hero are stable: no rewrite when the data is the same'
   eq(second.writes, 1, 'the same status again writes nothing');
   const changed = await h.run('STALE — refresh failed: network unavailable. Last displayed records and counts are retained.');
   eq(changed.writes, 2, 'a different status still writes');
+});
+
+
+// ── UI/layout refactor (2026-12-05): compact banners, truncate + copy,
+//    mobile top bar + drawer, compact footer — no functional change ────────
+
+test('45. unconfigured API: one short banner + Settings CTA, long cause behind Details', () => {
+  eq(errText(new Error('service_not_configured:Resource')), 'The Resource API is not configured.', 'errText is one short line');
+  notOk(errText(new Error('service_not_configured:Resource')).includes('no base URL is set'), 'short line carries no long cause');
+  // The long sentence survives only behind a closed Details toggle.
+  eq(html.split('No base URL is set for the ').length - 1, 1, 'one long-cause sentence remains, in the registry Details');
+  ok(html.includes('No A2A API base URL is configured in this website build, so no request was made.'), 'A2A Details keeps its long cause');
+  ok(html.includes('<details class="at-api-details">'), 'long causes sit behind Details');
+  ok(html.includes('Configure in Settings'), 'registry banner links to Settings');
+  ok(html.includes('Open Settings'), 'A2A banner links to Settings');
+  ok(html.includes('id="settings-card-api-config"'), 'Settings explains the API configuration');
+  ok(html.includes('AGENTTRUST_RESOURCE_API_BASE_URL'), 'Settings names the build-time variable');
+  const a2a = html.slice(html.indexOf('id="a2a-state-panel"'), html.indexOf('id="a2a-card-panel"'));
+  ok(a2a.includes('The A2A API is not configured'), 'A2A panel leads with the short line');
+});
+
+test('46. long identifiers middle-truncate with the full value on Copy', () => {
+  eq(page.middleTruncate('a'.repeat(64), 8, 8), 'aaaaaaaa…aaaaaaaa', '64-hex truncates to 8…8');
+  eq(page.middleTruncate('short', 8, 8), 'short', 'short values pass through');
+  eq(page.middleTruncate(ADDR_1004, 8, 6), ADDR_1004.slice(0, 8) + '…' + ADDR_1004.slice(-6), 'address truncates to 8…6');
+  eq(page.shortAccountAddress(ADDR_1004), ADDR_1004.slice(0, 8) + '…' + ADDR_1004.slice(-6), 'wallet short address unchanged');
+  const card = page.agentWalletCardHtml(liveWallet1004(), null);
+  ok(card.includes('data-copy-address="' + ADDR_1004 + '"'), 'copy button carries the full address');
+  ok(card.includes('title="' + ADDR_1004 + '"'), 'truncated address shows the full value on hover');
+  const table = page.buildLiveTxTableHTML([paymentRow()]);
+  ok(table.includes('class="tx-copy-btn"'), 'live table has a copy button');
+  ok(table.includes('data-copy="' + TX_1004_A + '"'), 'copy button carries the full tx hash');
+  ok(table.includes('title="' + TX_1004_A + '"'), 'truncated hash shows the full value on hover');
+});
+
+test('47. wide tables scroll inside their wrapper and never force page overflow', () => {
+  const wrap = cssRule('.tx-table-wrap');
+  ok(wrap.includes('overflow-x: auto'), 'table wrapper scrolls horizontally');
+  for (const mount of ['dashboard-tx-table-mount', 'wallet-tx-table-mount', 'transactions-page-table-mount', 'page-providers-ranked-list', 'discover-router-table-mount', 'a2a-tasks-list']) {
+    ok(html.includes('class="tx-table-wrap" id="' + mount + '"'), mount + ' is wrapped');
+  }
+  ok(page.buildLiveTxTableHTML([paymentRow()]).includes('<table class="tx-table">'), 'live builder still emits the table');
+  const td = cssRule('.tx-table td');
+  ok(td.includes('font-family: var(--font-sans)'), 'table narrative is sans-serif');
+  ok(td.includes('min-width: 0'), 'table cells may shrink');
+  ok(html.includes('.tx-table td code,'), 'technical values keep monospace');
+  ok(html.includes("e.target.closest('.tx-copy-btn')"), 'copy clicks are captured before the row navigates');
+});
+
+test('48. drawer closes on navigation and the mobile top bar names the page', () => {
+  const router = extractFunctionSource('handleRouteChange');
+  ok(router.includes('closeDrawer(false)'), 'route change closes the drawer');
+  ok(html.includes("link.addEventListener('click', () => closeDrawer(false))"), 'drawer links close on click');
+  ok(html.includes('id="mobile-page-title"'), 'mobile top bar has a page title');
+  ok(router.includes("document.getElementById('mobile-page-title')"), 'router updates the mobile title');
+  for (const [route, title] of [['dashboard', 'Dashboard'], ['wallet', 'Wallet'], ['agents', 'Agents'], ['a2a', 'A2A Tasks'], ['transactions', 'Transactions'], ['discover', 'Discover'], ['providers', 'Providers'], ['analytics', 'Analytics'], ['settings', 'Settings'], ['identity', 'Identity'], ['permissions', 'Permissions']] as Array<[string, string]>) {
+    ok(router.includes(route + ": '" + title + "'"), 'route ' + route + ' maps to title ' + title);
+  }
+  const mq = html.slice(html.indexOf('@media (max-width: 768px)'));
+  ok(mq.includes('.at-mobile-page-title'), 'title shows at <=768px');
+  const m1180 = html.slice(html.indexOf('@media (max-width: 1180px)'));
+  ok(m1180.includes('position: fixed'), 'drawer is fixed, never shifts the layout');
+  ok(m1180.includes('transform: translateX(-104%)'), 'drawer sits off-canvas when closed');
+});
+
+test('49. footer is one compact band and Settings shows the API configuration', () => {
+  ok(html.includes('class="at-footer-compact"'), 'compact footer exists');
+  notOk(html.includes('at-footer-grid'), 'four-column footer grid is gone');
+  notOk(html.includes('at-footer-col'), 'footer columns are gone');
+  ok(html.includes('CCDExplorer (Testnet)'), 'footer keeps the explorer link');
+  ok(html.includes('Agent card (JSON)'), 'footer keeps the agent card link');
+  ok(html.includes('© 2026 AgentTrust x402 · Concordium Testnet · All figures are live Testnet data'), 'footer keeps the network line');
+  ok(html.includes('id="settings-card-api-config"'), 'Settings API card exists');
+  ok(html.includes('fillSettingsApiConfig'), 'Settings API card fills from build config');
+  const links = cssRule('.at-footer-links');
+  ok(links.includes('flex-wrap: wrap'), 'footer links wrap on narrow screens');
+});
+
+test('50. routes, actions and live data are unchanged by the layout refactor', () => {
+  for (const r of ['dashboard', 'wallet', 'agents', 'a2a', 'transactions', 'discover', 'providers', 'analytics', 'settings', 'identity', 'permissions']) {
+    ok(html.includes('data-route="' + r + '"'), 'nav keeps route ' + r);
+    ok(html.includes('#/' + r), 'links keep #/' + r);
+  }
+  ok(html.includes('id="a2a-refresh-btn"'), 'A2A refresh stays');
+  ok(html.includes('Refresh balance'), 'balance refresh stays');
+  ok(html.includes('data-live-balance-ccd-for'), 'live balance spans stay');
+  ok(html.includes('renderWalletListInto'), 'render-once list renderer stays');
+  // One badge in the wallet card header: status only, no duplicate network badge.
+  const cardSrc = extractFunctionSource('agentWalletCardHtml');
+  eq(cardSrc.split('badge-live').length - 1, 1, 'wallet card carries one live badge (status)');
+});
+
+test('51. role labels name the owner and the sender; live balances say live chain read; PAYMENT READY says no payment made', () => {
+  ok(html.includes('Connected · Owner '), 'header pill reads Connected · Owner');
+  ok(html.includes('Owner account (registry owner): '), 'header popover labels the owner account');
+  const card = page.agentWalletCardHtml(liveWallet1004(), null);
+  ok(card.includes('Payment sender (agent wallet):'), 'card address row labels the payment sender');
+  ok(card.includes('32VsMpTY…XdDU2E'), 'card shows the sender short address');
+  ok(card.includes('Owner:</span>'), 'card carries its own Owner row');
+  ok(card.includes('4dWn8miA…evZg4d'), 'card shows the record owner short address');
+  notOk(card.includes('>Address:</span>'), 'the bare Address: label is gone');
+  ok(card.includes('Concordium Native · live chain read'), 'Assets row carries the live chain read microcopy');
+  ok(extractFunctionSource('agentCompactRowHtml').includes('live chain read'), 'My Agents compact balance line carries the live chain read microcopy');
+  ok(html.includes('Account Balance <span'), 'owner Account Balance label carries the microcopy');
+  ok(html.includes('· live chain read</span>'), 'live chain read microcopy is visible');
+  ok(html.includes('id="wallet-field-balance-stale"'), 'owner balance has a visible stale-note slot');
+  ok(card.includes('<div style="border-top:1px solid var(--border-hairline);margin-top:10px;"></div>'), 'Activity and the details section are separated by a visible divider');
+  const ready = page.walletReadinessHtml(liveWallet1004(), { paymentReady: true, paymentReason: 'ready_expiry_unreported', permissionExpiryUnknown: true });
+  ok(ready.includes('ready to pay — no payment made'), 'PAYMENT READY carries the permanent no-payment-made sublabel');
+  const notReported = page.walletReadinessHtml(liveWallet1004());
+  notOk(notReported.includes('ready to pay — no payment made'), 'no sublabel without a ready verdict');
+});
+
+test('52. stale balance is visible next to the number, with the last good read time', () => {
+  const r = page.staleProbe();
+  ok(typeof r.noteText === 'string' && (r.noteText as string).startsWith('stale — last good '), 'note reads stale — last good <time>');
+  eq(r.noteClass, 'balance-stale-note', 'note carries the stale class');
+  ok(typeof r.spanTitle === 'string' && (r.spanTitle as string).includes('Not available — backend unreachable'), 'span keeps the failure reason as its title');
+  eq(r.spanStale, '1', 'span keeps the stale dataset flag');
+  eq(r.afterClearChildren, 1, 'clear removes the note');
+  eq(r.afterClearTitle, '', 'clear clears the title');
+  eq(r.afterClearStale, true, 'clear clears the stale flag');
 });
 
 // ═══ runner ═════════════════════════════════════════════════════════════

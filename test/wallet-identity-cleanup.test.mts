@@ -295,16 +295,19 @@ async function apiJsonTimeout(path) {
 }
 let walletBalanceSeq = 0;
 let lastGoodOwnerBalanceText = null;
+let lastGoodOwnerBalanceAt = null;
 function __snapshot() {
   return { text: __bal.textContent, title: __bal.title, stale: __bal.attrs['data-balance-stale'] || null, calls: __calls };
 }
 `,
       extractFrom(html, 'fmtMicroCcd'),
+      extractFrom(html, 'fmtStaleTime'),
+      extractFrom(html, 'setOwnerBalanceStaleNote'),
       ('async ' + extractFrom(html, 'refreshOwnerBalance')),
     ],
     exports: ['refreshOwnerBalance'],
     data: {},
-    free: ['document', 'apiJsonTimeout', 'fmtMicroCcd', 'walletBalanceSeq', 'lastGoodOwnerBalanceText'],
+    free: ['document', 'apiJsonTimeout', 'fmtMicroCcd', 'fmtStaleTime', 'setOwnerBalanceStaleNote', 'walletBalanceSeq', 'lastGoodOwnerBalanceText', 'lastGoodOwnerBalanceAt'],
   });
   const run = async (table: unknown) => {
     session.setState({ balanceTable: table });

@@ -2774,6 +2774,14 @@
       text-decoration: underline dotted;
     }
 
+    /* Visible stale note next to a kept balance ("stale — last good
+       HH:MM:SS"): the number stays, the note says it is not fresh. */
+    .balance-stale-note {
+      font-size: 11px;
+      color: var(--text-muted);
+      white-space: nowrap;
+    }
+
     .wallet-hero-sub {
       font-size: 13px;
       color: var(--text-secondary);
@@ -4870,7 +4878,7 @@
       <div class="header-wallet-wrap" id="header-wallet-wrap">
         <button type="button" class="btn-black-pill header-wallet-btn" id="header-connect-btn">Connect<span class="hw-wide-only"> Wallet</span></button>
         <span class="header-wallet-loading" id="header-wallet-loading" hidden><span class="hw-spinner" aria-hidden="true"></span><span id="header-wallet-loading-text">Connecting…</span></span>
-        <button type="button" class="btn-black-pill header-wallet-btn" id="header-wallet-menu-btn" hidden aria-expanded="false" aria-controls="header-wallet-popover"><span class="hw-dot" aria-hidden="true"></span><span class="hw-wide-only">Connected · </span><span id="header-wallet-addr">…</span></button>
+        <button type="button" class="btn-black-pill header-wallet-btn" id="header-wallet-menu-btn" hidden aria-expanded="false" aria-controls="header-wallet-popover"><span class="hw-dot" aria-hidden="true"></span><span class="hw-wide-only">Connected · Owner </span><span id="header-wallet-addr">…</span></button>
         <button type="button" class="header-wallet-warning" id="header-wallet-warning-btn" hidden aria-expanded="false" aria-controls="header-wallet-popover"><span class="hw-wide-only">Revocation </span>unconfirmed</button>
         <div class="header-wallet-popover" id="header-wallet-popover" role="region" aria-label="Wallet session">
           <div class="notify-popover-item" id="header-wallet-popover-info">No wallet connected.</div>
@@ -5598,8 +5606,9 @@
                 <span class="inspector-val" style="color:var(--text-muted);" id="wallet-field-agent">—</span>
               </div>
               <div class="inspector-field">
-                <span class="inspector-label">Account Balance</span>
+                <span class="inspector-label">Account Balance <span style="font-weight:400;text-transform:none;letter-spacing:0;">· live chain read</span></span>
                 <span class="inspector-val" style="color:var(--text-muted);" id="wallet-field-balance">Not available</span>
+                <span class="balance-stale-note" id="wallet-field-balance-stale" hidden></span>
               </div>
               <div class="inspector-field">
                 <span class="inspector-label">Session Challenge Signing</span>
@@ -6537,23 +6546,50 @@
       const t = span.textContent;
       return t !== '' && t.indexOf('Loading live balance') !== 0 && t.indexOf('Not available') !== 0;
     }
+    // Format the last successful live-read time for a visible stale
+    // note: local clock time, never a raw epoch.
+    function fmtStaleTime(ms) {
+      if (typeof ms !== 'number' || !Number.isFinite(ms)) return 'unknown time';
+      try {
+        return new Date(ms).toLocaleTimeString();
+      } catch {
+        return 'unknown time';
+      }
+    }
     // Mark a span that keeps its last good balance after a failed
     // refresh: the reason rides on the span itself and a dotted
     // underline marks it stale — neither rewrites the number nor
     // moves the layout. The guards keep this safe on the plain-object
     // spans the test harness uses (no setAttribute / dataset there).
-    function markBalanceSpanStale(span, reason) {
+    // The staleness is also VISIBLE next to the number: a small
+    // "stale — last good <time>" note is inserted after the span
+    // (real DOM only) and removed again on the next good read, so a
+    // stale figure is never mistaken for a fresh one.
+    function markBalanceSpanStale(span, reason, lastGoodAtMs) {
       if (!span || typeof span !== 'object') return;
       const note = reason + ' — showing last good balance.';
       span.title = note;
       if (typeof span.setAttribute === 'function') span.setAttribute('aria-label', note);
       if (span.dataset && typeof span.dataset === 'object') span.dataset.balanceStale = '1';
+      if (typeof document !== 'undefined' && span.parentNode && typeof span.parentNode.insertBefore === 'function' && typeof document.createElement === 'function') {
+        const next = span.nextSibling;
+        if (next && next.dataset && next.dataset.balanceStaleNote === '1' && typeof next.remove === 'function') next.remove();
+        const noteEl = document.createElement('span');
+        noteEl.dataset.balanceStaleNote = '1';
+        noteEl.className = 'balance-stale-note';
+        noteEl.textContent = 'stale — last good ' + fmtStaleTime(lastGoodAtMs);
+        span.parentNode.insertBefore(noteEl, span.nextSibling);
+      }
     }
     function clearBalanceSpanStale(span) {
       if (!span || typeof span !== 'object') return;
       span.title = '';
       if (typeof span.removeAttribute === 'function') span.removeAttribute('aria-label');
       if (span.dataset && typeof span.dataset === 'object') delete span.dataset.balanceStale;
+      if (typeof document !== 'undefined' && span.parentNode) {
+        const next = span.nextSibling;
+        if (next && next.dataset && next.dataset.balanceStaleNote === '1' && typeof next.remove === 'function') next.remove();
+      }
     }
     async function refreshLiveBalances(wallets, options) {
       const force = !!(options && options.force);
@@ -6613,7 +6649,7 @@
           // failure text is written only into a span that never held
           // a good value.
           spans.forEach((s) => {
-            if (balanceSpanHasGoodValue(s)) markBalanceSpanStale(s, failedText);
+            if (balanceSpanHasGoodValue(s)) markBalanceSpanStale(s, failedText, lastGoodBalanceAt[w.walletId]);
             else { s.textContent = failedText; s.title = failedText; }
           });
         }
@@ -6627,7 +6663,7 @@
           ccdSpans.forEach((s) => { clearBalanceSpanStale(s); });
         } else {
           ccdSpans.forEach((s) => {
-            if (balanceSpanHasGoodValue(s)) markBalanceSpanStale(s, failedText);
+            if (balanceSpanHasGoodValue(s)) markBalanceSpanStale(s, failedText, lastGoodBalanceAt[w.walletId]);
             else { s.textContent = failedText; s.title = failedText; }
           });
         }
@@ -6694,7 +6730,7 @@
       const g = gate && typeof gate === 'object' ? gate : null;
       return JSON.stringify([
         w.walletId, w.agentId, w.status, w.fundingStatus,
-        w.balanceMicroCcd, w.accountAddress,
+        w.balanceMicroCcd, w.accountAddress, w.ownerWalletAddress,
         w.signingPublicKeyHex, w.recoveryPublicKeyHex, w.createdAt,
         w.deploymentStatus, w.credentialIndex, w.threshold,
         w.recoveryCredentialStatus, w.paymentReady,
@@ -6855,11 +6891,22 @@
       const fundingObservation = w.balanceMicroCcd !== null && w.balanceMicroCcd !== undefined && w.balanceMicroCcd !== ''
         ? escapeHtml(fmtMicroCcd(w.balanceMicroCcd)) + ' — funding observation from the wallet record, not a chain read'
         : 'funding observation not reported';
+      const ownerAddress = typeof w.ownerWalletAddress === 'string' && w.ownerWalletAddress ? w.ownerWalletAddress : '';
+      // The owner row is labelled on its own line, never borrowed from
+      // the sender row: the record owner (registry owner) and the
+      // payment sender (agent wallet account) are different accounts.
+      const ownerRow = '<div class="wallet-address-row"><span style="color:var(--text-muted);">Owner:</span>'
+        + (ownerAddress
+          ? '<code title="' + escapeHtml(ownerAddress) + '">' + escapeHtml(shortAccountAddress(ownerAddress)) + '</code>'
+          : 'see Identity panel')
+        + '</div>';
       const addressRow = confirmedAddress
-        ? '<div class="wallet-address-row"><span style="color:var(--text-muted);">Address:</span><code>' + escapeHtml(shortAccountAddress(confirmedAddress)) + '</code>'
-          + '<button type="button" class="wallet-copy-btn" data-copy-address="' + escapeHtml(confirmedAddress) + '">Copy</button>'
-          + '<a target="_blank" rel="noopener" href="' + escapeHtml(explorerAccountUrl(confirmedAddress)) + '">View on explorer ↗</a></div>'
-        : '<div class="wallet-address-row">' + (noAccountProven(w) ? 'No confirmed on-chain account yet' : 'No confirmed on-chain account reported') + '</div>';
+        ? '<div class="wallet-address-row"><span style="color:var(--text-muted);">Payment sender (agent wallet):</span><code title="' + escapeHtml(confirmedAddress) + '">' + escapeHtml(shortAccountAddress(confirmedAddress)) + '</code>'
+          + '<button type="button" class="wallet-copy-btn" data-copy-address="' + escapeHtml(confirmedAddress) + '"><svg class="at-btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>Copy</button>'
+          + '<a target="_blank" rel="noopener" href="' + escapeHtml(explorerAccountUrl(confirmedAddress)) + '"><svg class="at-btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 3h6v6"/><path d="M10 14 21 3"/><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/></svg>View on explorer</a></div>'
+          + ownerRow
+        : '<div class="wallet-address-row">' + (noAccountProven(w) ? 'No confirmed on-chain account yet' : 'No confirmed on-chain account reported') + '</div>'
+          + ownerRow;
       const receivePanel = '<div data-wallet-receive-panel-for="' + escapeHtml(String(w.walletId)) + '" hidden style="padding:10px 12px;border:1px solid var(--border-hairline);border-radius:var(--radius-xs);background:var(--bg-subtle);font-size:12.5px;color:var(--text-secondary);">'
         + (confirmedAddress
           ? 'Receive CCD at <code>' + escapeHtml(confirmedAddress) + '</code> · <a target="_blank" rel="noopener" href="' + escapeHtml(explorerAccountUrl(confirmedAddress)) + '">View account on CCDExplorer →</a>'
@@ -6893,11 +6940,12 @@
           ${receivePanel}
           <div class="wallet-section-title">Assets</div>
           <div class="wallet-asset-row">
-            <div><div style="font-weight:700;">Concordium CCD</div><div style="font-size:12px;color:var(--text-secondary);">Concordium Native</div></div>
+            <div><div style="font-weight:700;">Concordium CCD</div><div style="font-size:12px;color:var(--text-secondary);">Concordium Native · live chain read</div></div>
             <div style="font-weight:700;"><span data-live-balance-ccd-for="${escapeHtml(w.walletId)}">Loading live balance…</span></div>
           </div>
           <div class="wallet-section-title">Activity</div>
           <div data-wallet-activity-for="${escapeHtml(w.walletId)}">Loading payment activity…</div>
+          <div style="border-top:1px solid var(--border-hairline);margin-top:10px;"></div>
           <details class="wallet-details">
             <summary>Wallet details</summary>
             <div class="runtime-pipeline-bar" style="margin-top:10px;">
@@ -7196,8 +7244,21 @@
       const missing = Array.isArray(w.paymentReadinessMissing) ? w.paymentReadinessMissing.filter(m => typeof m === 'string' && m.length) : [];
       const readyBadge = ready
         ? '<span class="badge-live">PAYMENT READY</span>'
-        : '<span class="badge-inconclusive">NOT PAYMENT READY</span>';
-      const missingLine = !ready && missing.length
+        : ready === false
+          ? '<span class="badge-inconclusive">NOT PAYMENT READY</span>'
+          : '<span class="badge-inconclusive">NOT REPORTED</span>';
+      // Permanent sublabel under a live PAYMENT READY pill: readiness
+      // is permission, not a payment — no payment has been made from
+      // this wallet by this pill alone.
+      const readySublabel = ready === true
+        ? '<div style="font-size:12px;color:var(--text-secondary);margin-top:2px;">ready to pay — no payment made</div>'
+        : '';
+      const readyNote = backendReady !== null ? ''
+        : gateReady !== null
+          ? ' (' + escapeHtml(gateReason || 'unknown') + (gate.permissionExpiryUnknown === true ? ' — the server does not report the permission expiry, so expiry is enforced at payment time, not shown here' : '') + ')'
+          : ' (not reported — the wallet API did not report a payment-readiness verdict; the identity panel permission gate is the payment verdict for this agent)';
+      const missing = backendReady === false && Array.isArray(w.paymentReadinessMissing) ? w.paymentReadinessMissing.filter(m => typeof m === 'string' && m.length) : [];
+      const missingLine = backendReady === false && missing.length
         ? '<div style="margin-top:4px;font-size:12.5px;color:var(--text-secondary);">Why not ready:<ul style="margin:4px 0 0;padding-left:18px;">' + missing.map(m => '<li>' + escapeHtml(READINESS_MISSING_PLAIN[m] || ('Unmet prerequisite: ' + m)) + ' <code>' + escapeHtml(m) + '</code></li>').join('') + '</ul></div>'
         : '';
       return `
@@ -7205,7 +7266,8 @@
             <div><span style="color:var(--text-muted)">RECOVERY:</span> ${escapeHtml(recLabel)} ${recBadge}</div>
             ${typeof recoveryGuaranteeHtml === 'function' ? recoveryGuaranteeHtml(w) : ''}
             <div><span style="color:var(--text-muted)">DEPLOYMENT:</span> ${escapeHtml(depLabel)} · Credential index: ${escapeHtml(idx)} · Threshold: ${escapeHtml(thr)}</div>
-            <div><span style="color:var(--text-muted)">PAYMENT:</span> ${readyBadge}</div>
+            <div><span style="color:var(--text-muted)">PAYMENT:</span> ${readyBadge}${readyNote}</div>
+            ${readySublabel}
             ${readinessDetailHtml(w)}
             ${missingLine}`;
     }
@@ -7232,7 +7294,7 @@
       return items || '<div>No identities resolved.</div>';
     }
 
-    function identityGatesHtml(gates) {
+    function identityGatesHtml(gates, identities) {
       const g = gates && typeof gates === 'object' ? gates : {};
       // One row per gate: label + pill only. The reason code rides on
       // the pill as a title + data-reason (hover / inspect), never as
@@ -7251,7 +7313,17 @@
       const ownerLine = '<div class="identity-gate-row"><span style="color:var(--text-muted)">OWNER AUTHORIZATION:</span> ' + pill(g.ownerAuthorized === true, 'AUTHORIZED', 'NOT AUTHORIZED', g.ownerReason, g.ownerReason === 'identity_unresolved') + '</div>';
       const delegateLine = '<div class="identity-gate-row"><span style="color:var(--text-muted)">DELEGATE AUTHORIZATION:</span> ' + pill(g.delegateAuthorized === true, 'AUTHORIZED', 'NOT AUTHORIZED', g.delegateReason, g.delegateReason === 'identity_unresolved') + '</div>';
       const paymentLine = '<div class="identity-gate-row"><span style="color:var(--text-muted)">PAYMENT:</span> ' + pill(g.paymentReady === true, 'PAYMENT READY', 'NOT PAYMENT READY', g.paymentReason, false) + '</div>';
-      return sessionLine + ownerLine + delegateLine + paymentLine;
+      // The delegate and the registry owner are the same account for a
+      // token exactly when the resolved sources name the same account
+      // (identities.ownerIsDelegate): say so once, under the delegate
+      // row, so the two AUTHORIZED pills are never read as two people.
+      // The sentence is conditional — a token whose delegate differs
+      // from its owner shows no such sentence.
+      const id = identities && typeof identities === 'object' ? identities : null;
+      const sameLine = id && id.ownerIsDelegate === true
+        ? '<div class="identity-gate-note" style="font-size:12.5px;color:var(--text-secondary);margin-top:2px;">Delegate and registry owner are the same account for Agent #' + escapeHtml(String(id.tokenId ?? '')) + '.</div>'
+        : '';
+      return sessionLine + ownerLine + delegateLine + sameLine + paymentLine;
     }
 
     // Sign a server-issued challenge message with the connected Browser
@@ -7453,7 +7525,7 @@
         const { identities, gates } = await resolvePageIdentities(targetAgentId, ctx);
         panel.hidden = false;
         rolesEl.innerHTML = identityRolesHtml(identityRoleRows(identities));
-        gatesEl.innerHTML = identityGatesHtml(gates);
+        gatesEl.innerHTML = identityGatesHtml(gates, identities);
         // The wallet cards read the panel's payment gate for the same
         // agent (one verdict per agent, not two): re-render the lists
         // now that the gates have resolved, so a card rendered before
@@ -10350,7 +10422,7 @@
       return '<div class="agent-compact-row">'
         + '<div class="agent-compact-top"><span class="agent-compact-id">Agent #' + escapeHtml(agentId) + '</span> <span class="' + badgeCls + '">' + escapeHtml(status.toUpperCase()) + '</span></div>'
         + '<div class="agent-compact-line"><span style="color:var(--text-muted)">Owner:</span> ' + ownerHtml + '</div>'
-        + '<div class="agent-compact-line"><span style="color:var(--text-muted)">Balance:</span> <span class="agent-compact-balance" data-live-balance-ccd-for="' + escapeHtml(walletId) + '">Loading\u2026</span></div>'
+        + '<div class="agent-compact-line"><span style="color:var(--text-muted)">Balance:</span> <span class="agent-compact-balance" data-live-balance-ccd-for="' + escapeHtml(walletId) + '">Loading\u2026</span> <span style="font-size:11px;color:var(--text-muted);">live chain read</span></div>'
         + (notes || '')
         + '<div class="agent-compact-actions"><a class="btn-sm-accent" href="#/wallet">Open in Wallet <svg class="at-btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14"/><path d="m12 5 7 7-7 7"/></svg></a><a class="btn-sm-ghost" href="#/agents/' + escapeHtml(walletId) + '">Wallet Detail <svg class="at-btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14"/><path d="m12 5 7 7-7 7"/></svg></a></div>'
         + '</div>';
@@ -12107,6 +12179,22 @@
     // never blanks to 'Not available' while a good value is on screen,
     // and never sticks on 'Loading\u2026' — one retry, then it settles.
     let lastGoodOwnerBalanceText = null;
+    let lastGoodOwnerBalanceAt = null;
+
+    // Visible stale note next to the owner balance field: the kept
+    // number plus "stale — last good <time>", never a bare number
+    // after a failed read.
+    function setOwnerBalanceStaleNote(atMs) {
+      const noteEl = document.getElementById('wallet-field-balance-stale');
+      if (!noteEl) return;
+      if (typeof atMs !== 'number') {
+        noteEl.hidden = true;
+        noteEl.textContent = '';
+        return;
+      }
+      noteEl.hidden = false;
+      noteEl.textContent = 'stale — last good ' + fmtStaleTime(atMs);
+    }
 
     async function refreshOwnerBalance(state, ctx) {
       const fBalance = document.getElementById('wallet-field-balance');
@@ -12116,6 +12204,7 @@
         fBalance.textContent = 'Not available';
         fBalance.removeAttribute('data-balance-stale');
         fBalance.title = '';
+        setOwnerBalanceStaleNote(null);
         return;
       }
       const seq = ++walletBalanceSeq;
@@ -12135,17 +12224,21 @@
       if (seq !== walletBalanceSeq) return;
       if (body && body.ok === true && body.available === true && typeof body.balanceMicroCcd === 'string') {
         lastGoodOwnerBalanceText = fmtMicroCcd(body.balanceMicroCcd) + (typeof body.balanceCcd === 'string' ? ' (' + body.balanceCcd + ' CCD)' : '');
+        lastGoodOwnerBalanceAt = Date.now();
         fBalance.textContent = lastGoodOwnerBalanceText;
         fBalance.removeAttribute('data-balance-stale');
         fBalance.title = '';
+        setOwnerBalanceStaleNote(null);
       } else if (lastGoodOwnerBalanceText) {
         fBalance.textContent = lastGoodOwnerBalanceText;
         fBalance.setAttribute('data-balance-stale', '1');
         fBalance.title = 'Balance read failed \u2014 showing last good balance.';
+        setOwnerBalanceStaleNote(lastGoodOwnerBalanceAt);
       } else {
         fBalance.textContent = 'Not available';
         fBalance.removeAttribute('data-balance-stale');
         fBalance.title = '';
+        setOwnerBalanceStaleNote(null);
       }
     }
 
@@ -12302,7 +12395,7 @@
       // Popover content follows the same view.
       if (infoEl) {
         infoEl.textContent = view.account
-          ? 'Account: ' + view.account + '\nNetwork: ' + (view.network || '—') + '\nAgent: ' + (view.agentId || '—')
+          ? 'Owner account (registry owner): ' + view.account + '\nNetwork: ' + (view.network || '—') + '\nAgent: ' + (view.agentId || '—')
           : 'No wallet connected.';
       }
       if (warnItem) warnItem.hidden = !view.showWarning;
