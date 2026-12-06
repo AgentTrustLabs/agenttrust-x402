@@ -396,10 +396,11 @@ function createApiHandler(deps: PairingServerDeps) {
     // The passphrase is read from the request body, used once to unlock,
     // and never logged, echoed, or stored. The status answer carries the
     // lock boolean only — never key material, paths, or counts. A wrong
-    // passphrase is not detected here: decryption is attempted per file
-    // at load time, so a wrong passphrase reads as no signing identity
-    // (provisioning / signing fail with their own errors) until the
-    // operator unlocks with the right one.
+    // passphrase is refused here with a generic 422 (`vault_unlock_failed`):
+    // unlock validates the passphrase against the sealed vault files
+    // before replacing any state, so a failed unlock leaves the vault
+    // exactly as it was — still locked, or still unlocked under the
+    // previous passphrase — and never leaks which file failed.
     if (method === 'GET' && url === '/api/vault/status') {
       if (!deps.vault) {
         json(res, 503, { ok: false, error: 'vault_unavailable' });

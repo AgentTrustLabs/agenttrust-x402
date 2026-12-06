@@ -171,6 +171,79 @@ async function buildServer() {
   return { h, mgr, wallet, signingPublicKeyHex };
 }
 
+// Test-only seed (BIP39 test-vector bytes) and vault builder: same wallet
+// provisioning as buildManager, but the keys live in a VaultKeyStore
+// sealed under a test-only passphrase generated here — never a real
+// operator passphrase.
+const VAULT_SEED_HEX = 'c55257c360c07c72029aebc1b53c05ed0362ada38ead3e3e9efa3708e53495531f09a6987599d18264c1e1c92f2cf141630c7a3c4ab7c81b2f001698e7463b04';
+
+async function buildVaultManager() {
+  const root = mkdtempSync(join(tmpdir(), 'vault-signing-test-'));
+  const vault = new VaultKeyStore(root);
+  const pass = randomBytes(16).toString('hex');
+  const k = deriveCredentialSigningKey(Buffer.from(VAULT_SEED_HEX, 'hex'), { credentialIndex: 0, keyIndex: 0 });
+  vault.unlock(pass);
+  vault.stageNextKey(k.privateKeySeed, k.publicKeyHex, k.path);
+  const pairing = new PairingStore({ now: () => NOW_MS });
+  const c = pairing.issueChallenge('agent-1', CAIP2);
+  const { signer, accountInfo } = makeTestKey(OWNER);
+  const sig = await signMessage(AccountAddress.fromBase58(OWNER), c.message, signer as never);
+  await pairing.verifyAndPair({
+    agentId: 'agent-1', walletAddress: OWNER, challengeId: c.id, signature: sig,
+    accountInfo: accountInfo as never, network: CAIP2,
+    verifyAgentIdentity: async () => ({ trusted: true, verdict: 'TRUSTED' }),
+  });
+  const permissions = new PermissionManager({ now: () => NOW_MS });
+  const mgr = new AgenticWalletManager({
+    store: new WalletStore({ path: ':memory:' }), keyStore: vault,
+    permissions, pairingStore: pairing, now: () => NOW_MS,
+  });
+  const challenge = createWalletChallenge({ ownerWalletAddress: OWNER, agentId: 'agent-1', network: CAIP2, action: 'provision' });
+  const signature = await signMessage(AccountAddress.fromBase58(OWNER), challenge.message, signer as never);
+  const p = await mgr.provision({
+    ownerWalletAddress: OWNER, agentId: 'agent-1', network: CAIP2, genesisHash: GENESIS, pairingId: 'p1',
+    challenge, signature, accountInfo: accountInfo as never,
+  });
+  if (!p.ok) throw new Error(`vault provision failed: ${(p as { reason?: string }).reason ?? 'unknown'}`);
+  const wallet = (p as { wallet: { walletId: string; signingPublicKeyHex: string } }).wallet;
+  mgr.recordFunding(wallet.walletId, 1_000_000n, AGENT_ACCOUNT);
+  const grantChallenge = permissions.issueChallenge({ walletAddress: OWNER, agentId: 'agent-1', network: CAIP2, action: 'grant' });
+  const grantSig = await signMessage(AccountAddress.fromBase58(OWNER), grantChallenge.message, signer as never);
+  await permissions.grantPermission({
+    walletAddress: OWNER, agentId: 'agent-1', network: CAIP2, pairingId: 'p1',
+    limits: { perTxMicroCcd: null, dailyMicroCcd: null, periodMicroCcd: null, periodSeconds: null },
+    recipientAllowlist: null, policy: 'bounded_auto',
+    challenge: grantChallenge, signature: grantSig, accountInfo: accountInfo as never,
+  });
+  return { mgr, wallet, signingPublicKeyHex: wallet.signingPublicKeyHex, vault, pass, root };
+}
+
+async function buildVaultServer() {
+  const { mgr, wallet, signingPublicKeyHex, vault, pass, root } = await buildVaultManager();
+  const ctx = createEmbeddedWalletContext({
+    allowedOrigins: [ORIGIN],
+    sessionId: SESSION,
+    walletId: wallet.walletId,
+    expectedSender: AGENT_ACCOUNT,
+    signer: managerSignerPort(mgr, {
+      walletId: wallet.walletId, agentId: 'agent-1', ownerWalletAddress: OWNER, network: CAIP2,
+    }),
+    now: () => NOW_MS,
+  });
+  const session = new WalletSession();
+  const store = new PairingStore({ now: () => NOW_MS });
+  const h = await startServer({
+    store,
+    session,
+    config: { network: CAIP2, defaultAgentId: '1004' },
+    getAccountInfo: async () => null,
+    verifyAgentIdentity: async () => ({ trusted: true, verdict: 'TRUSTED' }),
+    vault,
+    agentWallet: { context: ctx },
+  });
+  return { h, mgr, wallet, signingPublicKeyHex, vault, pass, root };
+}
+
 test('01. request → approve → signed transaction, verified against the wallet key', async () => {
   const { h, mgr, wallet, signingPublicKeyHex } = await buildServer();
   try {
@@ -467,6 +540,140 @@ test('09. vault unlock validates the passphrase against the sealed files', async
       await h.close();
     }
   } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('10. vault-backed signing: unlock signs, lock refuses, unlock restores', async () => {
+  const { h, mgr, wallet, signingPublicKeyHex, vault, pass, root } = await buildVaultServer();
+  try {
+    const signedBefore = await api(h.port, '/api/vault/status');
+    eq(signedBefore.json.locked, false, 'starts unlocked (builder unlocked it to provision)');
+    // Signing works while unlocked.
+    const req = await api(h.port, '/api/agent-wallet/request', {
+      origin: ORIGIN, requestId: 'req-1', sessionId: SESSION, nonce: 'nonce-1', txJson: validTx(),
+    });
+    eq(req.status, 200, 'request ok');
+    const dec = await api(h.port, '/api/agent-wallet/decision', {
+      approvalToken: req.json.approvalToken, decision: 'approve',
+    });
+    eq(dec.json.response.approved, true, 'approved while unlocked');
+    const tx = dec.json.response.signedTransaction as Record<string, unknown>;
+    const signable = Transaction.signableFromJSON(tx as never);
+    const info = makeFakeAccountInfo({ address: AGENT_ACCOUNT, verifyKey: signingPublicKeyHex });
+    eq(await Transaction.verifySignature(signable, (tx['signatures'] as Record<string, unknown>)['sender'], {
+      accountThreshold: info.accountThreshold,
+      accountCredentials: info.accountCredentials,
+      accountAddress: info.accountAddress,
+    }), true, 'signed transaction verifies');
+    const direct = mgr.signDigest({
+      walletId: wallet.walletId, agentId: 'agent-1', ownerWalletAddress: OWNER, network: CAIP2,
+      digest: randomBytes(32), params: { recipient: PAY_TO, amountMicroCcd: '500', context: 'embedded-wallet' },
+    });
+    eq(direct.ok, true, 'manager signs while unlocked');
+    const signedWhileUnlocked = mgr.events(wallet.walletId).filter((e) => e.event === 'wallet_signed').length;
+    // Lock: status flips and every signing path refuses.
+    const locked = await api(h.port, '/api/vault/lock', {});
+    eq(locked.status, 200, 'lock ok');
+    eq(locked.json.locked, true, 'lock reports locked');
+    const statusLocked = await api(h.port, '/api/vault/status');
+    eq(statusLocked.json.locked, true, 'status locked');
+    const directLocked = mgr.signDigest({
+      walletId: wallet.walletId, agentId: 'agent-1', ownerWalletAddress: OWNER, network: CAIP2,
+      digest: randomBytes(32), params: { recipient: PAY_TO, amountMicroCcd: '500', context: 'embedded-wallet' },
+    });
+    eq(directLocked.ok, false, 'manager refuses while locked');
+    eq((directLocked as { reason?: string }).reason, 'vault_locked', 'manager reason');
+    const req2 = await api(h.port, '/api/agent-wallet/request', {
+      origin: ORIGIN, requestId: 'req-2', sessionId: SESSION, nonce: 'nonce-2', txJson: validTx(),
+    });
+    eq(req2.status, 200, 'request still mints while locked');
+    const dec2 = await api(h.port, '/api/agent-wallet/decision', {
+      approvalToken: req2.json.approvalToken, decision: 'approve',
+    });
+    eq(dec2.status, 200, 'decision answers');
+    eq(dec2.json.response.approved, false, 'not approved while locked');
+    eq(dec2.json.response.reason, 'vault_locked', 'decision reason');
+    eq(mgr.events(wallet.walletId).filter((e) => e.event === 'wallet_signed').length, signedWhileUnlocked, 'no new signing event while locked');
+    // Unlock restores signing with the same key — no half-open state.
+    const unlocked = await api(h.port, '/api/vault/unlock', { passphrase: pass });
+    eq(unlocked.status, 200, 'unlock ok');
+    eq(unlocked.json.locked, false, 'unlock reports unlocked');
+    const statusUnlocked = await api(h.port, '/api/vault/status');
+    eq(statusUnlocked.json.locked, false, 'status unlocked');
+    eq(vault.isUnlocked(), true, 'store unlocked');
+    const req3 = await api(h.port, '/api/agent-wallet/request', {
+      origin: ORIGIN, requestId: 'req-3', sessionId: SESSION, nonce: 'nonce-3', txJson: validTx(),
+    });
+    const dec3 = await api(h.port, '/api/agent-wallet/decision', {
+      approvalToken: req3.json.approvalToken, decision: 'approve',
+    });
+    eq(dec3.json.response.approved, true, 'approved again after unlock');
+  } finally {
+    await h.close();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('11. an approval token minted before the lock cannot sign after it', async () => {
+  const { h, mgr, wallet, root } = await buildVaultServer();
+  try {
+    const req = await api(h.port, '/api/agent-wallet/request', {
+      origin: ORIGIN, requestId: 'req-1', sessionId: SESSION, nonce: 'nonce-1', txJson: validTx(),
+    });
+    eq(req.status, 200, 'request ok');
+    const token = req.json.approvalToken as string;
+    ok(typeof token === 'string' && token.length > 0, 'token minted while unlocked');
+    const locked = await api(h.port, '/api/vault/lock', {});
+    eq(locked.json.locked, true, 'locked');
+    const dec = await api(h.port, '/api/agent-wallet/decision', { approvalToken: token, decision: 'approve' });
+    eq(dec.status, 200, 'decision answers');
+    eq(dec.json.response.approved, false, 'old token cannot sign after lock');
+    eq(dec.json.response.reason, 'vault_locked', 'reason');
+    eq(mgr.events(wallet.walletId).filter((e) => e.event === 'wallet_signed').length, 0, 'nothing signed');
+    // The token was consumed by the attempt: replay is unknown, not a second signing.
+    const replay = await api(h.port, '/api/agent-wallet/decision', { approvalToken: token, decision: 'approve' });
+    eq(replay.status, 422, 'replayed token refused');
+    eq(replay.json.error, 'unknown_approval_token', 'reason');
+    const status = await api(h.port, '/api/vault/status');
+    eq(status.json.locked, true, 'status still locked');
+  } finally {
+    await h.close();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('12. wrong passphrase via the API fails without leaking anything', async () => {
+  const { h, mgr, wallet, signingPublicKeyHex, pass, root } = await buildVaultServer();
+  try {
+    const wrong = randomBytes(16).toString('hex');
+    // Wrong passphrase while unlocked: refused, stays unlocked.
+    const denied = await api(h.port, '/api/vault/unlock', { passphrase: wrong });
+    eq(denied.status, 422, 'wrong passphrase refused while unlocked');
+    eq(denied.json.error, 'vault_unlock_failed', 'reason');
+    const deniedBody = JSON.stringify(denied.json);
+    notOk(deniedBody.includes(wrong), 'response never echoes the wrong passphrase');
+    notOk(deniedBody.includes(pass), 'response never echoes the right passphrase');
+    notOk(deniedBody.includes(signingPublicKeyHex), 'response never carries key material');
+    const stillOpen = await api(h.port, '/api/vault/status');
+    eq(stillOpen.json.locked, false, 'still unlocked after refused unlock');
+    // Wrong passphrase while locked: refused, stays locked.
+    await api(h.port, '/api/vault/lock', {});
+    const deniedLocked = await api(h.port, '/api/vault/unlock', { passphrase: wrong });
+    eq(deniedLocked.status, 422, 'wrong passphrase refused while locked');
+    const stillLocked = await api(h.port, '/api/vault/status');
+    eq(stillLocked.json.locked, true, 'stays locked');
+    const directLocked = mgr.signDigest({
+      walletId: wallet.walletId, agentId: 'agent-1', ownerWalletAddress: OWNER, network: CAIP2,
+      digest: randomBytes(32), params: { recipient: PAY_TO, amountMicroCcd: '500', context: 'embedded-wallet' },
+    });
+    eq((directLocked as { reason?: string }).reason, 'vault_locked', 'signing still refused');
+    // Right passphrase still opens afterwards.
+    const unlocked = await api(h.port, '/api/vault/unlock', { passphrase: pass });
+    eq(unlocked.status, 200, 'right passphrase opens after refusals');
+    eq(unlocked.json.locked, false, 'unlocked');
+  } finally {
+    await h.close();
     rmSync(root, { recursive: true, force: true });
   }
 });

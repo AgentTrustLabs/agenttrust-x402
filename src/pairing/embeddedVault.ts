@@ -327,11 +327,17 @@ export function migratePlaintextKeyFile(args: {
 
 // ─── signer ────────────────────────────────────────────────────────────────
 
-function makeVaultSigner(walletId: string, publicKeyHex: string, seed: Buffer): WalletSigner {
+function makeVaultSigner(walletId: string, publicKeyHex: string, seed: Buffer, isLive?: () => boolean): WalletSigner {
   return {
     walletId,
     publicKeyHex,
     signDigest(digest: Uint8Array): { 0: { 0: string } } {
+      // A signer whose seed was wiped (lock, removal, rotation
+      // confirmation) refuses instead of signing with the zeroed seed
+      // bytes it still references.
+      if (isLive !== undefined && !isLive()) {
+        throw vaultError('vault_locked', 'vault is locked — unlock it before use');
+      }
       const sig = edSign(null, Buffer.from(digest), {
         key: ed25519Pkcs8DerFromSeed(seed), format: 'der', type: 'pkcs8',
       });
@@ -364,6 +370,10 @@ function pubPrefix(publicKeyHex: string): string {
  *      nobody derived on purpose.
  *   4. `load(walletId)` — decrypt and return a signer while unlocked.
  *   5. `lock()` — wipe the passphrase and every decrypted seed.
+ *      Signers loaded before the lock stop signing at once: their
+ *      liveness guard fails once they leave the cache, so a retained
+ *      signer refuses with `vault_locked` instead of signing with
+ *      wiped seed bytes.
  *   6. `lockIfIdle(ttlSeconds)` — lock after `ttlSeconds` without any
  *      unlock, staging, sealing, or signing use; the launcher sweeps
  *      this on a timer so an unattended unlocked vault does not stay
@@ -457,7 +467,7 @@ export class VaultKeyStore implements WalletKeyStore {
     return false;
   }
 
-  /** Wipe the passphrase, staged keys, and every decrypted seed. */
+  /** Wipe the passphrase, staged keys, and every decrypted seed. Loaded signers stop signing at once (their liveness guard fails once they leave the cache). */
   lock(): void {
     this.lastActivitySec = null;
     if (this.passphrase) {
@@ -717,7 +727,13 @@ export class VaultKeyStore implements WalletKeyStore {
     } catch {
       return null;
     }
-    const signer = makeVaultSigner(walletId, opened.publicKeyHex, opened.privateKeySeed);
+    // Liveness guard: the signer stops signing the moment it is no
+    // longer this store's cached signer for the wallet. `lock()` clears
+    // the cache, `remove()` drops the entry, and `confirmRotation()`
+    // replaces it — so a signer handed out before a lock refuses
+    // afterwards instead of signing with wiped seed bytes.
+    let signer: WalletSigner;
+    signer = makeVaultSigner(walletId, opened.publicKeyHex, opened.privateKeySeed, () => this.unlockedSigners.get(walletId)?.signer === signer);
     this.unlockedSigners.set(walletId, { signer, seed: opened.privateKeySeed });
     this.touchActivity();
     return signer;
