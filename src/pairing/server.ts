@@ -25,6 +25,7 @@ import { AccountAddress } from '@concordium/web-sdk';
 import { PairingStore, verifyOwnership, type AgentIdentityVerification } from './pairing.js';
 import type { SessionManager, SessionRecord } from './sessions.js';
 import { createWalletChallenge } from './agenticWallet.js';
+import { validateCard } from '../verify/crossAgent.js';
 import { microCcdToCcd } from '../payments/x402.js';
 import { agreedPayToProblem } from '../core/walletRoles.js';
 import { WalletSkills } from './walletSkills.js';
@@ -109,7 +110,21 @@ export interface PairingServerDeps {
     agentId: string,
     network: string,
   ) => Promise<
-    | { ok: true; ownerAccount: string; agentWallet: string | null; status: string | null }
+    | { ok: true; ownerAccount: string; agentWallet: string | null; status: string | null; metadataHashHex: string | null; agentUri: string | null }
+    | { ok: false; reason: string }
+  >;
+  /**
+   * Fetch the registered Agent Card bytes for one agent URI, over the
+   * pinned transport (no loopback/private hosts, size-capped, timed
+   * out). Optional; when absent, GET /api/agent/card fails closed.
+   * The launcher wires it from fetchCardBytes; tests inject a fixture.
+   * The URI is always the one the registry names for the token — the
+   * client never supplies a URL, so this is not an open fetch proxy.
+   */
+  fetchRegisteredCard?: (
+    agentUri: string,
+  ) => Promise<
+    | { ok: true; rawText: string }
     | { ok: false; reason: string }
   >;
   /** Permission manager. Optional; when absent, permission routes fail closed. */
@@ -596,6 +611,140 @@ function createApiHandler(deps: PairingServerDeps) {
         paidReady: walletForRegistryOwner && payToAgreed,
         mismatches,
       });
+      return;
+    }
+
+    // ── Per-token agent identity (read-only) ────────────────────────
+    // GET /api/agent/identity?tokenId=<id> — the `agent_of` record for
+    // one token: registry owner, agent wallet, record status, the
+    // on-chain metadata hash, and the registered card URI. The
+    // identity page renders from this, never from a hardcoded token.
+    // Fail-closed like /api/agent: 503 with no resolver, 400 for a bad
+    // token id, 502 when the registry cannot be read.
+    if (method === 'GET' && url === '/api/agent/identity') {
+      const resolveOwner = deps.resolveAgentOwner;
+      if (!resolveOwner) {
+        json(res, 503, { ok: false, error: 'discovery_unavailable' });
+        return;
+      }
+      const params = new URL(req.url ?? '/', 'http://x').searchParams;
+      const tokenIdRaw = params.get('tokenId') ?? '';
+      const tokenId = Number(tokenIdRaw);
+      if (!/^[1-9]\d*$/.test(tokenIdRaw) || !Number.isSafeInteger(tokenId) || tokenId < 1 || tokenId > 0xffffffff) {
+        json(res, 400, { ok: false, error: 'invalid_token_id' });
+        return;
+      }
+      let resolution: Awaited<ReturnType<typeof resolveOwner>>;
+      try {
+        resolution = await resolveOwner(String(tokenId), config.network);
+      } catch (e) {
+        json(res, 502, { ok: false, error: 'registry_unavailable', reason: (e as Error)?.message ?? 'registry lookup failed' });
+        return;
+      }
+      if (!resolution.ok) {
+        json(res, 502, { ok: false, error: 'registry_unavailable', reason: resolution.reason });
+        return;
+      }
+      json(res, 200, {
+        ok: true,
+        tokenId,
+        ownerAccount: resolution.ownerAccount,
+        agentWallet: resolution.agentWallet,
+        status: resolution.status,
+        metadataHashHex: resolution.metadataHashHex,
+        agentUri: resolution.agentUri,
+      });
+      return;
+    }
+
+    // ── Per-token registered card (read-only) ─────────────────────────
+    // GET /api/agent/card?tokenId=<id> — the Agent Card bytes for one
+    // token, fetched server-side from the card URI the registry names
+    // for that token, over the pinned transport. The browser cannot
+    // fetch a foreign card host directly (no CORS), and the client
+    // never supplies a URL here, so this is not an open fetch proxy:
+    // the only fetchable URI is the registry's own `agent_uri`. The
+    // card is validated (required A2A fields) before it is returned;
+    // the caller hashes `rawText` against the metadata hash from
+    // GET /api/agent/identity. 503 with no resolver or no card fetch,
+    // 400 for a bad token id, 502 when the registry or the card host
+    // cannot be read, or the served bytes are not a valid card.
+    if (method === 'GET' && url === '/api/agent/card') {
+      const resolveOwner = deps.resolveAgentOwner;
+      const fetchCard = deps.fetchRegisteredCard;
+      if (!resolveOwner || !fetchCard) {
+        json(res, 503, { ok: false, error: 'discovery_unavailable' });
+        return;
+      }
+      const params = new URL(req.url ?? '/', 'http://x').searchParams;
+      const tokenIdRaw = params.get('tokenId') ?? '';
+      const tokenId = Number(tokenIdRaw);
+      if (!/^[1-9]\d*$/.test(tokenIdRaw) || !Number.isSafeInteger(tokenId) || tokenId < 1 || tokenId > 0xffffffff) {
+        json(res, 400, { ok: false, error: 'invalid_token_id' });
+        return;
+      }
+      let resolution: Awaited<ReturnType<typeof resolveOwner>>;
+      try {
+        resolution = await resolveOwner(String(tokenId), config.network);
+      } catch (e) {
+        json(res, 502, { ok: false, error: 'registry_unavailable', reason: (e as Error)?.message ?? 'registry lookup failed' });
+        return;
+      }
+      if (!resolution.ok) {
+        json(res, 502, { ok: false, error: 'registry_unavailable', reason: resolution.reason });
+        return;
+      }
+      if (typeof resolution.agentUri !== 'string' || !resolution.agentUri) {
+        json(res, 502, { ok: false, error: 'card_unavailable', reason: 'registry record names no agent card URI' });
+        return;
+      }
+      let fetched: Awaited<ReturnType<typeof fetchCard>>;
+      try {
+        fetched = await fetchCard(resolution.agentUri);
+      } catch (e) {
+        json(res, 502, { ok: false, error: 'card_unavailable', reason: (e as Error)?.message ?? 'card fetch failed' });
+        return;
+      }
+      if (!fetched.ok) {
+        json(res, 502, { ok: false, error: 'card_unavailable', reason: fetched.reason });
+        return;
+      }
+      const checked = validateCard(new TextEncoder().encode(fetched.rawText));
+      if (!checked.ok || !checked.json) {
+        json(res, 502, { ok: false, error: 'card_invalid', reason: (checked.errors ?? ['served bytes are not a valid agent card']).join('; ') });
+        return;
+      }
+      json(res, 200, { ok: true, tokenId, agentUri: resolution.agentUri, rawText: fetched.rawText, card: checked.json });
+      return;
+    }
+
+    // ── External agent discovery (read-only) ─────────────────────────
+    // GET /api/discovery/agents?q=&limit=&cursor= — agents registered
+    // by OTHER operators, verified end to end (see
+    // src/discovery/externalAgents.ts): only candidates that pass
+    // `agent_of` Active + TRUSTED card verification + SHA-256 + badge
+    // owner + a public https A2A endpoint are returned. A registry
+    // that cannot be read is 502 with the reason, never an empty
+    // list passed off as "no agents".
+    if (method === 'GET' && url === '/api/discovery/agents') {
+      const discovery = deps.externalDiscovery;
+      if (!discovery) {
+        json(res, 503, { ok: false, error: 'discovery_unavailable' });
+        return;
+      }
+      const params = new URL(req.url ?? '/', 'http://x').searchParams;
+      const limitRaw = params.get('limit');
+      const result = await discovery.search({
+        q: params.get('q') ?? '',
+        ...(limitRaw === null ? {} : { limit: Number(limitRaw) }),
+        ...(params.get('cursor') === null ? {} : { cursor: params.get('cursor') as string }),
+      });
+      if (!result.ok) {
+        const status = result.error === 'registry_unavailable' ? 502 : 400;
+        json(res, status, { ok: false, error: result.error, reason: result.reason });
+        return;
+      }
+      json(res, 200, result);
       return;
     }
 

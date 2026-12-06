@@ -4473,7 +4473,7 @@
             <div class="card-header">
               <div>
                 <span class="eyebrow-label">IDENTITY ATTESTATION</span>
-                <h3 class="card-title">Agent passport #1004</h3>
+                <h3 class="card-title"><svg class="at-sec-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="5" width="20" height="14" rx="2"/><path d="M2 10h20"/></svg><span id="identity-trust-heading">Agent passport #…</span></h3>
               </div>
               <span class="badge-inconclusive">NO SCORE</span>
             </div>
@@ -4481,7 +4481,7 @@
             <div class="dossier-top-row">
               <div style="padding:14px 16px;border:1px solid var(--border-hairline);border-radius:var(--radius-xs);background:var(--bg-subtle);">
                 <div style="font-weight:700;font-size:14px;">Trust score — not available</div>
-                <div style="font-size:12.5px;color:var(--text-secondary);margin-top:4px;">No trust score exists for token #1004 yet — <code>verifyAgent</code> is still pending in production, and no real scoring source feeds this page. Nothing is shown in place of a score.</div>
+                <div style="font-size:12.5px;color:var(--text-secondary);margin-top:4px;" id="identity-no-score-line">No trust score exists for this token yet — <code>verifyAgent</code> is still pending in production, and no real scoring source feeds this page. Nothing is shown in place of a score.</div>
               </div>
             </div>
 
@@ -4500,13 +4500,13 @@
                   <span class="profile-row-title">CIS-8004 Identity</span>
                   <span class="profile-row-sub">Concordium Testnet <a href="https://ccdexplorer.io/testnet/contract/12802/0" target="_blank" rel="noopener" class="text-link">Contract 12802 · 0</a></span>
                 </div>
-                <span style="font-family:var(--font-mono);font-size:11.5px;font-weight:700;">#1004 <span class="badge-live">LIVE</span></span>
+                <span style="font-family:var(--font-mono);font-size:11.5px;font-weight:700;"><span id="identity-l2-token">#…</span> <span class="badge-live">LIVE</span></span>
               </div>
               <div class="attestation-layer live-layer">
                 <span class="layer-num">L3</span>
                 <div class="profile-row-left">
                   <span class="profile-row-title">Agent Card SHA-256</span>
-                  <span class="profile-row-sub">3f614404...4aeab564 (2,777 B)</span>
+                  <span class="profile-row-sub" id="identity-l3-hash">not verified</span>
                 </div>
                 <span style="font-family:var(--font-mono);font-size:11.5px;font-weight:700;">Match <span class="badge-live">LIVE</span></span>
               </div>
@@ -5212,21 +5212,21 @@
           <div class="vc-top-bar">
             <div class="section-title-group">
               <span class="eyebrow-label">07 // ON-CHAIN IDENTITY DOSSIER</span>
-              <h1 class="card-title" style="font-size:20px;">AgentTrust Gateway &middot; Token #1004</h1>
+              <h1 class="card-title" style="font-size:20px;"><span class="at-sec-num" aria-hidden="true">04</span><svg class="at-sec-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22s8-3.6 8-10V5.2L12 2 4 5.2V12c0 6.4 8 10 8 10Z"/><path d="m8.8 11.8 2.2 2.2 4.2-4.4"/></svg><span id="identity-title-name">AgentTrust Gateway</span> &middot; <span id="identity-title-token">Token #…</span></h1>
               <span class="badge-live">LIVE - TESTNET</span>
               <span class="badge-pending">PRODUCTION VERIFICATION PENDING</span>
             </div>
 
-            <p class="at-summary-line" style="max-width:56ch;">Registered on Concordium Testnet &middot; Agent Card hash matches &middot; Production verification pending. No trust score exists for token #1004.</p>
+            <p class="at-summary-line" id="identity-summary-line" style="max-width:56ch;">Registered on Concordium Testnet · Production verification pending. No trust score is shown until the token identity loads.</p>
           </div>
 
           <div class="vc-main-grid">
-            <!-- Left: CIS-8004 Token 1004 Identity Passport with Copy Buttons -->
+            <!-- Left: CIS-8004 Token Identity Passport with Copy Buttons -->
             <div class="identity-panel">
               <div class="card-header">
                 <div>
                   <span class="eyebrow-label">TOKEN DETAILS</span>
-                  <h2 class="card-title" style="margin-top:2px;">CIS-8004 Agent Identity #1004</h2>
+                  <h2 class="card-title" style="margin-top:2px;"><svg class="at-sec-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22s8-3.6 8-10V5.2L12 2 4 5.2V12c0 6.4 8 10 8 10Z"/><path d="m8.8 11.8 2.2 2.2 4.2-4.4"/></svg><span id="identity-passport-heading">CIS-8004 Agent Identity #…</span></h2>
                 </div>
                 <span class="badge-live">LIVE - TESTNET</span>
               </div>
@@ -5247,21 +5247,21 @@
                 </div>
                 <div class="kv-row">
                   <span class="kv-label">Registry Status</span>
-                  <span class="kv-val" style="font-weight:700;">Active (Live card still reads 'AgentTrust Gateway')</span>
+                  <span class="kv-val" style="font-weight:700;" id="identity-registry-status-value">not verified</span>
                 </div>
                 <div class="kv-row">
                   <div class="kv-label-line">
                     <span class="kv-label">Agent Card URI (On-Chain Metadata)</span>
-                    <button type="button" class="copy-pill-btn" data-copy="https://api.sabokun.my.id/agenttrust/.well-known/agent-card.json">Copy</button>
+                    <button type="button" class="copy-pill-btn" id="identity-card-uri-copy"><svg class="at-btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>Copy</button>
                   </div>
-                  <span class="kv-val kv-val-break">https://api.sabokun.my.id/agenttrust/.well-known/agent-card.json</span>
+                  <span class="kv-val kv-val-break" id="identity-card-uri-value">not verified</span>
                 </div>
                 <div class="kv-row">
                   <div class="kv-label-line">
-                    <span class="kv-label">Card Hash (SHA-256 · 2,777 bytes)</span>
-                    <button type="button" class="copy-pill-btn" data-copy="3f6144046d843b7bae1b071f279e26c4dc0c4711a30b925220c1dbf94aeab564">Copy</button>
+                    <span class="kv-label" id="identity-card-hash-label">Card Hash (SHA-256)</span>
+                    <button type="button" class="copy-pill-btn" id="identity-card-hash-copy"><svg class="at-btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>Copy</button>
                   </div>
-                  <span class="kv-val kv-val-break">3f6144046d843b7bae1b071f279e26c4dc0c4711a30b925220c1dbf94aeab564</span>
+                  <span class="kv-val kv-val-break" id="identity-card-hash-value">not verified</span>
                 </div>
                 </div>
               </details>
@@ -5283,7 +5283,7 @@
                   </div>
                   <span class="badge-inconclusive" id="identity-live-card-badge">LOADING</span>
                 </div>
-                <p id="identity-live-card-status" role="status" aria-live="polite" style="font-size:12.5px;color:var(--text-secondary);">Fetching the live gateway Agent Card…</p>
+                <p id="identity-live-card-status" role="status" aria-live="polite" style="font-size:12.5px;color:var(--text-secondary);">Loading agent identity…</p>
                 <div id="identity-live-card-body" hidden>
                   <div class="kv-list" id="identity-live-card-fields"></div>
                   <div class="kv-list" id="identity-live-card-hash" style="margin-top:8px;"></div>
@@ -9846,33 +9846,115 @@
       if (note) note.textContent = 'Polling task status (every ' + (A2A_POLL_MS / 1000) + 's)… The A2A server has no live push bus, so this page polls GetTask.';
     }
 
-    /* Identity page — live gateway Agent Card + SHA-256 integrity check.
-       The card JSON is fetched from the resource server as raw text; the
-       hash of the exact fetched bytes is compared against the on-chain
-       metadata hash (3f614404…aeab564). A match proves the served card
-       is the registered one; a mismatch or a fetch failure is shown
-       honestly, never as a passing badge. */
-    const GATEWAY_CARD_EXPECTED_SHA256 = '3f6144046d843b7bae1b071f279e26c4dc0c4711a30b925220c1dbf94aeab564';
-    const GATEWAY_CARD_EXPECTED_BYTES = 2777;
-    let identityCardLoaded = false;
+    /* Identity page — per-token live Agent Card + SHA-256 integrity check.
+       The token comes from #/identity?tokenId=<id>, else the configured
+       default agent. The identity facts (owner, status, on-chain
+       metadata hash, registered card URI) come from GET
+       /api/agent/identity?tokenId= — never from a hardcoded token. The
+       card JSON is fetched as raw text and hashed over the exact bytes:
+       the default token's card comes from the resource server, any
+       other token's card from GET /api/agent/card (the server fetches
+       the registry-named URI over its pinned transport; the browser
+       cannot fetch a foreign card host directly). A match proves the
+       served card is the registered one; a mismatch, a missing on-chain
+       hash, or a fetch failure is shown honestly, never as a passing
+       badge. */
+    let identityCardLoadedFor = null;
 
-    async function loadIdentityCard() {
+    // Fill the identity-page copy that names the token, from the
+    // resolved identity. The static #1004 copy is only the initial
+    // paint before the first load.
+    function renderIdentityTokenCopy(identity) {
+      const setText = (id, text) => { const el = document.getElementById(id); if (el) el.textContent = text; };
+      setText('identity-title-token', 'Token #' + identity.tokenId);
+      setText('identity-passport-heading', 'CIS-8004 Agent Identity #' + identity.tokenId);
+      setText('identity-trust-heading', 'Agent passport #' + identity.tokenId);
+      setText('identity-l2-token', '#' + identity.tokenId);
+      setText('identity-no-score-line', 'No trust score exists for token #' + identity.tokenId + ' yet — verifyAgent is still pending in production, and no real scoring source feeds this page. Nothing is shown in place of a score.');
+      setText('identity-summary-line', 'Registered on Concordium Testnet · Production verification pending. No trust score exists for token #' + identity.tokenId + '.');
+      setText('identity-registry-status-value', identity.status || 'not recorded');
+      const uriEl = document.getElementById('identity-card-uri-value');
+      if (uriEl) uriEl.textContent = identity.agentUri || 'not recorded';
+      const uriCopy = document.getElementById('identity-card-uri-copy');
+      if (uriCopy) {
+        if (identity.agentUri) uriCopy.dataset.copy = identity.agentUri;
+        else uriCopy.removeAttribute('data-copy');
+      }
+      const hashEl = document.getElementById('identity-card-hash-value');
+      if (hashEl) hashEl.textContent = identity.metadataHashHex || 'not recorded';
+      const hashCopy = document.getElementById('identity-card-hash-copy');
+      if (hashCopy) {
+        if (identity.metadataHashHex) hashCopy.dataset.copy = identity.metadataHashHex;
+        else hashCopy.removeAttribute('data-copy');
+      }
+      const l3 = document.getElementById('identity-l3-hash');
+      if (l3) l3.textContent = identity.metadataHashHex ? identity.metadataHashHex.slice(0, 8) + '...' + identity.metadataHashHex.slice(-8) : 'hash not recorded';
+    }
+
+    async function loadIdentityCard(routeTokenId) {
       const statusEl = document.getElementById('identity-live-card-status');
       const bodyEl = document.getElementById('identity-live-card-body');
       const fieldsEl = document.getElementById('identity-live-card-fields');
       const hashEl = document.getElementById('identity-live-card-hash');
       const badgeEl = document.getElementById('identity-live-card-badge');
-      if (!statusEl || identityCardLoaded) return;
-      identityCardLoaded = true;
-      statusEl.textContent = 'Fetching the live gateway Agent Card…';
+      if (!statusEl) return;
+      // Token: the route query wins, else the configured default agent.
+      // No token anywhere means no identity to render — never a
+      // hardcoded fallback.
+      let tokenId = routeTokenId || null;
+      if (!tokenId) {
+        try {
+          const cfg = await fetchPairingConfig();
+          if (cfg && cfg.defaultAgentId) tokenId = String(cfg.defaultAgentId);
+        } catch { /* config unavailable: no token to load */ }
+      }
+      if (!tokenId || !/^[1-9]\d*$/.test(tokenId)) {
+        statusEl.textContent = 'No agent token selected and no default agent is configured — identity cannot be loaded.';
+        if (badgeEl) { badgeEl.textContent = 'UNAVAILABLE'; badgeEl.className = 'badge-failed'; }
+        return;
+      }
+      if (identityCardLoadedFor === tokenId) return;
+      identityCardLoadedFor = tokenId;
+      statusEl.textContent = 'Loading agent identity for token #' + tokenId + '…';
+      let identity;
+      try {
+        const res = await apiJsonTimeout('/api/agent/identity?tokenId=' + encodeURIComponent(tokenId), undefined, 10000);
+        if (res.status !== 200 || !res.body || res.body.ok !== true) throw new Error(res.body && res.body.error ? res.body.error : 'identity_http_' + res.status);
+        identity = res.body;
+      } catch (err) {
+        statusEl.innerHTML = 'Agent identity unavailable — ' + escapeHtml(errText(err)) + ' No identity data shown.';
+        if (badgeEl) { badgeEl.textContent = 'UNAVAILABLE'; badgeEl.className = 'badge-failed'; }
+        identityCardLoadedFor = null;
+        return;
+      }
+      renderIdentityTokenCopy(identity);
+      livePassportIdentity.tokenId = String(identity.tokenId);
+      if (typeof identity.ownerAccount === 'string' && identity.ownerAccount) {
+        livePassportIdentity.providerAccount = identity.ownerAccount;
+      }
+      populatePassportIdentity();
+      // Card fetch: the default token's card from the resource server,
+      // any other token's card from the pairing server (which fetches
+      // the registry-named URI over its pinned transport).
+      let isDefault = false;
+      try {
+        const cfg = await fetchPairingConfig();
+        isDefault = !!(cfg && String(cfg.defaultAgentId) === String(tokenId));
+      } catch { isDefault = false; }
+      statusEl.textContent = 'Fetching the live Agent Card…';
       let fetched;
       try {
-        fetched = await fetchGatewayCardRaw(fetch, a2aConfigOrThrow());
+        if (isDefault) {
+          fetched = await fetchGatewayCardRaw(fetch, a2aConfigOrThrow());
+        } else {
+          const res = await apiJsonTimeout('/api/agent/card?tokenId=' + encodeURIComponent(tokenId), undefined, 10000);
+          if (res.status !== 200 || !res.body || res.body.ok !== true) throw new Error(res.body && res.body.error ? res.body.error : 'card_http_' + res.status);
+          fetched = { card: res.body.card, rawText: res.body.rawText };
+        }
       } catch (err) {
         statusEl.innerHTML = 'Live Agent Card unavailable — ' + escapeHtml(errText(err)) + ' The reference values above are the on-chain record, not a live fetch.';
-        /* T1.1: the header badge ends here too — never LIVE next to an
-           unavailable card. */
         if (badgeEl) { badgeEl.textContent = 'UNAVAILABLE'; badgeEl.className = 'badge-failed'; }
+        identityCardLoadedFor = null;
         return;
       }
       const { card, rawText } = fetched;
@@ -9882,16 +9964,21 @@
       } catch (err) {
         statusEl.innerHTML = 'Live Agent Card fetched, but the integrity check could not run — ' + escapeHtml(errText(err));
       }
-      const match = digest === GATEWAY_CARD_EXPECTED_SHA256;
+      // A match needs an on-chain hash to match against: a record with
+      // no metadata hash can never report MATCH.
+      const expectedHash = typeof identity.metadataHashHex === 'string' ? identity.metadataHashHex : null;
+      const match = !!digest && !!expectedHash && digest === expectedHash;
       const byteCount = new TextEncoder().encode(rawText).length;
       statusEl.innerHTML = digest
-        ? (match ? 'Live Agent Card fetched — SHA-256 matches the on-chain metadata hash.' : 'Live Agent Card fetched — SHA-256 DOES NOT match the on-chain metadata hash. The served card is not the registered one.')
+        ? (!expectedHash
+          ? 'Live Agent Card fetched — the on-chain record names no metadata hash, so integrity cannot be verified.'
+          : (match ? 'Live Agent Card fetched — SHA-256 matches the on-chain metadata hash.' : 'Live Agent Card fetched — SHA-256 DOES NOT match the on-chain metadata hash. The served card is not the registered one.'))
         : 'Live Agent Card fetched.';
-      /* T1.1: LIVE only when the fetched card is the registered one
+      /* LIVE only when the fetched card is the registered one
          (hash match). A mismatch is MISMATCH, and an uncomputed digest
-         is UNVERIFIED — never a passing badge. */
+         or a missing on-chain hash is UNVERIFIED — never a passing badge. */
       if (badgeEl) {
-        if (!digest) { badgeEl.textContent = 'UNVERIFIED'; badgeEl.className = 'badge-inconclusive'; }
+        if (!digest || !expectedHash) { badgeEl.textContent = 'UNVERIFIED'; badgeEl.className = 'badge-inconclusive'; }
         else if (match) { badgeEl.textContent = 'LIVE'; badgeEl.className = 'badge-live'; }
         else { badgeEl.textContent = 'MISMATCH'; badgeEl.className = 'badge-failed'; }
       }
@@ -9899,11 +9986,21 @@
       // matches the on-chain metadata (a mismatched card is not the
       // registered one, so its account claim is not shown as the
       // provider). The card's agentWallet is the registry owner account
-      // for the default agent.
+      // for the token.
       if (match && typeof card.agentWallet === 'string' && card.agentWallet) {
         livePassportIdentity.providerAccount = card.agentWallet;
         populatePassportIdentity();
       }
+      // The card name is the token's display name once the card is
+      // fetched and hash-verified; before that the static title stays.
+      if (match && typeof card.name === 'string' && card.name) {
+        const nameEl = document.getElementById('identity-title-name');
+        if (nameEl) nameEl.textContent = card.name;
+      }
+      const hashLabel = document.getElementById('identity-card-hash-label');
+      if (hashLabel) hashLabel.textContent = 'Card Hash (SHA-256 · ' + byteCount.toLocaleString() + ' bytes)';
+      const l3 = document.getElementById('identity-l3-hash');
+      if (l3 && expectedHash) l3.textContent = expectedHash.slice(0, 8) + '...' + expectedHash.slice(-8) + ' (' + byteCount.toLocaleString() + ' B)';
       if (bodyEl) bodyEl.hidden = false;
       if (fieldsEl) {
         fieldsEl.innerHTML =
@@ -9915,10 +10012,10 @@
       }
       if (hashEl) {
         hashEl.innerHTML =
-          a2aKvRow('Fetched bytes', String(byteCount) + (byteCount === GATEWAY_CARD_EXPECTED_BYTES ? ' (matches the expected 2,777)' : ' (expected 2,777)')) +
+          a2aKvRow('Fetched bytes', String(byteCount)) +
           a2aKvRow('SHA-256 (fetched bytes)', '<code>' + escapeHtml(digest || 'not computed') + '</code>') +
-          a2aKvRow('SHA-256 (on-chain metadata)', '<code>' + GATEWAY_CARD_EXPECTED_SHA256 + '</code>') +
-          a2aKvRow('Integrity', match ? '<span class="badge-live">MATCH</span>' : '<span class="badge-failed">MISMATCH</span>');
+          a2aKvRow('SHA-256 (on-chain metadata)', '<code>' + escapeHtml(expectedHash || 'not recorded') + '</code>') +
+          a2aKvRow('Integrity', match ? '<span class="badge-live">MATCH</span>' : (!digest || !expectedHash ? '<span class="badge-inconclusive">NOT VERIFIED</span>' : '<span class="badge-failed">MISMATCH</span>'));
       }
     }
 
@@ -11296,9 +11393,17 @@
     function handleRouteChange() {
       const rawHash = window.location.hash || '#/dashboard';
       const cleaned = rawHash.replace(/^#\/?/, '');
-      const parts = cleaned.split('/').filter(Boolean);
+      // A route may carry a query string (#/identity?tokenId=1500):
+      // strip it from the path inline — the path segments below must
+      // never see it — and keep the token id for the identity route.
+      const queryIndex = cleaned.indexOf('?');
+      const queryString = queryIndex >= 0 ? cleaned.slice(queryIndex + 1) : '';
+      const pathPart = queryIndex >= 0 ? cleaned.slice(0, queryIndex) : cleaned;
+      const parts = pathPart.split('/').filter(Boolean);
       const baseRoute = parts[0] || 'dashboard';
       const subParam = parts[1] || null;
+      const tokenIdMatch = /(?:^|&)tokenId=([^&]*)/.exec(queryString);
+      const routeTokenId = tokenIdMatch ? decodeURIComponent(tokenIdMatch[1]) : null;
 
       const legacyMap = {
         'top': 'dashboard',
@@ -11356,7 +11461,7 @@
         loadA2APage(subParam);
       }
       if (baseRoute === 'identity') {
-        loadIdentityCard();
+        loadIdentityCard(routeTokenId);
       }
       if (baseRoute === 'wallet') {
         loadAgentWallets();

@@ -138,6 +138,7 @@ import { A2ATaskStore } from '../src/a2a/taskStore.js';
 import { promptHidden } from '../src/pairing/ttyPrompt.js';
 import { GrpcAccountInfoProvider } from '../services/facilitator/src/grpcAccountInfoProvider.js';
 import { AgentRegistryMcp } from '../src/registry/mcpClient.js';
+import { fetchCardBytes } from '../src/verify/crossAgent.js';
 import { isLoopbackHost, isLoopbackPeerAddress } from '../services/facilitator/src/loopback.js';
 
 const HOST = process.env.AGENTTRUST_PAIRING_HOST ?? '127.0.0.1';
@@ -418,6 +419,15 @@ async function main(): Promise<void> {
       getAccountInfo: (address) => accountProvider.getAccountInfo(address, NETWORK),
       verifyAgentIdentity,
       resolveAgentOwner: (agentId, network) => resolveRegistryOwner(discoverAgent, agentId, network),
+      // Registered card fetch for GET /api/agent/card: the pinned
+      // transport only (no loopback/private hosts, size-capped,
+      // timed out). The route only ever passes the URI the registry
+      // names for the token, never a client-supplied URL.
+      fetchRegisteredCard: async (agentUri) => {
+        const fetched = await fetchCardBytes(agentUri, undefined, {});
+        if (!fetched.ok || !fetched.bytes) return { ok: false, reason: fetched.error ?? `card_http_${fetched.status}` };
+        return { ok: true, rawText: new TextDecoder().decode(fetched.bytes) };
+      },
       // Per-agent authorizer resolution for GET /api/config?agentId=:
       // the authorizer for a token is its registry owner, resolved
       // live from the same `agent_of` record the discovery endpoint
