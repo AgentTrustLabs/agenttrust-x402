@@ -123,7 +123,10 @@ import { resolveMaxSinglePaymentMicroCcd } from '../src/payments/paymentLimits.j
 import { WalletSkills } from '../src/pairing/walletSkills.js';
 import { createWalletPaymentExecutor } from '../src/pairing/walletPaymentPipeline.js';
 import { mockFacilitator, structuralPayload } from '../src/commerce/simulation.js';
-import { agentWalletsPort, createGrpcNonceProvider } from '../src/x402/agentSenderSigning.js';
+import { agentWalletsPort, createAgentPaymentPayloadFactory, createGrpcNonceProvider } from '../src/x402/agentSenderSigning.js';
+import { createExternalPaidTaskRunner } from '../src/a2a/externalPayment.js';
+import { createAgentTrustPaymentExecutor } from '../src/a2a/payment.js';
+import { classifyCompatibility } from '../src/payments/facilitator.js';
 import { createAgentWalletContextRegistry } from '../src/pairing/agentWalletContextRegistry.js';
 import { createCheckoutService } from '../src/pairing/checkout.js';
 import { buildPaymentRequirements, buildPaymentRequired, preflightPaymentPayload } from '../src/payments/x402.js';
@@ -133,10 +136,12 @@ import { ConcordiumChainVerifier } from '../src/x402/concordiumChainVerifier.js'
 import { AgentWalletX402Client } from '../src/pairing/walletX402Client.js';
 import { createProviderPaymentExecutor } from '../src/pairing/walletX402Client.js';
 import { createPairingHandler } from '../src/pairing/server.js';
+import { resolveRegistryOwner } from '../src/pairing/agentTrust.js';
 import { A2ATaskStore } from '../src/a2a/taskStore.js';
 import { promptHidden } from '../src/pairing/ttyPrompt.js';
 import { GrpcAccountInfoProvider } from '../services/facilitator/src/grpcAccountInfoProvider.js';
 import { AgentRegistryMcp } from '../src/registry/mcpClient.js';
+import { fetchCardBytes, postJsonPinned } from '../src/verify/crossAgent.js';
 import { isLoopbackHost, isLoopbackPeerAddress } from '../services/facilitator/src/loopback.js';
 
 const HOST = process.env.AGENTTRUST_PAIRING_HOST ?? '127.0.0.1';
@@ -391,10 +396,67 @@ async function main(): Promise<void> {
   await accountProvider.verifyNode();
 
   const registry = new AgentRegistryMcp(REGISTRY_URL, NETWORK === TESTNET.caip2 ? 'testnet' : 'mainnet');
+  const discoverAgent: Parameters<typeof resolveRegistryOwner>[0] = async (_network, tokenId) => {
+    const record = await registry.callToolRaw<Record<string, unknown>>('agent_of', { token_id: tokenId });
+    return { agents: [record] };
+  };
   const verifyAgentIdentity = createAgentIdentityVerifier({
-    discoverAgent: async (_network, tokenId) => {
-      const record = await registry.callToolRaw<Record<string, unknown>>('agent_of', { token_id: tokenId });
-      return { agents: [record] };
+    discoverAgent,
+  });
+
+  // External-agent x402 payment (POST /api/a2a/external/pay): the
+  // calling agent is this server's configured default agent; its
+  // Agent Wallet signs through the same vault-backed factory the
+  // checkout uses, and settlement goes through the same facilitator.
+  // The facilitator mode probe reads the facilitator's own /healthz:
+  // a mock facilitator stops the paid flow before any signing (see
+  // src/a2a/externalPayment.ts). The fee payer is the facilitator's
+  // announced sponsor from /supported — the external demand never
+  // names one.
+  const externalPaymentExecutor = createAgentTrustPaymentExecutor({
+    permissions,
+    facilitator,
+    createPaymentPayload: createAgentPaymentPayloadFactory({
+      wallets: agentWalletsPort(walletManager),
+      getNextNonce: createGrpcNonceProvider({
+        host: NODE_HOST,
+        port: NODE_PORT,
+        network: NETWORK,
+        useTls: NODE_HOST_RAW.startsWith('https'),
+      }),
+      now: () => Date.now(),
+    }),
+  });
+  const externalPaidTask = createExternalPaidTaskRunner({
+    network: NETWORK,
+    callerAgentId: DEFAULT_AGENT_ID,
+    resolveAgentOwner: (agentId, network) => resolveRegistryOwner(discoverAgent, agentId, network),
+    fetchRegisteredCard: async (agentUri) => {
+      const fetched = await fetchCardBytes(agentUri, undefined, {});
+      if (!fetched.ok || !fetched.bytes) return { ok: false, reason: fetched.error ?? `card_http_${fetched.status}` };
+      return { ok: true, rawText: new TextDecoder().decode(fetched.bytes) };
+    },
+    postExternalMessage: (endpoint, payloadText) => postJsonPinned(endpoint, payloadText, {}),
+    payment: externalPaymentExecutor,
+    probeFacilitatorMode: async () => {
+      // The facilitator here is unconditionally the in-process mock,
+      // so the mode is always mock and the flow stops before signing.
+      return {
+        mode: 'mock' as const,
+        canSign: false,
+        settleAuthConfigured: false,
+        reason: 'in-process mock facilitator — it never settles a real transaction',
+      };
+    },
+    resolveFeePayer: async () => {
+      try {
+        const supported = await facilitator.getSupported();
+        const compat = classifyCompatibility(supported, NETWORK);
+        if (!compat.usable || !compat.feePayer) return { ok: false, reason: compat.reason };
+        return { ok: true, feePayer: compat.feePayer };
+      } catch (e) {
+        return { ok: false, reason: `facilitator /supported failed: ${(e as Error)?.message ?? String(e)}` };
+      }
     },
   });
 
@@ -409,6 +471,7 @@ async function main(): Promise<void> {
       permissions,
       a2aTasks,
       walletManager,
+      externalPaidTask,
       vault,
       skills,
       x402: { provider: x402Provider, client: x402Client },

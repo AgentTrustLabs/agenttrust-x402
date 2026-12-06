@@ -26,6 +26,7 @@ import { PairingStore, verifyOwnership, type AgentIdentityVerification } from '.
 import type { SessionManager, SessionRecord } from './sessions.js';
 import { createWalletChallenge } from './agenticWallet.js';
 import { deriveProvisioningState, type ProvisioningStore } from './agentProvisioning.js';
+import type { ExternalPaidTaskRunner } from '../a2a/externalPayment.js';
 import { validateCard, postJsonPinned, type PostJsonResult } from '../verify/crossAgent.js';
 import { microCcdToCcd } from '../payments/x402.js';
 import { OWNER_PRIMARY_WALLET, agreedPayToProblem } from '../core/walletRoles.js';
@@ -130,6 +131,26 @@ export interface PairingServerDeps {
   permissions?: import('./permissions.js').PermissionManager;
   /** Agentic wallet manager. Optional; when absent, wallet routes fail closed. */
   walletManager?: import('./agenticWallet.js').AgenticWalletManager;
+  /**
+   * Provisioning attempt store (SQLite, `provisioning.db` in the state
+   * dir). Optional; when absent, wallet serialisation reports
+   * `provisioning: null` ("not reported") and GET
+   * /api/wallet/provisioning fails closed with
+   * `provisioning_unavailable`. The launcher wires it from the same
+   * state directory as the pairing stores. The attempt's build JSON
+   * (which holds commitment randomness) is never serialised to the
+   * wire — only the derived state and a randomness-free attempt
+   * summary are served.
+   */
+  provisioning?: ProvisioningStore;
+  /**
+   * External-agent paid task runner (POST /api/a2a/external/pay).
+   * Optional; when absent the route fails closed with
+   * `external_payment_unavailable`. The launcher wires it from the
+   * registry + card + pinned transport + the agent payment executor
+   * + the facilitator mode probe; tests inject a fixture runner.
+   */
+  externalPaidTask?: ExternalPaidTaskRunner;
   /** Skills layer. Optional; when absent, skills routes fail closed. */
   skills?: WalletSkills;
   /** x402 provider + agent-wallet client. Optional. */
@@ -783,6 +804,73 @@ function createApiHandler(deps: PairingServerDeps) {
         return;
       }
       json(res, 200, { ok: true, tokenId, endpoint, status: upstream.status, body: upstream.body });
+      return;
+    }
+
+    // ── External agent x402 payment (write) ──────────────────────────
+    // POST /api/a2a/external/pay — run one paid A2A task against an
+    // agent registered by ANOTHER operator: send → payment demand →
+    // validate against the registry owner → facilitator mode gate →
+    // (real mode only) pay with the calling Agent Wallet through the
+    // facilitator → resubmit → receipts. The caller agent is always
+    // this server's configured default agent; the client supplies only
+    // the token, the text, and optionally the skill id / expected
+    // amount — never an identity, endpoint, or payTo. A mock (or
+    // unknown-mode) facilitator stops the flow with
+    // `settlement_unavailable` before any signing; the route answers
+    // 200 for every flow outcome (including that honest stop) and
+    // reserves 400 for a bad body, 502 for a registry/transport
+    // failure, 503 for a missing runner.
+    if (method === 'POST' && url === '/api/a2a/external/pay') {
+      const runner = deps.externalPaidTask;
+      if (!runner) {
+        json(res, 503, { ok: false, error: 'external_payment_unavailable' });
+        return;
+      }
+      const body = await readJson(req);
+      if (!body) {
+        json(res, 400, { ok: false, error: 'invalid_body' });
+        return;
+      }
+      const tokenIdRaw = body.tokenId;
+      const tokenId = typeof tokenIdRaw === 'number' || typeof tokenIdRaw === 'string' ? Number(tokenIdRaw) : NaN;
+      if (!Number.isSafeInteger(tokenId) || tokenId < 1 || tokenId > 0xffffffff) {
+        json(res, 400, { ok: false, error: 'invalid_token_id' });
+        return;
+      }
+      const text = body.text;
+      if (typeof text !== 'string' || text.trim().length === 0 || text.length > 2000) {
+        json(res, 400, { ok: false, error: 'invalid_text' });
+        return;
+      }
+      const skillId = body.skillId;
+      if (skillId !== undefined && (typeof skillId !== 'string' || skillId.length === 0)) {
+        json(res, 400, { ok: false, error: 'invalid_skill_id' });
+        return;
+      }
+      const expectedAmountMicroCcd = body.expectedAmountMicroCcd;
+      if (expectedAmountMicroCcd !== undefined && (typeof expectedAmountMicroCcd !== 'string' || !/^\d+$/.test(expectedAmountMicroCcd))) {
+        json(res, 400, { ok: false, error: 'invalid_expected_amount' });
+        return;
+      }
+      let outcome: Awaited<ReturnType<typeof runner.run>>;
+      try {
+        outcome = await runner.run({
+          tokenId,
+          text,
+          ...(skillId !== undefined ? { skillId } : {}),
+          ...(expectedAmountMicroCcd !== undefined ? { expectedAmountMicroCcd } : {}),
+        });
+      } catch (e) {
+        json(res, 502, { ok: false, error: 'external_payment_failed', reason: (e as Error)?.message ?? 'runner failed' });
+        return;
+      }
+      if (!outcome.ok) {
+        const error = outcome.reason.split(':')[0] ?? 'external_payment_failed';
+        json(res, 502, { ok: false, error, reason: outcome.reason });
+        return;
+      }
+      json(res, 200, outcome);
       return;
     }
     // ── Vault (operator unlock / lock / status) ────────────────────────
