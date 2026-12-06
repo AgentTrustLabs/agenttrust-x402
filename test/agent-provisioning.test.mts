@@ -327,6 +327,36 @@ test('06. deriveProvisioningState: address only real when confirmed or payment_r
   eq(confirmed.accountAddress, SENDER, 'ready address is real');
 });
 
+test('07. list never serves the stored balance: no balanceMicroCcd key', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'prov-join-'));
+  try {
+    const walletStore = new WalletStore({ path: ':memory:' });
+    const provisioning = new ProvisioningStore({ path: join(dir, 'provisioning.db') });
+    // A stale stored balance must not leak out as a balance, even
+    // though the record still carries one.
+    walletStore.save(walletRecord({ balanceMicroCcd: '18131047160' }), 'created', 'test');
+    const walletManager = {
+      listByOwner: (owner: string) => walletStore.listByOwner(owner),
+      get: (id: string) => walletStore.get(id),
+      events: (id: string, n: number) => walletStore.events(id, n),
+    } as never;
+    const { port, close } = await startServer(handlerDeps({ walletManager, provisioning }));
+    try {
+      const { body } = await get(port, `/api/wallets?owner=${OWNER}`);
+      notOk('balanceMicroCcd' in body.wallets[0], 'stored balance is not serialised');
+      notOk(JSON.stringify(body).includes('18131047160'), 'stale value appears nowhere');
+      const one = await get(port, `/api/wallet?walletId=${body.wallets[0].walletId}`);
+      notOk('balanceMicroCcd' in one.body.wallet, 'detail omits it too');
+    } finally {
+      await close();
+    }
+    walletStore.close();
+    provisioning.close();
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 let failed = 0;
 for (const [name, fn] of tests) {
   try {

@@ -1609,6 +1609,17 @@ function serialiseOwnerAuthorization(r: OwnerAuthorizationRow) {
  * `confirmed` or `payment_ready` — a `prepared` attempt's expected
  * address is never presented as an account. When no provisioning
  * store is wired the field is null ("not reported"), never a guess.
+ *
+ * The stored `balanceMicroCcd` is deliberately NOT serialised: it is
+ * a funding observation recorded at funding time, not a chain read,
+ * and it goes stale the moment the account moves (the record held
+ * 18,131.04716 CCD while the chain read 18,119.091738). Serving it
+ * next to a live-looking balance invites exactly the misreading the
+ * audit found. A chain read per row on list would only move the
+ * staleness by seconds, slow the list, and fail it when the node is
+ * down — and the page already renders the absent field honestly as
+ * "funding observation not reported". The live balance stays on
+ * GET /api/wallet/balance (real `getAccountInfo` read).
  */
 function serialiseWallet(w: import('./walletStore.js').WalletRecord, provisioning?: ProvisioningStore) {
   return {
@@ -1628,7 +1639,6 @@ function serialiseWallet(w: import('./walletStore.js').WalletRecord, provisionin
           provisioning.getActiveAttempt(w.walletId) ?? provisioning.getConfirmedAttempt(w.walletId),
         )
       : null,
-    balanceMicroCcd: w.balanceMicroCcd,
     createdAt: w.createdAt,
     updatedAt: w.updatedAt,
   };
