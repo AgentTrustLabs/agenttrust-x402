@@ -383,6 +383,20 @@ function createApiHandler(deps: PairingServerDeps) {
     return resolved.session;
   }
 
+  /**
+   * A live session is not yet an operator credential for the vault: the
+   * session's pairing signer must also be the configured owner of the
+   * default agent. A session minted for any other account (another
+   * agent's owner, a stale pairing identity) is refused with 403
+   * `owner_mismatch` — the same name the payment routes use. When no
+   * owner is configured (dev/test deployments), any live paired
+   * session remains the gate, exactly as before.
+   */
+  function isConfiguredOperatorSession(session: SessionRecord): boolean {
+    const owner = deps.config.ownerPrimaryAccount;
+    return !owner || session.walletAddress === owner;
+  }
+
   return async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
     const url = (req.url ?? '/').split('?')[0]!;
     const method = req.method ?? 'GET';
@@ -427,7 +441,12 @@ function createApiHandler(deps: PairingServerDeps) {
       // (the site proxy forwards any local caller), so an unauthenticated
       // request is refused before the body is even parsed — no online
       // passphrase guessing without a session, and no lock/unlock DoS.
-      if (!requireBearerSession(req, res)) return;
+      const operator = requireBearerSession(req, res);
+      if (!operator) return;
+      if (!isConfiguredOperatorSession(operator)) {
+        json(res, 403, { ok: false, error: 'owner_mismatch' });
+        return;
+      }
       const body = await readJson(req);
       const passphrase = body?.['passphrase'];
       if (typeof passphrase !== 'string' || passphrase.length === 0) {
@@ -451,7 +470,12 @@ function createApiHandler(deps: PairingServerDeps) {
       }
       // Same operator gate as unlock: a live owner-paired bearer session
       // is required before the vault state may be changed at all.
-      if (!requireBearerSession(req, res)) return;
+      const operator = requireBearerSession(req, res);
+      if (!operator) return;
+      if (!isConfiguredOperatorSession(operator)) {
+        json(res, 403, { ok: false, error: 'owner_mismatch' });
+        return;
+      }
       deps.vault.lock();
       json(res, 200, { ok: true, locked: true });
       return;

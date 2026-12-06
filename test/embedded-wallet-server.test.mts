@@ -723,6 +723,64 @@ test('13. approval fee estimate comes from live chain parameters; a failing prov
   }
 });
 
+test('14. vault gate: a session must be live, unrevoked, unexpired, and the configured owner', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'ew-owner-gate-'));
+  try {
+    const vault = new VaultKeyStore(root);
+    vault.unlock('owner-gate-passphrase');
+    const session = new WalletSession();
+    const store = new PairingStore({ now: () => NOW_MS });
+    let nowMs = NOW_MS;
+    const sessions = new SessionManager({ now: () => nowMs, ttlSeconds: 60 });
+    const mint = (walletAddress: string) => sessions.createSession({ walletAddress, agentId: '1004', network: CAIP2, pairingId: 'gate' }).token;
+    const ownerToken = mint(OWNER);
+    const otherToken = mint('3o2gOtherOperatorAccountThatIsNotTheOwner111111111111111111');
+    const h = await startServer({
+      store,
+      session,
+      sessions,
+      config: { network: CAIP2, defaultAgentId: '1004', ownerPrimaryAccount: OWNER },
+      getAccountInfo: async () => null,
+      verifyAgentIdentity: async () => ({ trusted: true, verdict: 'TRUSTED' }),
+      vault,
+    });
+    try {
+      const auth = (token: string) => ({ authorization: `Bearer ${token}` });
+      eq((await api(h.port, '/api/vault/unlock', { passphrase: 'owner-gate-passphrase' })).status, 401, 'no session is refused');
+      eq((await api(h.port, '/api/vault/unlock', { passphrase: 'owner-gate-passphrase' }, { authorization: 'Bearer not-a-token' })).status, 401, 'malformed token is refused');
+      eq((await api(h.port, '/api/vault/unlock', { passphrase: 'owner-gate-passphrase' }, auth(otherToken))).status, 403, 'a live session for another account is refused');
+      eq((await api(h.port, '/api/vault/unlock', { passphrase: 'owner-gate-passphrase' }, auth(otherToken))).json.error, 'owner_mismatch', 'names the mismatch');
+      eq(vault.isUnlocked(), true, 'the refused attempts left the vault as it was (unlocked by the builder)');
+      eq((await api(h.port, '/api/vault/lock', {}, auth(otherToken))).status, 403, 'lock is refused for another account too');
+      const ok = await api(h.port, '/api/vault/unlock', { passphrase: 'owner-gate-passphrase' }, auth(ownerToken));
+      eq(ok.status, 200, 'the configured owner session is accepted');
+      eq(ok.json.locked, false, 'unlocked');
+      // Revocation: the same token stops working immediately.
+      const id = ownerToken.split('.')[0]!;
+      sessions.revokeSession(id);
+      eq((await api(h.port, '/api/vault/lock', {}, auth(ownerToken))).status, 401, 'a revoked session is refused');
+      // Expiry: a fresh owner token dies at its TTL without a restart.
+      const fresh = mint(OWNER);
+      nowMs += 61_000;
+      const expired = await api(h.port, '/api/vault/lock', {}, auth(fresh));
+      eq(expired.status, 401, 'an expired session is refused');
+      eq(expired.json.error, 'session_expired', 'names expiry');
+      // Lock with a live owner session immediately stops signing.
+      nowMs = NOW_MS;
+      const live = mint(OWNER);
+      eq((await api(h.port, '/api/vault/lock', {}, auth(live))).status, 200, 'lock accepted for the owner');
+      eq(vault.isUnlocked(), false, 'locked');
+      eq((await api(h.port, '/api/vault/status')).json.locked, true, 'status reports locked (signing paths refuse from here; see tests 10-12)');
+      eq((await api(h.port, '/api/vault/unlock', { passphrase: 'owner-gate-passphrase' }, auth(live))).status, 200, 'owner can unlock again');
+    } finally {
+      await h.close();
+      vault.lock();
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 let failed = 0;
 for (const [name, fn] of tests) {
   try {
