@@ -74,6 +74,7 @@ export const ROUTE_OWNERSHIP = [
   ['/api/activity', 'pairing'],
   ['/api/wallets', 'pairing'],
   ['/api/wallet', 'pairing'],
+  ['/api/vault', 'pairing'],
   ['/api/owner/', 'pairing'],
   ['/api/x402/', 'pairing'],
   ['/api/skills', 'pairing'],

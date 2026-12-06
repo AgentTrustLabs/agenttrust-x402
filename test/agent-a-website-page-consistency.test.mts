@@ -193,6 +193,9 @@ const pageSession = new CapabilityFreeSession({
     extractFunctionSource('readinessStateLabel'),
     extractFunctionSource('readinessDetailHtml'),
     extractFunctionSource('confirmedAccountAddress'),
+    extractFunctionSource('fundedEvidence'),
+    extractFunctionSource('createWalletStageSummary'),
+    extractFunctionSource('noAccountProven'),
     extractFunctionSource('provisioningHtml'),
     extractFunctionSource('recoveryGuaranteeHtml'),
     extractFunctionSource('walletReadinessHtml'),
@@ -267,7 +270,7 @@ const pageSession = new CapabilityFreeSession({
     'liveRowStateBadge', 'checkoutLifecycleBadge', 'liveProofProgress', 'renderLiveProofProgress',
     'formatBlockTimeWib', 'formatLiveTxTime', 'buildLiveTxTableHTML',
     'liveTxTableSignature', 'readinessStateLabel', 'readinessDetailHtml',
-    'confirmedAccountAddress', 'provisioningHtml', 'recoveryGuaranteeHtml',
+    'confirmedAccountAddress', 'fundedEvidence', 'createWalletStageSummary', 'noAccountProven', 'provisioningHtml', 'recoveryGuaranteeHtml',
     'walletReadinessHtml', 'escapeHtml', 'formatMicroCcd', 'ccdscanTxUrl',
     'errText', 'fmtMicroCcd', 'fmtCcdBalance', 'shortAccountAddress', 'walletCardSignature',
     'walletListSignature', 'renderWalletListInto', 'walletActivityHtml',
@@ -340,6 +343,9 @@ const page = {
   readinessStateLabel: (v: unknown) => pageCallSync('readinessStateLabel', v).value as string,
   readinessDetailHtml: (w: unknown) => pageCallSync('readinessDetailHtml', w).value as string,
   confirmedAccountAddress: (w: unknown) => pageCallSync('confirmedAccountAddress', w).value as string | null,
+  fundedEvidence: (w: unknown) => pageCallSync('fundedEvidence', w).value as boolean,
+  createWalletStageSummary: (w: unknown) => pageCallSync('createWalletStageSummary', w).value as string,
+  noAccountProven: (w: unknown) => pageCallSync('noAccountProven', w).value as boolean,
   provisioningHtml: (w: unknown) => pageCallSync('provisioningHtml', w).value as string,
   recoveryGuaranteeHtml: (w: unknown) => pageCallSync('recoveryGuaranteeHtml', w).value as string,
   walletReadinessHtml: (w: unknown, gate?: unknown) => gate === undefined
@@ -473,7 +479,7 @@ test('11. a not-ready wallet lists the exact missing reasons in plain language, 
 });
 
 test('12. owner wallet is separated from agent wallets and never shown as signing agent payments', () => {
-  ok(html.includes('owner identity wallet'), 'owner identity wallet is named as such');
+  ok(html.includes('connected owner account'), 'the session card names the connected owner account');
   ok(html.split('never by this wallet').length - 1 >= 2, 'owner wallet does not sign agent payments — stated in the static note and the session note');
   ok(html.includes('Session Challenge Signing'), 'signing field names the session challenge, not x402');
   notOk(html.includes('x402 Signing Engine'), 'no x402 Signing Engine label remains');
@@ -651,8 +657,9 @@ test('26. card templates never claim no account from absent provisioning data', 
   ok(panel.includes('void loadAgentWallets()'), 'panel refreshes the wallet list');
   ok(panel.includes('void loadAgentsPage()'), 'panel refreshes the agents list');
   // Provisioning-flow messages for a genuinely new wallet keep the
-  // pending wording (that path is genuinely correct).
-  eq(html.split("No confirmed on-chain account yet — credential deployment pending.'));").length - 1, 3, 'three provision-flow messages keep the pending wording');
+  // pending wording (that path is genuinely correct), and each of the
+  // three outcomes appends the per-stage summary after it.
+  eq(html.split("No confirmed on-chain account yet — credential deployment pending.') + createWalletStageSummary(w));").length - 1, 3, 'three provision-flow messages keep the pending wording and append the stage summary');
 });
 
 test('27. x402 pre-check refuses on an unconfirmed account without claiming none exists', () => {
@@ -1011,7 +1018,7 @@ test('35. wallet list and detail share the card; the agents list renders compact
   ok(agentsSrc.includes('renderWalletListInto'), 'loadAgentsPage renders through the render-once gate');
   ok(agentsSrc.includes('agentCompactRowHtml'), 'loadAgentsPage renders compact agent rows');
   notOk(agentsSrc.includes('void fillWalletActivity('), 'loadAgentsPage does not fill activity');
-  ok(extractFunctionSource('agentCompactRowHtml').includes('href="#/wallet"'), 'compact row links to the Wallet page');
+  ok(extractFunctionSource('agentCompactRowHtml').includes("href=\"#/wallet/' + escapeHtml(walletId) + '\""), 'compact row links to the Wallet page with that agent selected');
   notOk(extractFunctionSource('loadAgentWallets').includes('mount.innerHTML = wallets.map'), 'wallet list no longer rebuilds from the map');
   notOk(extractFunctionSource('loadAgentsPage').includes('grid.innerHTML = wallets.map'), 'agents list no longer rebuilds from the map');
   const detail = extractFunctionSource('showAgentWalletDetail');
@@ -1171,6 +1178,7 @@ async function fetchWalletsForOwner() {
   throw new Error('wallets_not_connected');
 }
 function agentWalletCardHtml() { return '<div class="agent-runtime-card">CARD</div>'; }
+function walletListRowHtml() { return '<div class="agent-compact-row">ROW</div>'; }
 function panelPaymentGateFor() { return null; }
 function bindWalletCardActions() { __bindCalls++; }
 async function refreshLiveBalances() {}
@@ -1191,15 +1199,19 @@ function __snapshot() {
       extractFunctionSource('walletListSignature'),
       extractFunctionSource('renderWalletListInto'),
       extractFunctionSource('setBadgeText'),
+      extractFunctionSource('walletSelectionIdFromHash'),
+      extractFunctionSource('setWalletHeroContextRows'),
       ('async ' + extractFunctionSource('loadAgentWallets')),
     ],
     exports: ['loadAgentWallets'],
     data: {},
-    free: ['document', 'ownerIdentity', 'fetchOwnerWallets', 'fetchPublicOwner', 'fetchWalletsForOwner', 'agentWalletCardHtml', 'panelPaymentGateFor', 'bindWalletCardActions', 'refreshLiveBalances', 'fillWalletActivity', 'errText', 'escapeHtml', 'walletCardSignature', 'walletListSignature', 'renderWalletListInto', 'setBadgeText', 'latestAgentIdentities', 'latestIdentityGates'],
+    free: ['document', 'ownerIdentity', 'fetchOwnerWallets', 'fetchPublicOwner', 'fetchWalletsForOwner', 'agentWalletCardHtml', 'walletListRowHtml', 'panelPaymentGateFor', 'bindWalletCardActions', 'refreshLiveBalances', 'fillWalletActivity', 'errText', 'escapeHtml', 'walletCardSignature', 'walletListSignature', 'renderWalletListInto', 'setBadgeText', 'walletSelectionIdFromHash', 'setWalletHeroContextRows', 'latestAgentIdentities', 'latestIdentityGates'],
   });
   const run = async (wallets: unknown[]) => {
     session.setState({ wallets });
-    await session.callAsync('loadAgentWallets', []);
+    // The harness drives the selected-agent view: the wallet id of
+    // the fixture wallet selects its card.
+    await session.callAsync('loadAgentWallets', [false, 'w_10d170ca7938666a2fcf26e4']);
     const snap = session.snapshot() as { mount: string; status: string; badge: string; fetchCalls: number; bindCalls: number };
     return snap;
   };
@@ -1226,8 +1238,8 @@ test('41. a second wallet-list refresh does not move the cards', async () => {
   const h = makeWalletListHarness();
   const wallets = [liveWallet1004()];
   const first = await h.run(wallets);
-  ok(first.status.startsWith('1 agent wallet for owner '), 'first load writes the long success text');
-  eq(first.mount, '<div class="agent-runtime-card">CARD</div>', 'first load renders the cards');
+  ok(first.status.startsWith('Agent #1004 wallet for owner '), 'first load writes the long success text');
+  eq(first.mount, '<div style="margin-bottom:10px;"><a href="#/wallet" class="btn-sm-ghost">← All agent wallets</a></div><div class="agent-runtime-card">CARD</div>', 'first load renders the selected card with its back link');
   eq(first.fetchCalls, 1, 'first load fetches once');
   eq(first.bindCalls, 1, 'first load binds the card actions');
   const second = await h.run(wallets);
@@ -1559,6 +1571,24 @@ test('53. lifecycle badges name each observable step and never say Finalized', (
   ok(checkoutSrc.includes("setLifecycleBadge('agent-send-lifecycle', 'submitted')"), 'confirm sets SUBMITTED');
   ok(checkoutSrc.includes("setLifecycleBadge('agent-send-lifecycle', 'failed'"), 'refusal / rejection sets FAILED');
   ok(checkoutSrc.includes('// Lifecycle stays SUBMITTED even when finalized'), 'finalized keeps the submitted badge, outcome text separate');
+});
+
+test('53b. create reports each wallet stage separately — provisioned is never transaction-ready on its own', () => {
+  const provisioned = page.createWalletStageSummary(liveWallet1004());
+  ok(provisioned.includes('signing key generated'), 'keypair stage named');
+  ok(provisioned.includes('vault record created'), 'vault record stage named');
+  ok(provisioned.includes('account deployed on-chain'), 'on-chain stage named');
+  ok(provisioned.includes('32VsMpTYVive9NbxYWdZw8AE5YYxNbkxmXfqocvUJaU7XdDU2E'), 'on-chain account named in full');
+  ok(provisioned.includes('funded'), 'funding stage named');
+  ok(provisioned.includes('payment readiness not reported'), 'readiness stays unreported, never assumed ready');
+  notOk(provisioned.includes('transaction-ready'), 'a provisioned wallet is never called transaction-ready');
+  const pending = page.createWalletStageSummary({ ...liveWallet1004(), accountAddress: null, deploymentStatus: 'not_deployed', fundingStatus: 'unfunded', balanceMicroCcd: '0', provisioning: { state: 'prepared' } });
+  ok(pending.includes('account not yet on-chain'), 'undeployed account stays pending');
+  ok(pending.includes('not funded'), 'unfunded wallet stays not funded');
+  // Wiring: the create flow appends the stage summary on every
+  // provision outcome, never only on created === true.
+  const createSrc = extractFunctionSource('createAgentAndProvision');
+  eq(createSrc.split('createWalletStageSummary(w)').length - 1, 3, 'stage summary appended on all three provision outcomes');
 });
 
 test('54. Receive panel carries a QR mount for the confirmed address, capped at 180px', () => {

@@ -5368,7 +5368,7 @@
             <span class="eyebrow-label">04 // EXTERNAL AGENT RUNTIMES</span>
             <h1 class="at-page-h1">My Agents <span class="badge-inconclusive" id="agents-live-badge">LOADING</span></h1>
             <p style="font-size:13.5px;color:var(--text-secondary);margin-top:4px;">
-              Connect your owner wallet to view and manage your agents. Each agent has its own dedicated Concordium Testnet wallet, provisioned from your owner identity wallet. On desktop Chrome, use the Concordium Browser Wallet extension.
+              Connect your owner wallet to view and manage your agents. Each agent has its own dedicated Concordium Testnet wallet, provisioned under your connected owner account. On desktop Chrome, use the Concordium Browser Wallet extension.
             </p>
           </div>
           <button type="button" class="btn-sm-ghost" id="open-connect-agent-btn" disabled title="Connect your owner wallet first"><svg class="at-btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v14"/><path d="M5 12h14"/></svg>Create Agent</button>
@@ -5585,7 +5585,7 @@
               <span style="font-family:var(--font-mono);font-size:11px;color:var(--accent);font-weight:700;text-transform:uppercase;">Session Status</span>
               <div style="font-size:18px;font-weight:800;color:var(--text-primary);" id="wallet-session-status">DISCONNECTED — no wallet connected</div>
               <p style="font-size:12.5px;color:var(--text-secondary);" id="wallet-session-note">
-                Connect your Concordium Browser Wallet to verify ownership and open an AgentTrust session on Testnet. This card is the <strong>owner identity wallet</strong> — its balance is read live from the chain when a session is active, and shows Not available when the read fails. Agent wallets and their balances are listed below, separately. Agent payments are signed by each agent's own key, never by this wallet.
+                Connect your Concordium Browser Wallet to verify ownership and open an AgentTrust session on Testnet. This card is the <strong>connected owner account</strong> — the account that proves ownership and authorizes this agent. Its balance is read live from the chain when a session is active, and shows Not available when the read fails. Agent wallets and their balances are listed below, separately. Agent payments are signed by each agent's own key, never by this wallet.
               </p>
             </div>
 
@@ -5692,15 +5692,15 @@
                   <span class="kv-label">Concordium Testnet (Verified On-Chain Reference)</span>
                   <span class="kv-val">CIS-8004 Contract <a href="https://ccdexplorer.io/testnet/contract/12802/0" target="_blank" rel="noopener" class="text-link">12802 · 0</a> · CIS-8 <a href="https://ccdexplorer.io/testnet/contract/12801/0" target="_blank" rel="noopener" class="text-link">12801 · 0</a> · Token <strong>#1004</strong></span>
                 </div>
-                <div class="kv-row">
+                <div class="kv-row" id="wallet-provider-row">
                   <span class="kv-label">Provider / Registry Account (Token #<span class="passport-token-id">…</span>) — payment recipient — not the owner</span>
                   <span class="kv-val kv-val-break" id="wallet-provider-account-label">not verified</span>
                 </div>
-                <div class="kv-row">
+                <div class="kv-row" id="wallet-settlement-row">
                   <span class="kv-label">Sponsored x402 Settlement Evidence</span>
                   <span class="kv-val" id="wallet-settlement-summary">Loading settlement counts from the live payment records…</span>
                 </div>
-                <div class="kv-row">
+                <div class="kv-row" id="wallet-latest-settlements-row">
                   <span class="kv-label">Latest finalized settlements</span>
                   <span class="kv-val" id="wallet-latest-settlements">Loading latest settlements from the live payment records…</span>
                 </div>
@@ -5712,6 +5712,24 @@
             </div>
             <a href="#/transactions" class="btn-ghost">Inspect Real Testnet Transactions →</a>
           </div>
+        </div>
+
+        <!-- Signing security status (read-only). The agent signing
+             keys live in the pairing server's encrypted vault; this
+             page only shows whether signing is available. The
+             operator passphrase is never entered here — unlock and
+             lock live in Settings → Operator / Admin. State comes
+             from GET /api/vault/status. -->
+        <div class="tx-panel" id="wallet-signing-status-panel">
+          <div class="card-header">
+            <div class="section-title-group">
+              <span class="eyebrow-label">SIGNING SECURITY</span>
+              <span class="card-title">Agent signing keys</span>
+              <span class="badge-inconclusive" id="wallet-signing-status-badge">LOADING</span>
+            </div>
+          </div>
+          <p style="font-size:13px;color:var(--text-secondary);">The pairing server holds the agent signing keys in an encrypted vault. While locked, provisioning and signing are unavailable until the operator unlocks it. <a href="#/settings" class="text-link">Operator controls live in Settings → Operator / Admin</a>.</p>
+          <div id="wallet-signing-status-text" role="status" aria-live="polite" style="font-size:12.5px;color:var(--text-secondary);padding-top:8px;"></div>
         </div>
 
         <!-- Agent Wallets — dedicated Concordium Testnet wallets per agent.
@@ -6205,6 +6223,49 @@
             </div>
           </div>
 
+          <!-- API configuration (build-time): the one place that names
+               which service base URL is missing, so the "not configured"
+               banners can link here instead of repeating the long cause.
+               Base URLs are set at build time, not in this browser. -->
+          <div class="inspector-card" id="settings-card-api-config">
+            <div class="card-header">
+              <span class="card-title"><svg class="at-sec-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="7" rx="2"/><rect x="3" y="13" width="18" height="7" rx="2"/><path d="M7 7.5h.01M7 16.5h.01"/></svg>API configuration</span>
+              <span class="badge-inconclusive">BUILD-TIME</span>
+            </div>
+            <div style="font-size:12.5px;color:var(--text-secondary);margin-bottom:12px;">API base URLs are set at build time (<code>AGENTTRUST_PAIRING_API_BASE_URL</code>, <code>AGENTTRUST_RESOURCE_API_BASE_URL</code>, <code>AGENTTRUST_A2A_API_BASE_URL</code>), not in this browser. A missing base URL means the website makes no request to that service — nothing is silently substituted.</div>
+            <div class="kv-list" id="settings-api-config-rows">
+              <div class="kv-row"><span class="kv-label">Pairing API</span><span class="kv-val">Loading…</span></div>
+              <div class="kv-row"><span class="kv-label">Resource API</span><span class="kv-val">Loading…</span></div>
+              <div class="kv-row"><span class="kv-label">A2A API</span><span class="kv-val">Loading…</span></div>
+            </div>
+          </div>
+
+          <!-- Operator / Admin — signing-key vault for the pairing
+               server. Operator-only: lock needs no secret; unlock
+               takes the operator passphrase into a password field
+               that is cleared immediately after submit and is never
+               logged, displayed, or stored. State comes from GET
+               /api/vault/status. The passphrase is entered here only,
+               never on the Wallet page. -->
+          <div class="inspector-card" id="settings-card-operator-admin">
+            <div class="card-header">
+              <div class="section-title-group">
+                <span class="eyebrow-label">OPERATOR / ADMIN</span>
+                <span class="card-title">Signing-key vault</span>
+                <span class="badge-inconclusive" id="vault-lock-badge">LOADING</span>
+              </div>
+            </div>
+            <div id="vault-lock-panel">
+              <p style="font-size:13px;color:var(--text-secondary);">The pairing server holds the agent signing keys in an encrypted vault. While locked, provisioning and signing fail until the operator unlocks it with the passphrase. The passphrase is entered here only — it is never shown, logged, or stored by this page.</p>
+              <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:flex-end;margin-top:8px;">
+                <label style="flex:2;min-width:220px;font-size:12px;color:var(--text-secondary);">Vault passphrase<input id="vault-passphrase-input" type="password" autocomplete="off" spellcheck="false" placeholder="Operator passphrase" style="width:100%;margin-top:4px;"></label>
+                <button type="button" class="btn-sm-accent" id="vault-unlock-btn">Unlock vault</button>
+                <button type="button" class="btn-sm-ghost" id="vault-lock-btn">Lock vault</button>
+              </div>
+              <div id="vault-lock-status" role="status" aria-live="polite" style="font-size:12.5px;color:var(--text-secondary);padding-top:8px;"></div>
+            </div>
+          </div>
+
           <!-- Docs & Spec: protocol documentation, not preferences. -->
           <div class="inspector-card" id="settings-card-manifest">
             <div class="card-header">
@@ -6215,9 +6276,11 @@
               <span class="eyebrow-label" style="margin-bottom:8px;display:block;">SECTIONS</span>
               <ul class="docs-side-list">
                 <li><a href="#/settings" data-settings-scroll="settings-card-appearance">1. Local preferences</a></li>
-                <li><a href="#/settings" data-settings-scroll="settings-card-motion">2. Motion &amp; 3D Controls</a></li>
-                <li><a href="#/settings" data-settings-scroll="settings-card-manifest">3. On-Chain Truth Spec</a></li>
-                <li><a href="#/settings" data-settings-scroll="settings-card-boundaries">4. Prototype Boundaries</a></li>
+                <li><a href="#/settings" data-settings-scroll="settings-card-api-config">2. API configuration</a></li>
+                <li><a href="#/settings" data-settings-scroll="settings-card-operator-admin">3. Operator / Admin — signing-key vault</a></li>
+                <li><a href="#/settings" data-settings-scroll="settings-card-motion">4. Motion &amp; 3D Controls</a></li>
+                <li><a href="#/settings" data-settings-scroll="settings-card-manifest">5. On-Chain Truth Spec</a></li>
+                <li><a href="#/settings" data-settings-scroll="settings-card-boundaries">6. Prototype Boundaries</a></li>
               </ul>
             </div>
             <div class="kv-list">
@@ -6930,6 +6993,7 @@
                 ${statusBadge}
               </div>
               <span class="provider-cat">CIS-8004 token #${escapeHtml(String(w.agentId))} · Wallet <code>${escapeHtml(w.walletId)}</code> · Concordium Testnet</span>
+              <div class="provider-cat">Agent #${escapeHtml(String(w.agentId))} wallet — belongs to Agent #${escapeHtml(String(w.agentId))}, not your personal wallet</div>
             </div>
             <span class="badge-live">Concordium Testnet</span>
           </div>
@@ -9490,6 +9554,193 @@
     }
     renderCategoryChips();
 
+    // Build the A2A JSON-RPC message/send payload for one external
+    // agent. Only message/send is ever proxied (the server refuses any
+    // other method), and the message is the operator's text, nothing
+    // else — no local registry fact rides along.
+    function buildExternalMessageSendPayload(tokenId, text) {
+      const stamp = Date.now().toString(36);
+      return {
+        jsonrpc: '2.0',
+        id: 'ext-' + tokenId + '-' + stamp,
+        method: 'message/send',
+        params: {
+          message: {
+            messageId: 'msg-' + stamp,
+            role: 'user',
+            parts: [{ kind: 'text', text: String(text) }],
+          },
+        },
+      };
+    }
+
+    // Extract the payment requirement from an upstream 402 body (x402
+    // challenge shape: accepts[0] with payTo and maxAmountRequired).
+    // Returns null when the body carries no usable accept entry — the
+    // caller then shows the raw challenge instead of inventing a payTo.
+    function parseExternalA2aChallenge(body) {
+      if (!body || typeof body !== 'object' || Array.isArray(body)) return null;
+      const accepts = body.accepts;
+      if (!Array.isArray(accepts) || !accepts.length) return null;
+      const first = accepts[0];
+      if (!first || typeof first !== 'object' || Array.isArray(first)) return null;
+      const payTo = typeof first.payTo === 'string' && first.payTo ? first.payTo : null;
+      const amount = typeof first.maxAmountRequired === 'string' && first.maxAmountRequired
+        ? first.maxAmountRequired
+        : (typeof first.amount === 'string' && first.amount ? first.amount : null);
+      if (!payTo || !amount) return null;
+      return {
+        payTo,
+        amount,
+        asset: typeof first.asset === 'string' ? first.asset : null,
+        network: typeof first.network === 'string' ? first.network : null,
+        scheme: typeof first.scheme === 'string' ? first.scheme : null,
+        description: typeof first.description === 'string' ? first.description : null,
+      };
+    }
+
+    // Detail view for one external agent: skills and endpoint from the
+    // verified record plus the full card when it could be fetched, and
+    // the message/send form that goes through the same-origin proxy.
+    function externalAgentDetailHtml(agent, card) {
+      const vInfo = getServiceVerificationBadge(externalAgentToDiscoveryCard(agent));
+      const cardSkills = card && Array.isArray(card.skills) ? card.skills : [];
+      const skills = cardSkills.length
+        ? cardSkills
+        : (Array.isArray(agent.skills) ? agent.skills.map(id => ({ id: String(id), name: String(id), description: '' })) : []);
+      const skillsHtml = skills.length
+        ? '<ul style="font-size:13px;color:var(--text-secondary);margin:8px 0 0;padding-left:18px;">' + skills.map(s => '<li><strong style="color:var(--text-primary);">' + escapeHtml(s.name || s.id) + '</strong>' + (s.id && s.name !== s.id ? ' <code>' + escapeHtml(s.id) + '</code>' : '') + (s.description ? ' — ' + escapeHtml(s.description) : '') + '</li>').join('') + '</ul>'
+        : '<p style="font-size:13px;color:var(--text-secondary);margin-top:8px;">No skills listed.</p>';
+      return `
+        <div class="card-header">
+          <div class="section-title-group">
+            <span class="card-title">${escapeHtml(card && card.name ? card.name : agent.name)} — External Agent</span>
+            ${vInfo.badgeHtml}
+          </div>
+        </div>
+        <p style="font-size:13px;color:var(--text-secondary)">${escapeHtml(card && card.description ? card.description : agent.description)}</p>
+        <div class="inspector-grid" style="margin-top:8px;">
+          <div class="inspector-field">
+            <span class="inspector-label">Token</span>
+            <span class="inspector-val">#${escapeHtml(String(agent.tokenId))}</span>
+          </div>
+          <div class="inspector-field">
+            <span class="inspector-label">Owner</span>
+            <span class="inspector-val"><code title="${escapeHtml(agent.ownerAccount)}">${escapeHtml(middleTruncate(agent.ownerAccount, 8, 6))}</code></span>
+          </div>
+          <div class="inspector-field">
+            <span class="inspector-label">External agent wallet</span>
+            <span class="inspector-val">${typeof agent.agentWallet === 'string' && agent.agentWallet ? '<code title="' + escapeHtml(agent.agentWallet) + '">' + escapeHtml(middleTruncate(agent.agentWallet, 8, 6)) + '</code> · Concordium Testnet' : 'not reported by the verified discovery record'}</span>
+          </div>
+          <div class="inspector-field">
+            <span class="inspector-label">A2A Endpoint</span>
+            <span class="inspector-val"><code>${escapeHtml(agent.endpoint)}</code></span>
+          </div>
+          <div class="inspector-field">
+            <span class="inspector-label">x402</span>
+            <span class="inspector-val">${agent.x402Support ? 'supported — paid skills sit behind an x402 challenge' : 'not declared by this agent'}</span>
+          </div>
+          <div class="inspector-field">
+            <span class="inspector-label">Agent Card URI</span>
+            <span class="inspector-val"><code>${escapeHtml(agent.agentUri)}</code></span>
+          </div>
+        </div>
+        <p style="font-size:12.5px;color:var(--text-secondary);margin-top:8px;">This wallet belongs to the external agent's operator. It is not an AgentTrust wallet, and AgentTrust never holds its signing key.</p>
+        <div style="margin-top:12px;">
+          <span class="eyebrow-label">SKILLS</span>
+          ${skillsHtml}
+          ${card ? '' : '<p style="font-size:12.5px;color:var(--text-secondary);margin-top:8px;">Full card unavailable — showing the verified registry record only.</p>'}
+        </div>
+        <div style="margin-top:12px;padding-top:12px;border-top:1px solid var(--border-hairline);">
+          <span class="eyebrow-label">SEND A MESSAGE — A2A message/send</span>
+          <p style="font-size:12.5px;color:var(--text-secondary);margin-top:4px;">Sent through the same-origin proxy — the browser never calls the agent directly. A paid skill answers 402 first; the payment requirement below comes from that challenge, never from the local registry.</p>
+          <div style="display:flex;gap:8px;margin-top:8px;flex-wrap:wrap;">
+            <input type="text" id="external-a2a-message-input" placeholder="Message for ${escapeHtml(agent.name)}…" style="flex:1;min-width:200px;" />
+            <button type="button" class="btn-sm-accent" id="external-a2a-send-btn">Send</button>
+          </div>
+          <div id="external-a2a-result" role="status" aria-live="polite" style="font-size:12.5px;color:var(--text-secondary);padding-top:8px;"></div>
+        </div>
+      `;
+    }
+
+    // External-agent detail: record from the cached on-chain discovery
+    // list, full card from the per-token card route, send via the
+    // same-origin A2A proxy. A 402 shows the x402 requirement from the
+    // challenge; anything else is shown as the upstream answer it is.
+    async function renderExternalAgentDetailInspector(tokenId, panel) {
+      panel.innerHTML = '<p style="padding:16px;font-size:13px;color:var(--text-secondary);">Loading external agent from the on-chain discovery list…</p>';
+      let agents;
+      try {
+        agents = await fetchExternalAgents();
+      } catch (err) {
+        panel.innerHTML = `<p style="padding:16px;font-size:13px;color:var(--text-secondary);">External agent discovery unavailable — ${escapeHtml(errText(err))} No external agent data shown.</p>`;
+        return;
+      }
+      const agent = agents.find(a => String(a.tokenId) === String(tokenId));
+      if (!agent) {
+        panel.innerHTML = `<p style="padding:16px;font-size:13px;color:var(--text-secondary);">No external agent #${escapeHtml(String(tokenId))} in the verified on-chain list.</p>`;
+        return;
+      }
+      let card = null;
+      try {
+        const res = await apiJsonTimeout('/api/agent/card?tokenId=' + encodeURIComponent(String(agent.tokenId)), undefined, 10000);
+        if (res.status === 200 && res.body && res.body.ok && res.body.card) card = res.body.card;
+      } catch { /* record-only view below */ }
+      panel.innerHTML = externalAgentDetailHtml(agent, card);
+      const input = document.getElementById('external-a2a-message-input');
+      const sendBtn = document.getElementById('external-a2a-send-btn');
+      const resultEl = document.getElementById('external-a2a-result');
+      if (!sendBtn || !input || !resultEl) return;
+      const send = async () => {
+        const text = input.value.trim();
+        if (!text) { resultEl.textContent = 'Type a message first.'; return; }
+        sendBtn.disabled = true;
+        resultEl.textContent = 'Sending via the same-origin proxy…';
+        let res;
+        try {
+          res = await apiJsonTimeout('/api/a2a/external', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ tokenId: agent.tokenId, payload: buildExternalMessageSendPayload(agent.tokenId, text) }),
+          }, 15000);
+        } catch (err) {
+          resultEl.innerHTML = 'Send failed — ' + escapeHtml(errText(err));
+          sendBtn.disabled = false;
+          return;
+        }
+        sendBtn.disabled = false;
+        if (!res.body || res.body.ok !== true) {
+          resultEl.innerHTML = 'Send failed — ' + escapeHtml(res.body && res.body.error ? String(res.body.error) + (res.body.reason ? ': ' + String(res.body.reason) : '') : 'proxy_http_' + res.status);
+          return;
+        }
+        const upstreamStatus = res.body.status;
+        const upstreamBody = res.body.body;
+        if (upstreamStatus === 402) {
+          const challenge = parseExternalA2aChallenge(upstreamBody);
+          if (challenge) {
+            resultEl.innerHTML = '<p><span class="badge-pending">PAYMENT REQUIRED</span></p>'
+              + '<p style="margin-top:8px;">This skill requires an x402 payment before it answers. The requirement comes from the agent\u2019s own 402 challenge — not from the local registry.</p>'
+              + '<div class="inspector-grid" style="margin-top:8px;">'
+              + '<div class="inspector-field"><span class="inspector-label">Pay to</span><span class="inspector-val"><code title="' + escapeHtml(challenge.payTo) + '">' + escapeHtml(middleTruncate(challenge.payTo, 8, 6)) + '</code></span></div>'
+              + '<div class="inspector-field"><span class="inspector-label">Amount</span><span class="inspector-val">' + escapeHtml(challenge.amount) + (challenge.asset ? ' ' + escapeHtml(challenge.asset) : '') + '</span></div>'
+              + (challenge.network ? '<div class="inspector-field"><span class="inspector-label">Network</span><span class="inspector-val">' + escapeHtml(challenge.network) + '</span></div>' : '')
+              + '</div>'
+              + '<p style="margin-top:8px;">No payment was attempted. Paying this requirement is not wired yet — the checkout only serves registry services.</p>';
+          } else {
+            resultEl.innerHTML = '<p><span class="badge-pending">PAYMENT REQUIRED</span></p><p style="margin-top:8px;">The agent answered 402, but the challenge carries no usable payment requirement. No payment was attempted.</p><pre style="font-size:11.5px;white-space:pre-wrap;word-break:break-word;">' + escapeHtml(JSON.stringify(upstreamBody, null, 2)) + '</pre>';
+          }
+          return;
+        }
+        if (upstreamStatus >= 200 && upstreamStatus < 300) {
+          resultEl.innerHTML = '<p><span class="badge-live">DELIVERED</span></p><pre style="font-size:11.5px;white-space:pre-wrap;word-break:break-word;">' + escapeHtml(JSON.stringify(upstreamBody, null, 2)) + '</pre>';
+          return;
+        }
+        resultEl.innerHTML = 'The agent answered HTTP ' + escapeHtml(String(upstreamStatus)) + ' — ' + escapeHtml(JSON.stringify(upstreamBody));
+      };
+      sendBtn.addEventListener('click', () => { void send(); });
+      input.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); void send(); } });
+    }
+
     // The detail inspector shows the LIVE 402 challenge (fetched from
     // GET /protected when a service is selected) — never a static example.
     async function renderServiceDetailInspector(serviceId) {
@@ -9801,6 +10052,33 @@
       `;
     }
 
+    // Map a verified external agent record (GET /api/discovery/agents)
+    // onto the discovery-card shape buildDiscoveryCardHTML renders.
+    // The original record rides on `card` so the detail inspector can
+    // show skills and the endpoint without a second fetch. External
+    // agents carry no registry pricing, so the card shows the rate as
+    // not available; the badge (see getServiceVerificationBadge) is the
+    // on-chain hash-match badge, not the recorded-registry badge.
+    function externalAgentToDiscoveryCard(agent) {
+      return {
+        id: 'ext-' + agent.tokenId,
+        name: agent.name,
+        category: 'other',
+        status: 'active',
+        description: agent.description,
+        endpoint: agent.endpoint,
+        pricing: null,
+        available: !isLoopbackEndpoint(agent.endpoint),
+        external: true,
+        tokenId: agent.tokenId,
+        ownerAccount: agent.ownerAccount,
+        agentWallet: agent.agentWallet,
+        x402Support: agent.x402Support,
+        skills: Array.isArray(agent.skills) ? agent.skills.slice() : [],
+        card: agent,
+      };
+    }
+
     function buildDiscoveryCardHTML(s) {
       const vInfo = getServiceVerificationBadge(s);
       const rate = s.pricing ? escapeHtml(String(s.pricing.amountMicroCcd)) + ' µ' + escapeHtml(String(s.pricing.asset)) : 'not available';
@@ -9818,6 +10096,7 @@
             <span style="font-family:var(--font-mono);font-size:12px;font-weight:700;color:var(--text-secondary);">${escapeHtml(s.status)}</span>
           </div>
           <p style="font-size:12.5px;color:var(--text-secondary);line-height:1.5;">${escapeHtml(s.description)}</p>
+          ${s.external === true && typeof s.agentWallet === 'string' && s.agentWallet ? '<div style="font-size:12.5px;color:var(--text-secondary);margin-top:6px;">External agent wallet: <code title="' + escapeHtml(s.agentWallet) + '">' + escapeHtml(middleTruncate(s.agentWallet, 8, 6)) + '</code> · Concordium Testnet — not an AgentTrust wallet.</div>' : ''}
           <div class="disc-bottom">
             <div class="disc-price">
               <span class="disc-price-val">${rate}</span>
@@ -10450,7 +10729,7 @@
         + '<div class="agent-compact-line"><span style="color:var(--text-muted)">Owner:</span> ' + ownerHtml + '</div>'
         + '<div class="agent-compact-line"><span style="color:var(--text-muted)">Balance:</span> <span class="agent-compact-balance" data-live-balance-ccd-for="' + escapeHtml(walletId) + '">Loading\u2026</span> <span style="font-size:11px;color:var(--text-muted);">live chain read</span></div>'
         + (notes || '')
-        + '<div class="agent-compact-actions"><a class="btn-sm-accent" href="#/wallet">Open in Wallet <svg class="at-btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14"/><path d="m12 5 7 7-7 7"/></svg></a><a class="btn-sm-ghost" href="#/agents/' + escapeHtml(walletId) + '">Wallet Detail <svg class="at-btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14"/><path d="m12 5 7 7-7 7"/></svg></a></div>'
+        + '<div class="agent-compact-actions"><a class="btn-sm-accent" href="#/wallet/' + escapeHtml(walletId) + '">Open in Wallet <svg class="at-btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14"/><path d="m12 5 7 7-7 7"/></svg></a><a class="btn-sm-ghost" href="#/agents/' + escapeHtml(walletId) + '">Wallet Detail <svg class="at-btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14"/><path d="m12 5 7 7-7 7"/></svg></a></div>'
         + '</div>';
     }
 
@@ -11390,6 +11669,24 @@
       return { ok: true, mode: 'owner-authorized' };
     }
 
+    // Stage summary for a provisioned agent wallet, from the returned
+    // record only: signing key, vault record, on-chain account,
+    // funding and payment readiness are reported separately, so a
+    // provisioned wallet is never presented as transaction-ready on
+    // the strength of the keypair / vault record alone. The remaining
+    // steps (credential deployment, funding, payment authorization)
+    // need operator input and are reported as pending, never assumed.
+    function createWalletStageSummary(w) {
+      if (!w || typeof w !== 'object') return '';
+      const key = typeof w.signingPublicKeyHex === 'string' && w.signingPublicKeyHex ? 'signing key generated' : 'signing key not reported';
+      const vault = w.walletId ? 'vault record created' : 'vault record not reported';
+      const account = confirmedAccountAddress(w);
+      const onChain = account ? 'account deployed on-chain: <code>' + escapeHtml(account) + '</code>' : 'account not yet on-chain — credential deployment pending';
+      const funded = fundedEvidence(w) ? 'funded' : 'not funded (funding: ' + escapeHtml(String(w.fundingStatus || 'not reported')) + ')';
+      const ready = typeof w.paymentReady === 'boolean' ? (w.paymentReady ? 'transaction-ready' : 'not transaction-ready') : 'payment readiness not reported';
+      return '<div style="margin-top:8px;font-size:12.5px;color:var(--text-secondary);">Wallet stages: ' + escapeHtml(key) + ' · ' + escapeHtml(vault) + ' · ' + onChain + ' · ' + escapeHtml(funded) + ' · ' + escapeHtml(ready) + '.</div>';
+    }
+
     async function createAgentAndProvision(agentId) {
       const owner = ownerIdentity();
       const statusEl = document.getElementById('create-agent-status');
@@ -11483,11 +11780,11 @@
         const w = res.body.wallet;
         if (res.body.created === true) {
           setLifecycleBadge('create-agent-lifecycle', 'wallet_created');
-          say('Agent #' + escapeHtml(String(agentId)) + ' created — wallet <code>' + escapeHtml(w.walletId) + '</code> provisioned (status: ' + escapeHtml(w.status) + ').' + (confirmedAccountAddress(w) ? '' : ' No confirmed on-chain account yet — credential deployment pending.'));
+          say('Agent #' + escapeHtml(String(agentId)) + ' created — wallet <code>' + escapeHtml(w.walletId) + '</code> provisioned (status: ' + escapeHtml(w.status) + ').' + (confirmedAccountAddress(w) ? '' : ' No confirmed on-chain account yet — credential deployment pending.') + createWalletStageSummary(w));
         } else if (res.body.created === false) {
-          say('Agent #' + escapeHtml(String(agentId)) + ' already has a wallet — reusing existing wallet <code>' + escapeHtml(w.walletId) + '</code> (status: ' + escapeHtml(w.status) + '). No new wallet was created.' + (confirmedAccountAddress(w) ? '' : ' No confirmed on-chain account yet — credential deployment pending.'));
+          say('Agent #' + escapeHtml(String(agentId)) + ' already has a wallet — reusing existing wallet <code>' + escapeHtml(w.walletId) + '</code> (status: ' + escapeHtml(w.status) + '). No new wallet was created.' + (confirmedAccountAddress(w) ? '' : ' No confirmed on-chain account yet — credential deployment pending.') + createWalletStageSummary(w));
         } else {
-          say('Agent #' + escapeHtml(String(agentId)) + ' — wallet <code>' + escapeHtml(w.walletId) + '</code> (status: ' + escapeHtml(w.status) + ').' + (confirmedAccountAddress(w) ? '' : ' No confirmed on-chain account yet — credential deployment pending.'));
+          say('Agent #' + escapeHtml(String(agentId)) + ' — wallet <code>' + escapeHtml(w.walletId) + '</code> (status: ' + escapeHtml(w.status) + ').' + (confirmedAccountAddress(w) ? '' : ' No confirmed on-chain account yet — credential deployment pending.') + createWalletStageSummary(w));
         }
         await loadAgentsPage();
       } catch (err) {
@@ -11568,7 +11865,7 @@
     }).catch(() => { /* config unavailable: the field stays empty */ });
     loadAgentsPage();
 
-    /* Wallet page — Agent Wallets panel (#/wallet). Owner identity wallet
+    /* Wallet page — Agent Wallets panel (#/wallet). The connected owner account
        and agent wallets are NEVER mixed: this panel shows only the
        agent wallets of the connected owner, each with its own address,
        network, status, funding state and balance (from the backend
@@ -11579,24 +11876,170 @@
     // identity-panel resolve, connect — passes nothing, so a second
     // load while the last good read is still fresh skips the chain
     // read instead of flickering the balances.
-    async function loadAgentWallets(forceRefresh) {
+    // Vault lock (signing-key vault on the pairing server). Lock needs
+    // no secret. Unlock takes the operator passphrase from a password
+    // field that is cleared immediately after submit — before any
+    // network call — and the passphrase is never written to the DOM, a
+    // status line, or a log; only the request body carries it.
+    async function refreshVaultLockStatus() {
+      const badge = document.getElementById('vault-lock-badge');
+      const statusEl = document.getElementById('vault-lock-status');
+      // Read-only mirror on the Wallet page: the signing security
+      // status, never the operator controls. Guarded: the test
+      // harness returns null for these ids.
+      const mirrorBadge = document.getElementById('wallet-signing-status-badge');
+      const mirrorText = document.getElementById('wallet-signing-status-text');
+      const setMirror = (text, cls, msg) => {
+        if (mirrorBadge) { mirrorBadge.textContent = text; mirrorBadge.className = cls; }
+        if (mirrorText) mirrorText.textContent = msg;
+      };
+      if (!badge && !statusEl && !mirrorBadge && !mirrorText) return;
+      let res;
+      try {
+        res = await apiJsonTimeout('/api/vault/status', undefined, 8000);
+      } catch (err) {
+        if (badge) { badge.textContent = 'UNAVAILABLE'; badge.className = 'badge-failed'; }
+        if (statusEl) statusEl.textContent = 'Vault status unavailable — ' + errText(err);
+        setMirror('UNAVAILABLE', 'badge-failed', 'Signing security status unavailable — ' + errText(err));
+        return;
+      }
+      if (res.status !== 200 || !res.body || res.body.ok !== true || typeof res.body.locked !== 'boolean') {
+        if (badge) { badge.textContent = 'UNAVAILABLE'; badge.className = 'badge-failed'; }
+        if (statusEl) statusEl.textContent = 'Vault status unavailable — unexpected response.';
+        setMirror('UNAVAILABLE', 'badge-failed', 'Signing security status unavailable — unexpected response.');
+        return;
+      }
+      const locked = res.body.locked;
+      if (badge) {
+        badge.textContent = locked ? 'LOCKED' : 'UNLOCKED';
+        badge.className = locked ? 'badge-pending' : 'badge-live';
+      }
+      if (statusEl) statusEl.textContent = locked
+        ? 'Vault is locked — provisioning and signing are unavailable until the operator unlocks it.'
+        : 'Vault is unlocked — signing keys are available.';
+      setMirror(locked ? 'LOCKED' : 'UNLOCKED', locked ? 'badge-pending' : 'badge-live', locked
+        ? 'Vault is locked — provisioning and signing are unavailable until the operator unlocks it.'
+        : 'Vault is unlocked — signing keys are available.');
+    }
+
+    async function lockVault() {
+      const statusEl = document.getElementById('vault-lock-status');
+      const say = (m) => { if (statusEl) statusEl.textContent = m; };
+      let res;
+      try {
+        res = await apiJsonTimeout('/api/vault/lock', { method: 'POST' }, 8000);
+      } catch (err) {
+        say('Lock failed — ' + errText(err));
+        return;
+      }
+      if (res.status !== 200 || !res.body || res.body.ok !== true) {
+        say('Lock failed — ' + (res.body && res.body.error ? res.body.error : 'lock_http_' + res.status));
+        return;
+      }
+      await refreshVaultLockStatus();
+    }
+
+    async function unlockVault() {
+      const input = document.getElementById('vault-passphrase-input');
+      const statusEl = document.getElementById('vault-lock-status');
+      const say = (m) => { if (statusEl) statusEl.textContent = m; };
+      const passphrase = input ? input.value : '';
+      if (input) input.value = '';
+      if (!passphrase) { say('Enter the vault passphrase first.'); return; }
+      let res;
+      try {
+        res = await apiJsonTimeout('/api/vault/unlock', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ passphrase }),
+        }, 8000);
+      } catch (err) {
+        say('Unlock failed — ' + errText(err));
+        return;
+      }
+      if (res.status !== 200 || !res.body || res.body.ok !== true) {
+        say('Unlock failed — ' + (res.body && res.body.error ? res.body.error : 'unlock_http_' + res.status));
+        return;
+      }
+      await refreshVaultLockStatus();
+    }
+
+    // The selected agent wallet for #/wallet/<walletId>, read from
+    // the hash so list refreshes (control, create, wallet-state
+    // change) keep an open wallet open. Null on #/wallet: the page
+    // shows the agent list, not a wallet. Guarded for the
+    // capability-free test session, which has no window global.
+    function walletSelectionIdFromHash() {
+      // document.location is the window.location alias; read through
+      // document so the loader stays runnable in the capability-free
+      // test harness, which allowlists document but not window.
+      const hash = (document.location && document.location.hash) || '';
+      const parts = hash.replace(/^#\/?/, '').split('/').filter(Boolean);
+      return parts[0] === 'wallet' && parts[1] ? parts[1] : null;
+    }
+
+    // One row of the Wallet-page agent list: agent, wallet status,
+    // wallet id, owner — and the way to the wallet. No balance figure,
+    // no QR, no Send / Receive / Assets / Activity here: the balance
+    // belongs to the selected agent's wallet card, never to the list.
+    // `notes` carries the honest no-account / revoked / recovery lines
+    // from the list loader.
+    function walletListRowHtml(w, notes) {
+      const wallet = w && typeof w === 'object' ? w : {};
+      const agentId = String(wallet.agentId ?? '');
+      const status = typeof wallet.status === 'string' ? wallet.status : 'unknown';
+      const badgeCls = status === 'active' ? 'badge-live' : status === 'paused' ? 'badge-inconclusive' : (status === 'revoked' || status === 'recovery_required') ? 'badge-failed' : 'badge-inconclusive';
+      const walletId = typeof wallet.walletId === 'string' ? wallet.walletId : '';
+      const owner = typeof wallet.ownerWalletAddress === 'string' && wallet.ownerWalletAddress ? wallet.ownerWalletAddress : '';
+      return '<div class="agent-compact-row">'
+        + '<div class="agent-compact-top"><span class="agent-compact-id">Agent #' + escapeHtml(agentId) + '</span> <span class="' + badgeCls + '">' + escapeHtml(status.toUpperCase()) + '</span></div>'
+        + '<div class="agent-compact-line"><span style="color:var(--text-muted)">Agent Wallet:</span> <code>' + escapeHtml(walletId) + '</code></div>'
+        + '<div class="agent-compact-line"><span style="color:var(--text-muted)">Owner:</span> ' + (owner ? '<code title="' + escapeHtml(owner) + '">' + escapeHtml(shortAccountAddress(owner)) + '</code>' : '<span>not resolved</span>') + '</div>'
+        + (notes || '')
+        + '<div class="agent-compact-actions"><a class="btn-sm-accent" href="#/wallet/' + escapeHtml(walletId) + '">View wallet <svg class="at-btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14"/><path d="m12 5 7 7-7 7"/></svg></a><a class="btn-sm-ghost" href="#/agents/' + escapeHtml(walletId) + '">Wallet Detail <svg class="at-btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14"/><path d="m12 5 7 7-7 7"/></svg></a></div>'
+        + '</div>';
+    }
+
+    // The provider / settlement rows in the Wallet hero belong to a
+    // selected agent's context: with no agent selected they are
+    // hidden, so the page never presents registry / settlement
+    // reference data as the active wallet. The values keep updating
+    // in the hidden DOM; the Transactions page carries the same
+    // settlement table, Discover the live registry.
+    function setWalletHeroContextRows(selected) {
+      const show = !!selected;
+      for (const id of ['wallet-provider-row', 'wallet-settlement-row', 'wallet-latest-settlements-row']) {
+        const el = document.getElementById(id);
+        if (el) el.hidden = !show;
+      }
+    }
+
+    async function loadAgentWallets(forceRefresh, selectedWalletId) {
       const mount = document.getElementById('agent-wallets-mount');
       const statusEl = document.getElementById('agent-wallets-status');
       const badgeEl = document.getElementById('agent-wallets-badge');
       if (!mount) return;
       const owner = ownerIdentity();
       const hasSession = owner && owner.state === 'session-active';
+      // The selection is the wallet id from the route
+      // (#/wallet/<walletId>), passed in by the router or read from
+      // the hash by every other caller. Null means the agent list.
+      const selectedId = typeof selectedWalletId === 'string' && selectedWalletId ? selectedWalletId : walletSelectionIdFromHash();
+      setWalletHeroContextRows(selectedId);
       let wallets;
       if (!hasSession) {
-        // No session — render the public list instead of an empty
-        // page. The owner comes from the public registry record
-        // (GET /api/agent), never from a session; the list and the
-        // balances behind it are public chain data. Every action on
-        // the rendered cards still needs a session: Send opens the
-        // detail view (session-gated there), Pause/Revoke live only
-        // in that detail view, and authorize/revoke and the spending
-        // policy need a live wallet signature — all fail closed
-        // without one, so nothing here can act unauthenticated.
+        // No session — render the list from the public owner instead
+        // of an empty page. The owner comes from the public registry
+        // record (GET /api/agent), never from a session; the list
+        // behind it is public chain data. Which view renders is
+        // decided by the agent selection below, never by the session:
+        // a selected agent shows its full wallet card, no selection
+        // shows the agent list. Every action on a rendered card
+        // still needs a session: Send opens the detail view
+        // (session-gated there), Pause/Revoke live only in that
+        // detail view, and authorize/revoke and the spending policy
+        // need a live wallet signature — all fail closed without one,
+        // so nothing here can act unauthenticated.
         const publicOwner = await fetchPublicOwner();
         if (!publicOwner) {
           if (statusEl) statusEl.textContent = 'No active owner session and no public owner could be resolved — connect your Concordium Wallet from the header to see your agent wallets.';
@@ -11607,18 +12050,21 @@
         try {
           wallets = await fetchWalletsForOwner(publicOwner);
         } catch (err) {
-          // Preserve-last-good: a failed list read never clears cards
-          // that are already on screen — the error rides on the
+          // Preserve-last-good applies to the selected agent view
+          // only: a failed list read never clears the selected card
+          // that is already on screen — the error rides on the
           // status line and the badge goes stale instead. The mount
-          // is cleared only on a first load, when nothing good was
-          // ever shown.
-          if (mount.innerHTML === '') {
+          // is cleared on a first load, when nothing good was ever
+          // shown, and on every failed list read, when no agent is
+          // selected: the list is never retained as the active
+          // wallet.
+          if (selectedId && mount.innerHTML !== '') {
+            if (statusEl) statusEl.innerHTML = 'Showing public wallet data — the wallet list could not be refreshed (' + escapeHtml(errText(err)) + '). Last shown wallets retained.';
+            setBadgeText(badgeEl, 'LIVE — STALE', 'badge-inconclusive');
+          } else {
             if (statusEl) statusEl.innerHTML = 'Agent wallets unavailable — ' + escapeHtml(errText(err)) + ' No agent wallet data shown.';
             setBadgeText(badgeEl, 'UNAVAILABLE', 'badge-failed');
             mount.innerHTML = '';
-          } else {
-            if (statusEl) statusEl.innerHTML = 'Showing public wallet data — the wallet list could not be refreshed (' + escapeHtml(errText(err)) + '). Last shown wallets retained.';
-            setBadgeText(badgeEl, 'LIVE — STALE', 'badge-inconclusive');
           }
           return;
         }
@@ -11633,14 +12079,15 @@
         try {
           wallets = await fetchOwnerWallets();
         } catch (err) {
-          // Preserve-last-good, same rule as the public path above.
-          if (mount.innerHTML === '') {
+          // Preserve-last-good, same rule as the public path above:
+          // the selected card only.
+          if (selectedId && mount.innerHTML !== '') {
+            if (statusEl) statusEl.innerHTML = 'Agent wallets unavailable — ' + escapeHtml(errText(err)) + ' Last shown wallets retained.';
+            setBadgeText(badgeEl, 'LIVE — STALE', 'badge-inconclusive');
+          } else {
             if (statusEl) statusEl.innerHTML = 'Agent wallets unavailable — ' + escapeHtml(errText(err)) + ' No agent wallet data shown.';
             setBadgeText(badgeEl, 'UNAVAILABLE', 'badge-failed');
             mount.innerHTML = '';
-          } else {
-            if (statusEl) statusEl.innerHTML = 'Agent wallets unavailable — ' + escapeHtml(errText(err)) + ' Last shown wallets retained.';
-            setBadgeText(badgeEl, 'LIVE — STALE', 'badge-inconclusive');
           }
           return;
         }
@@ -11651,23 +12098,53 @@
         mount.innerHTML = '';
         return;
       }
+      // A selected wallet that is not in the fetched list is never
+      // rendered as a card: the list renders instead, and the status
+      // line says the selection was not found.
+      const w = selectedId ? wallets.find(x => x && String(x.walletId) === String(selectedId)) : null;
+      const notFoundNote = selectedId && !w ? 'Agent wallet ' + selectedId + ' was not found — showing all agent wallets. ' : '';
       setBadgeText(badgeEl, 'LIVE — BACKEND', 'badge-live');
       if (statusEl) {
-        // The loaded line never names the session owner when there
-        // is no session: the public line names the public data
-        // itself and says what needs a session.
-        const loadedText = hasSession
-          ? wallets.length + ' agent wallet' + (wallets.length === 1 ? '' : 's') + ' for owner ' + owner.account + '. Balances are read live from the chain per wallet (GET /api/wallet/balance); a failed read keeps the last good balance on screen, never a stored or placeholder value.'
-          : wallets.length + ' agent wallet' + (wallets.length === 1 ? '' : 's') + ' (public data — read-only). Showing public wallet data — connect your Concordium Wallet to use Send, Pause, Revoke.';
+        let loadedText;
+        if (w) {
+          // The loaded line never names the session owner when there
+          // is no session: the public line names the public data
+          // itself and says what needs a session.
+          loadedText = hasSession
+            ? 'Agent #' + w.agentId + ' wallet for owner ' + owner.account + '. Balances are read live from the chain per wallet (GET /api/wallet/balance); a failed read keeps the last good balance on screen, never a stored or placeholder value.'
+            : 'Agent #' + w.agentId + ' wallet (public data — read-only). Showing public wallet data — connect your Concordium Wallet to use Send, Pause, Revoke.';
+        } else {
+          loadedText = hasSession
+            ? wallets.length + ' agent wallet' + (wallets.length === 1 ? '' : 's') + ' for owner ' + owner.account + '. Select one to view its Agent Wallet, balance, Receive and Send.'
+            : wallets.length + ' agent wallet' + (wallets.length === 1 ? '' : 's') + ' (public data — read-only). Select one to view its Agent Wallet, balance, Receive and Send.';
+        }
+        loadedText = notFoundNote + loadedText;
         if (statusEl.textContent !== loadedText) statusEl.textContent = loadedText;
       }
       const gatesByAgent = latestAgentIdentities && latestIdentityGates ? { [String(latestAgentIdentities.tokenId)]: latestIdentityGates } : {};
-      const listSignature = walletListSignature(wallets, gatesByAgent);
-      const rebuilt = renderWalletListInto(mount, listSignature, () => wallets.map(w => agentWalletCardHtml(w, panelPaymentGateFor(w.agentId), '')).join(''));
-      if (rebuilt) bindWalletCardActions(mount);
-      void refreshLiveBalances(wallets, { force: !!forceRefresh });
-      void fillWalletActivity(wallets);
-
+      if (w) {
+        // The selected agent's full wallet card, and only it: hero
+        // balance, Receive / Send, Assets, Activity, Advanced /
+        // Security. The back link returns to the agent list.
+        // The view is part of the rebuild key: the selected card and
+        // the list render different content from the same records, so
+        // a bare record signature would keep the card on screen after
+        // the selection is cancelled.
+        const listSignature = 'selected:' + w.walletId + '|' + walletListSignature([w], gatesByAgent);
+        const rebuilt = renderWalletListInto(mount, listSignature, () => '<div style="margin-bottom:10px;"><a href="#/wallet" class="btn-sm-ghost">← All agent wallets</a></div>' + agentWalletCardHtml(w, panelPaymentGateFor(w.agentId), ''));
+        if (rebuilt) bindWalletCardActions(mount);
+        void refreshLiveBalances(wallets, { force: !!forceRefresh });
+        void fillWalletActivity(wallets);
+      } else {
+        // The agent list: one row per agent wallet — agent, wallet
+        // status, wallet id, owner. No balance figure, no QR, no
+        // Send / Receive / Assets / Activity: those belong to the
+        // selected agent's wallet card. An agent without a wallet
+        // does not appear here; the creation entry point stays on
+        // the My Agents page.
+        const listSignature = 'list|' + walletListSignature(wallets, gatesByAgent);
+        renderWalletListInto(mount, listSignature, () => wallets.map(w => walletListRowHtml(w, '')).join('') + '<p style="font-size:12.5px;color:var(--text-secondary);margin:12px 0 0;">An agent without a wallet does not appear here — <a href="#/agents" class="text-link">create one on the My Agents page</a>.</p>');
+      }
     }
     document.getElementById('refresh-agent-wallets-btn').addEventListener('click', () => loadAgentWallets(true));
     document.getElementById('refresh-agent-wallets-btn').addEventListener('click', () => { void renderIdentityPanel(latestWalletState, latestWalletCtx); });
@@ -12473,6 +12950,7 @@
       // created. The owner authorization stays separate.
       pairOnConnect: true,
       onStateChange: (state, ctx) => {
+        const prevState = latestWalletState;
         latestWalletState = state;
         latestWalletCtx = ctx;
         updateWalletMainUI(state, ctx);
@@ -12483,6 +12961,18 @@
         // bindWalletUI fires this callback synchronously during setup,
         // before the router's `let currentActiveRoute` initializes.
         const route = (window.location.hash || '#/dashboard').replace(/^#\/?/, '').split('/')[0] || 'dashboard';
+        // A disconnect after a live session returns the Wallet page
+        // to the agent list: the previously selected full card is
+        // not kept as the active wallet once the session is gone.
+        // The hash change reloads the list; the setup call never
+        // rewrites (latestWalletState starts 'disconnected').
+        if ((state === 'disconnected' || state === 'session-expired' || state === 'session-revoked')
+            && prevState === 'session-active'
+            && route === 'wallet'
+            && walletSelectionIdFromHash()) {
+          window.location.hash = '#/wallet';
+          return;
+        }
         if (route === 'agents') loadAgentsPage();
         else if (route === 'wallet') loadAgentWallets();
         else if (route === 'permissions') loadPermissionsPage();
@@ -12822,7 +13312,11 @@
         loadIdentityCard();
       }
       if (baseRoute === 'wallet') {
-        loadAgentWallets();
+        loadAgentWallets(undefined, subParam);
+        void refreshVaultLockStatus();
+      }
+      if (baseRoute === 'settings') {
+        void refreshVaultLockStatus();
       }
       if (baseRoute === 'permissions') {
         loadPermissionsPage();

@@ -247,7 +247,7 @@ test('09. a compact agent row carries status, truncated owner, balance and Open 
   ok(out.includes('data-copy="' + OWNER_1004 + '"'), 'row copy carries the full owner');
   ok(out.includes('data-live-balance-ccd-for="w_10d170ca7938666a2fcf26e4"'), 'row carries the live balance span');
   ok(out.includes('Open in Wallet'), 'row links to the Wallet page');
-  ok(out.includes('href="#/wallet"'), 'Open in Wallet points at #/wallet');
+  ok(out.includes('href="#/wallet/w_10d170ca7938666a2fcf26e4"'), 'Open in Wallet points at the Wallet page with that agent selected');
   ok(out.includes('href="#/agents/w_10d170ca7938666a2fcf26e4"'), 'row keeps the detail link');
   for (const word of ['Send', 'Receive', 'Assets', 'Activity']) {
     notOk(out.includes(word), 'no ' + word + ' on the Agents list');

@@ -28,12 +28,16 @@ test('01. /api/agent is owned by the pairing service', () => {
 
 test('02. every path the page calls through the session-free helper has an owner', () => {
   // Audited from the apiJsonTimeout call sites in web/prototype-v5-6.html
-  // (5 Dec 2026): if any of these ever loses its owner, the call throws
+  // (6 Dec 2026): if any of these ever loses its owner, the call throws
   // unknown_api_route on the real page instead of reaching the server.
+  // The list is re-audited whenever a new call site appears.
   const called = [
     '/api/agent',
     '/api/config',
     '/api/config?agentId=1004',
+    '/api/vault/status',
+    '/api/vault/lock',
+    '/api/vault/unlock',
     '/api/permission?wallet=4dWn8miA4PB7qE7mQpAPtG71JNWz5BBsNJPuq98znRF5evZg4d',
     '/api/permission/grant',
     '/api/permission/control',
