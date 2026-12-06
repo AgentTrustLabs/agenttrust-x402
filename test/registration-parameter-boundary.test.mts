@@ -12,9 +12,9 @@ import { Parameter } from '@concordium/web-sdk';
 import { serializeReceiveContractParameters } from '@concordium/rust-bindings';
 
 const schemaHex = Buffer.from(readFileSync(new URL('../web/cis8004-schema.b64', import.meta.url), 'utf8'), 'base64').toString('hex');
-const pack = JSON.parse(readFileSync('/tmp/register-params-1836.json', 'utf8'));
+const pack = JSON.parse(readFileSync('/tmp/register-params-1848.json', 'utf8'));
 const expectedHex: string = pack.parameter_hex;
-const cardHashHex = 'efa26637de29a7d046eb666f2ed0daf72c6b3b7f03d693fe6dfacd0cd6bc976c';
+const cardHashHex = '1732147990b16ab5b3925b6bb26c0f48f3f007085aa3a2dc3642f1fb4536a2ed';
 const parameters = {
   agent_uri: { Some: ['https://api.sabokun.my.id/agenttrust-staging-test/.well-known/agent-card.json'] },
   metadata_hash: { Some: [Array.from(Buffer.from(cardHashHex, 'hex'))] },
@@ -38,7 +38,7 @@ test('schema-driven parameters reproduce the approved parameter bytes', () => {
   const signed = extensionParameter(false, parameters, schemaHex);
   assert.equal(signed.length / 2, 120);
   assert.equal(signed, expectedHex);
-  assert.equal(createHash('sha256').update(Buffer.from(signed, 'hex')).digest('hex'), 'a1a3e971fae592c2a6bafda52f870662de2fc021b71dd5e9988ff2c0497a9a0a');
+  assert.equal(createHash('sha256').update(Buffer.from(signed, 'hex')).digest('hex'), '1bcdd636ece5dfa334bc334e2884750f14da423098ac548040295059c6c8922f');
 });
 
 test('wrong card hash is detected before signing', () => {
