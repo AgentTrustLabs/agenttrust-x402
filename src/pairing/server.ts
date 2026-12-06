@@ -25,10 +25,12 @@ import { AccountAddress } from '@concordium/web-sdk';
 import { PairingStore, verifyOwnership, type AgentIdentityVerification } from './pairing.js';
 import type { SessionManager, SessionRecord } from './sessions.js';
 import { createWalletChallenge } from './agenticWallet.js';
+import { deriveProvisioningState, type ProvisioningStore } from './agentProvisioning.js';
 import { microCcdToCcd } from '../payments/x402.js';
 import { OWNER_PRIMARY_WALLET } from '../core/walletRoles.js';
 import { WalletSkills } from './walletSkills.js';
 import { WalletSession } from './walletSession.js';
+import type { OwnerAuthorizationRow } from './ownerAuthorization.js';
 import type { ConcordiumWalletProvider } from './walletConnector.js';
 import { createA2ATasksHandler } from '../a2a/server.js';
 
@@ -78,6 +80,18 @@ export interface PairingServerDeps {
   permissions?: import('./permissions.js').PermissionManager;
   /** Agentic wallet manager. Optional; when absent, wallet routes fail closed. */
   walletManager?: import('./agenticWallet.js').AgenticWalletManager;
+  /**
+   * Provisioning attempt store (SQLite, `provisioning.db` in the state
+   * dir). Optional; when absent, wallet serialisation reports
+   * `provisioning: null` ("not reported") and GET
+   * /api/wallet/provisioning fails closed with
+   * `provisioning_unavailable`. The launcher wires it from the same
+   * state directory as the pairing stores. The attempt's build JSON
+   * (which holds commitment randomness) is never serialised to the
+   * wire — only the derived state and a randomness-free attempt
+   * summary are served.
+   */
+  provisioning?: ProvisioningStore;
   /** Skills layer. Optional; when absent, skills routes fail closed. */
   skills?: WalletSkills;
   /** x402 provider + agent-wallet client. Optional. */
@@ -1041,7 +1055,7 @@ function createApiHandler(deps: PairingServerDeps) {
         json(res, 400, { ok: false, error: 'owner query param required' });
         return;
       }
-      json(res, 200, { ok: true, network: config.network, wallets: wallets.listByOwner(owner).map(serialiseWallet) });
+      json(res, 200, { ok: true, network: config.network, wallets: wallets.listByOwner(owner).map((w) => serialiseWallet(w, deps.provisioning)) });
       return;
     }
 
@@ -1060,7 +1074,55 @@ function createApiHandler(deps: PairingServerDeps) {
         json(res, 404, { ok: false, error: 'wallet_not_found' });
         return;
       }
-      json(res, 200, { ok: true, wallet: serialiseWallet(w), events: wallets.events(walletId, 50) });
+      json(res, 200, { ok: true, wallet: serialiseWallet(w, deps.provisioning), events: wallets.events(walletId, 50) });
+      return;
+    }
+
+    // Provisioning state for one wallet (read-only). The derived state
+    // is the same `deriveProvisioningState` the list serialisation
+    // carries: the address is non-null ONLY for `confirmed` or
+    // `payment_ready`. The attempt summary names no build bytes and no
+    // randomness — the stored build JSON stays in the provisioning DB
+    // and is never served.
+    if (method === 'GET' && url === '/api/wallet/provisioning') {
+      if (!wallets) {
+        json(res, 503, { ok: false, error: 'wallet_store_unavailable' });
+        return;
+      }
+      const provisioning = deps.provisioning;
+      if (!provisioning) {
+        json(res, 503, { ok: false, error: 'provisioning_unavailable' });
+        return;
+      }
+      const walletId = new URL(req.url ?? '/', 'http://x').searchParams.get('walletId');
+      if (!walletId) {
+        json(res, 400, { ok: false, error: 'walletId query param required' });
+        return;
+      }
+      const w = wallets.get(walletId);
+      if (!w) {
+        json(res, 404, { ok: false, error: 'wallet_not_found' });
+        return;
+      }
+      const attempt = provisioning.getActiveAttempt(walletId) ?? provisioning.getConfirmedAttempt(walletId);
+      json(res, 200, {
+        ok: true,
+        walletId,
+        deploymentStatus: w.deploymentStatus,
+        provisioning: deriveProvisioningState(w, attempt),
+        attempt: attempt
+          ? {
+              attemptId: attempt.attemptId,
+              state: attempt.state,
+              identityCredentialIndex: attempt.identityCredentialIndex,
+              recoveryIdentityCredentialIndex: attempt.recoveryIdentityCredentialIndex,
+              txHash: attempt.txHash,
+              failureReason: attempt.failureReason,
+              createdAt: attempt.createdAt,
+              updatedAt: attempt.updatedAt,
+            }
+          : null,
+      });
       return;
     }
 
@@ -1188,7 +1250,7 @@ function createApiHandler(deps: PairingServerDeps) {
       // build it now (the registry also builds lazily on first use).
       const provisionedPairing = store.findPaired(agentId, config.network);
       if (provisionedPairing) deps.agentWallet?.onSessionWalletReady?.(provisionedPairing.id);
-      json(res, 200, { ok: true, created: result.created, wallet: serialiseWallet(result.wallet) });
+      json(res, 200, { ok: true, created: result.created, wallet: serialiseWallet(result.wallet, deps.provisioning) });
       return;
     }
 
@@ -1243,7 +1305,7 @@ function createApiHandler(deps: PairingServerDeps) {
         json(res, 400, { ok: false, error: 'unknown action' });
         return;
       }
-      json(res, r.ok ? 200 : 422, { ok: r.ok, error: r.ok ? undefined : r.reason, wallet: serialiseWallet(wallets.get(walletId)!) });
+      json(res, r.ok ? 200 : 422, { ok: r.ok, error: r.ok ? undefined : r.reason, wallet: serialiseWallet(wallets.get(walletId)!, deps.provisioning) });
       return;
     }
 
@@ -1501,8 +1563,54 @@ function accountBalanceMicroCcd(info: AccountInfo): string | null {
   return unwrap(amount);
 }
 
-/** Serialise a wallet record for the wire: BigInt → decimal string. */
-function serialiseWallet(w: import('./walletStore.js').WalletRecord) {
+/**
+ * Read the payment routing out of a live x402 challenge body, or null
+ * when the shape is unreadable. A null here is reported as
+ * `requirement_unreadable`, never patched up with a configured
+ * address: the requirement is the live source of payTo / amount /
+ * feePayer, and an unreadable one carries no routing fact at all.
+ */
+function readPaymentRequirement(challenge: unknown): { payTo: string; amountMicroCcd: string; feePayer: string | null } | null {
+  if (!challenge || typeof challenge !== 'object') return null;
+  const accepts = (challenge as Record<string, unknown>)['accepts'];
+  if (!Array.isArray(accepts) || accepts.length === 0) return null;
+  const first = accepts[0];
+  if (!first || typeof first !== 'object') return null;
+  const entry = first as Record<string, unknown>;
+  const payTo = entry['payTo'];
+  const amount = entry['amount'];
+  if (typeof payTo !== 'string' || payTo.length === 0) return null;
+  if (typeof amount !== 'string' || !/^\d+$/.test(amount)) return null;
+  const extra = entry['extra'];
+  const feePayer = extra && typeof extra === 'object' ? (extra as Record<string, unknown>)['feePayer'] : null;
+  return { payTo, amountMicroCcd: amount, feePayer: typeof feePayer === 'string' ? feePayer : null };
+}
+
+/** Serialise an owner-authorization record for the wire: no challenge id, no internals. */
+function serialiseOwnerAuthorization(r: OwnerAuthorizationRow) {
+  return {
+    walletAddress: r.walletAddress,
+    agentId: r.agentId,
+    network: r.network,
+    state: r.state,
+    authorizedAt: r.authorizedAt,
+    expiresAt: r.expiresAt,
+    scope: r.scope,
+  };
+}
+
+/**
+ * Serialise a wallet record for the wire: BigInt → decimal string.
+ *
+ * `deploymentStatus` is the wallet record's own credential-deployment
+ * state. `provisioning` is the derived effective state
+ * (`deriveProvisioningState` over the wallet record + the active or
+ * confirmed attempt): its `accountAddress` is non-null ONLY for
+ * `confirmed` or `payment_ready` — a `prepared` attempt's expected
+ * address is never presented as an account. When no provisioning
+ * store is wired the field is null ("not reported"), never a guess.
+ */
+function serialiseWallet(w: import('./walletStore.js').WalletRecord, provisioning?: ProvisioningStore) {
   return {
     walletId: w.walletId,
     agentId: w.agentId,
@@ -1513,6 +1621,13 @@ function serialiseWallet(w: import('./walletStore.js').WalletRecord) {
     signingPublicKeyHex: w.signingPublicKeyHex,
     status: w.status,
     fundingStatus: w.fundingStatus,
+    deploymentStatus: w.deploymentStatus,
+    provisioning: provisioning
+      ? deriveProvisioningState(
+          w,
+          provisioning.getActiveAttempt(w.walletId) ?? provisioning.getConfirmedAttempt(w.walletId),
+        )
+      : null,
     balanceMicroCcd: w.balanceMicroCcd,
     createdAt: w.createdAt,
     updatedAt: w.updatedAt,

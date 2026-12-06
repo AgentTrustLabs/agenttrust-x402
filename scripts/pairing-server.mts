@@ -110,7 +110,7 @@
 
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { existsSync, readFileSync } from 'node:fs';
-import { extname, join, normalize } from 'node:path';
+import { extname, dirname, join, normalize } from 'node:path';
 import { TESTNET } from '../src/core/types.js';
 import { createPersistentStores, resolveStateDbPath } from '../src/pairing/persistentStores.js';
 import { TESTNET_GENESIS_HASH, WalletSession } from '../src/pairing/walletSession.js';
@@ -137,6 +137,7 @@ import { A2ATaskStore } from '../src/a2a/taskStore.js';
 import { promptHidden } from '../src/pairing/ttyPrompt.js';
 import { GrpcAccountInfoProvider } from '../services/facilitator/src/grpcAccountInfoProvider.js';
 import { AgentRegistryMcp } from '../src/registry/mcpClient.js';
+import { ProvisioningStore, provisioningDbPath } from '../src/pairing/agentProvisioning.js';
 import { isLoopbackHost, isLoopbackPeerAddress } from '../services/facilitator/src/loopback.js';
 
 const HOST = process.env.AGENTTRUST_PAIRING_HOST ?? '127.0.0.1';
@@ -230,6 +231,13 @@ async function main(): Promise<void> {
   const stateDbPath = resolveStateDbPath(join(STATIC_ROOT, '..'));
   const stores = createPersistentStores(join(STATIC_ROOT, '..'));
   const store = stores.store;
+  // Provisioning attempt store (`provisioning.db` in the same state
+  // directory as the pairing state DB): the durable record of
+  // credential-deployment attempts the wallet serialisation derives
+  // its `provisioning` field from. Without it the wallet routes
+  // report `provisioning: null` ("not reported").
+  const provisioningStore = new ProvisioningStore({ path: provisioningDbPath(dirname(stateDbPath)) });
+  console.log(`  provisioning db: ${provisioningDbPath(dirname(stateDbPath))}`);
   // Durable A2A task store on the SAME state DB file the standalone A2A
   // server writes to (WAL + busy_timeout, mirroring the pairing stores):
   // the pairing server mounts the task read API on it, so a task written
@@ -409,6 +417,7 @@ async function main(): Promise<void> {
       permissions,
       a2aTasks,
       walletManager,
+      provisioning: provisioningStore,
       vault,
       skills,
       x402: { provider: x402Provider, client: x402Client },
@@ -448,6 +457,7 @@ async function main(): Promise<void> {
     // the process exits. Then close the durable stores.
     try { vault.lock(); } catch { /* best effort: the process is exiting */ }
     try { a2aTasks.close(); } catch { /* best effort */ }
+    try { provisioningStore.close(); } catch { /* best effort */ }
     try { stores.close(); } catch { /* best effort */ }
     server.close(() => process.exit(0));
   };
