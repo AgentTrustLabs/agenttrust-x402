@@ -26,6 +26,7 @@ import { PairingStore, verifyOwnership, type AgentIdentityVerification } from '.
 import type { SessionManager, SessionRecord } from './sessions.js';
 import { createWalletChallenge } from './agenticWallet.js';
 import { deriveProvisioningState, type ProvisioningStore } from './agentProvisioning.js';
+import { evaluateWalletLifecycle, type WalletLifecycleEvaluation } from './walletLifecycleStatus.js';
 import { microCcdToCcd } from '../payments/x402.js';
 import { OWNER_PRIMARY_WALLET } from '../core/walletRoles.js';
 import { WalletSkills } from './walletSkills.js';
@@ -172,6 +173,8 @@ export interface PairingServerDeps {
     isUnlocked(): boolean;
     unlock(passphrase: string): void;
     lock(): void;
+    /** Presence attestation for the lifecycle VAULT_STORED stage: true only when a sealed vault file exists for the wallet. Optional so lightweight test doubles keep working; without it the stage is reported unmet, never assumed. */
+    has?(walletId: string): boolean;
   };
   config: PairingServerConfig;
 }
@@ -1055,7 +1058,7 @@ function createApiHandler(deps: PairingServerDeps) {
         json(res, 400, { ok: false, error: 'owner query param required' });
         return;
       }
-      json(res, 200, { ok: true, network: config.network, wallets: wallets.listByOwner(owner).map((w) => serialiseWallet(w, deps.provisioning)) });
+      json(res, 200, { ok: true, network: config.network, wallets: wallets.listByOwner(owner).map((w) => serialiseWallet(w, deps.provisioning, deps.vault)) });
       return;
     }
 
@@ -1074,7 +1077,7 @@ function createApiHandler(deps: PairingServerDeps) {
         json(res, 404, { ok: false, error: 'wallet_not_found' });
         return;
       }
-      json(res, 200, { ok: true, wallet: serialiseWallet(w, deps.provisioning), events: wallets.events(walletId, 50) });
+      json(res, 200, { ok: true, wallet: serialiseWallet(w, deps.provisioning, deps.vault), events: wallets.events(walletId, 50) });
       return;
     }
 
@@ -1250,7 +1253,7 @@ function createApiHandler(deps: PairingServerDeps) {
       // build it now (the registry also builds lazily on first use).
       const provisionedPairing = store.findPaired(agentId, config.network);
       if (provisionedPairing) deps.agentWallet?.onSessionWalletReady?.(provisionedPairing.id);
-      json(res, 200, { ok: true, created: result.created, wallet: serialiseWallet(result.wallet, deps.provisioning) });
+      json(res, 200, { ok: true, created: result.created, wallet: serialiseWallet(result.wallet, deps.provisioning, deps.vault) });
       return;
     }
 
@@ -1305,7 +1308,7 @@ function createApiHandler(deps: PairingServerDeps) {
         json(res, 400, { ok: false, error: 'unknown action' });
         return;
       }
-      json(res, r.ok ? 200 : 422, { ok: r.ok, error: r.ok ? undefined : r.reason, wallet: serialiseWallet(wallets.get(walletId)!, deps.provisioning) });
+      json(res, r.ok ? 200 : 422, { ok: r.ok, error: r.ok ? undefined : r.reason, wallet: serialiseWallet(wallets.get(walletId)!, deps.provisioning, deps.vault) });
       return;
     }
 
@@ -1621,7 +1624,29 @@ function serialiseOwnerAuthorization(r: OwnerAuthorizationRow) {
  * "funding observation not reported". The live balance stays on
  * GET /api/wallet/balance (real `getAccountInfo` read).
  */
-function serialiseWallet(w: import('./walletStore.js').WalletRecord, provisioning?: ProvisioningStore) {
+function serialiseWallet(w: import('./walletStore.js').WalletRecord, provisioning?: ProvisioningStore, vault?: { has?(walletId: string): boolean }) {
+  const provisioningState = provisioning
+    ? deriveProvisioningState(
+        w,
+        provisioning.getActiveAttempt(w.walletId) ?? provisioning.getConfirmedAttempt(w.walletId),
+      )
+    : null;
+  // The six creation stages, evaluated from the record only: a provisioned
+  // wallet is never presented as transaction-ready on the strength of the
+  // keypair / vault record alone. `vaultKeyPresent` is an attestation from
+  // the vault store's presence check (no key material is read); when no
+  // vault handle is wired the stage is reported unmet, never assumed.
+  const lifecycle: WalletLifecycleEvaluation = evaluateWalletLifecycle({
+    signingPublicKeyHex: w.signingPublicKeyHex,
+    accountAddress: w.accountAddress,
+    status: w.status,
+    fundingStatus: w.fundingStatus,
+    deploymentStatus: w.deploymentStatus,
+    recoveryCredentialStatus: w.recoveryCredentialStatus,
+    provisioningState: provisioningState?.state ?? null,
+    balanceMicroCcd: null,
+    vaultKeyPresent: vault?.has?.(w.walletId) === true,
+  });
   return {
     walletId: w.walletId,
     agentId: w.agentId,
@@ -1633,12 +1658,9 @@ function serialiseWallet(w: import('./walletStore.js').WalletRecord, provisionin
     status: w.status,
     fundingStatus: w.fundingStatus,
     deploymentStatus: w.deploymentStatus,
-    provisioning: provisioning
-      ? deriveProvisioningState(
-          w,
-          provisioning.getActiveAttempt(w.walletId) ?? provisioning.getConfirmedAttempt(w.walletId),
-        )
-      : null,
+    recoveryCredentialStatus: w.recoveryCredentialStatus,
+    provisioning: provisioningState,
+    lifecycle: { stages: lifecycle.stages, ready: lifecycle.ready, firstUnmet: lifecycle.firstUnmet },
     createdAt: w.createdAt,
     updatedAt: w.updatedAt,
   };

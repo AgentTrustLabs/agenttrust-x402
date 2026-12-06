@@ -7021,6 +7021,7 @@
             <div class="runtime-pipeline-bar" style="margin-top:10px;">
               <div><span style="color:var(--text-muted)">ACCOUNT:</span> ${confirmedAddress ? '<code>' + escapeHtml(confirmedAddress) + '</code>' : (noAccountProven(w) ? 'No confirmed on-chain account yet' : 'No confirmed on-chain account reported')}</div>
               <div><span style="color:var(--text-muted)">FUNDING:</span> ${escapeHtml(w.fundingStatus)} · Balance: <span data-live-balance-for="${escapeHtml(w.walletId)}">Loading live balance…</span></div>
+              <div><span style="color:var(--text-muted)">LIFECYCLE:</span> ${w.lifecycle ? (w.lifecycle.ready ? 'TRANSACTION-READY' : 'first unmet: ' + escapeHtml(String(w.lifecycle.firstUnmet || 'unknown'))) : 'not reported'}</div>
               <div><span style="color:var(--text-muted)">SIGNING KEY:</span> <code>${escapeHtml(shortKeyHex(w.signingPublicKeyHex))}</code></div>
               <div><span style="color:var(--text-muted)">RECOVERY PUBLIC KEY:</span> <code>${escapeHtml(shortKeyHex(w.recoveryPublicKeyHex))}</code></div>
               <div><span style="color:var(--text-muted)">CREATED:</span> ${w.createdAt ? escapeHtml(new Date(w.createdAt).toLocaleString()) : 'not recorded'}</div>
@@ -11678,6 +11679,11 @@
     // need operator input and are reported as pending, never assumed.
     function createWalletStageSummary(w) {
       if (!w || typeof w !== 'object') return '';
+      if (w.lifecycle && Array.isArray(w.lifecycle.stages) && w.lifecycle.stages.length) {
+        const parts = w.lifecycle.stages.map((s) => String(s.id) + ': ' + (s.met ? 'met' : 'pending'));
+        const tail = w.lifecycle.ready ? 'transaction-ready' : ('first unmet: ' + String(w.lifecycle.firstUnmet || 'unknown'));
+        return '<div style="margin-top:8px;font-size:12.5px;color:var(--text-secondary);">Wallet stages: ' + escapeHtml(parts.join(' · ')) + ' · ' + escapeHtml(tail) + '.</div>';
+      }
       const key = typeof w.signingPublicKeyHex === 'string' && w.signingPublicKeyHex ? 'signing key generated' : 'signing key not reported';
       const vault = w.walletId ? 'vault record created' : 'vault record not reported';
       const account = confirmedAccountAddress(w);
