@@ -7913,11 +7913,200 @@
     }
     renderCategoryChips();
 
+    // Build the A2A JSON-RPC message/send payload for one external
+    // agent. Only message/send is ever proxied (the server refuses any
+    // other method), and the message is the operator's text, nothing
+    // else — no local registry fact rides along.
+    function buildExternalMessageSendPayload(tokenId, text) {
+      const stamp = Date.now().toString(36);
+      return {
+        jsonrpc: '2.0',
+        id: 'ext-' + tokenId + '-' + stamp,
+        method: 'message/send',
+        params: {
+          message: {
+            messageId: 'msg-' + stamp,
+            role: 'user',
+            parts: [{ kind: 'text', text: String(text) }],
+          },
+        },
+      };
+    }
+
+    // Extract the payment requirement from an upstream 402 body (x402
+    // challenge shape: accepts[0] with payTo and maxAmountRequired).
+    // Returns null when the body carries no usable accept entry — the
+    // caller then shows the raw challenge instead of inventing a payTo.
+    function parseExternalA2aChallenge(body) {
+      if (!body || typeof body !== 'object' || Array.isArray(body)) return null;
+      const accepts = body.accepts;
+      if (!Array.isArray(accepts) || !accepts.length) return null;
+      const first = accepts[0];
+      if (!first || typeof first !== 'object' || Array.isArray(first)) return null;
+      const payTo = typeof first.payTo === 'string' && first.payTo ? first.payTo : null;
+      const amount = typeof first.maxAmountRequired === 'string' && first.maxAmountRequired
+        ? first.maxAmountRequired
+        : (typeof first.amount === 'string' && first.amount ? first.amount : null);
+      if (!payTo || !amount) return null;
+      return {
+        payTo,
+        amount,
+        asset: typeof first.asset === 'string' ? first.asset : null,
+        network: typeof first.network === 'string' ? first.network : null,
+        scheme: typeof first.scheme === 'string' ? first.scheme : null,
+        description: typeof first.description === 'string' ? first.description : null,
+      };
+    }
+
+    // Detail view for one external agent: skills and endpoint from the
+    // verified record plus the full card when it could be fetched, and
+    // the message/send form that goes through the same-origin proxy.
+    function externalAgentDetailHtml(agent, card) {
+      const vInfo = getServiceVerificationBadge(externalAgentToDiscoveryCard(agent));
+      const cardSkills = card && Array.isArray(card.skills) ? card.skills : [];
+      const skills = cardSkills.length
+        ? cardSkills
+        : (Array.isArray(agent.skills) ? agent.skills.map(id => ({ id: String(id), name: String(id), description: '' })) : []);
+      const skillsHtml = skills.length
+        ? '<ul style="font-size:13px;color:var(--text-secondary);margin:8px 0 0;padding-left:18px;">' + skills.map(s => '<li><strong style="color:var(--text-primary);">' + escapeHtml(s.name || s.id) + '</strong>' + (s.id && s.name !== s.id ? ' <code>' + escapeHtml(s.id) + '</code>' : '') + (s.description ? ' — ' + escapeHtml(s.description) : '') + '</li>').join('') + '</ul>'
+        : '<p style="font-size:13px;color:var(--text-secondary);margin-top:8px;">No skills listed.</p>';
+      return `
+        <div class="card-header">
+          <div class="section-title-group">
+            <span class="card-title">${escapeHtml(card && card.name ? card.name : agent.name)} — External Agent</span>
+            ${vInfo.badgeHtml}
+          </div>
+        </div>
+        <p style="font-size:13px;color:var(--text-secondary)">${escapeHtml(card && card.description ? card.description : agent.description)}</p>
+        <div class="inspector-grid" style="margin-top:8px;">
+          <div class="inspector-field">
+            <span class="inspector-label">Token</span>
+            <span class="inspector-val">#${escapeHtml(String(agent.tokenId))}</span>
+          </div>
+          <div class="inspector-field">
+            <span class="inspector-label">Owner</span>
+            <span class="inspector-val"><code title="${escapeHtml(agent.ownerAccount)}">${escapeHtml(middleTruncate(agent.ownerAccount, 8, 6))}</code></span>
+          </div>
+          <div class="inspector-field">
+            <span class="inspector-label">A2A Endpoint</span>
+            <span class="inspector-val"><code>${escapeHtml(agent.endpoint)}</code></span>
+          </div>
+          <div class="inspector-field">
+            <span class="inspector-label">x402</span>
+            <span class="inspector-val">${agent.x402Support ? 'supported — paid skills sit behind an x402 challenge' : 'not declared by this agent'}</span>
+          </div>
+          <div class="inspector-field">
+            <span class="inspector-label">Agent Card URI</span>
+            <span class="inspector-val"><code>${escapeHtml(agent.agentUri)}</code></span>
+          </div>
+        </div>
+        <div style="margin-top:12px;">
+          <span class="eyebrow-label">SKILLS</span>
+          ${skillsHtml}
+          ${card ? '' : '<p style="font-size:12.5px;color:var(--text-secondary);margin-top:8px;">Full card unavailable — showing the verified registry record only.</p>'}
+        </div>
+        <div style="margin-top:12px;padding-top:12px;border-top:1px solid var(--border-hairline);">
+          <span class="eyebrow-label">SEND A MESSAGE — A2A message/send</span>
+          <p style="font-size:12.5px;color:var(--text-secondary);margin-top:4px;">Sent through the same-origin proxy — the browser never calls the agent directly. A paid skill answers 402 first; the payment requirement below comes from that challenge, never from the local registry.</p>
+          <div style="display:flex;gap:8px;margin-top:8px;flex-wrap:wrap;">
+            <input type="text" id="external-a2a-message-input" placeholder="Message for ${escapeHtml(agent.name)}…" style="flex:1;min-width:200px;" />
+            <button type="button" class="btn-sm-accent" id="external-a2a-send-btn">Send</button>
+          </div>
+          <div id="external-a2a-result" role="status" aria-live="polite" style="font-size:12.5px;color:var(--text-secondary);padding-top:8px;"></div>
+        </div>
+      `;
+    }
+
+    // External-agent detail: record from the cached on-chain discovery
+    // list, full card from the per-token card route, send via the
+    // same-origin A2A proxy. A 402 shows the x402 requirement from the
+    // challenge; anything else is shown as the upstream answer it is.
+    async function renderExternalAgentDetailInspector(tokenId, panel) {
+      panel.innerHTML = '<p style="padding:16px;font-size:13px;color:var(--text-secondary);">Loading external agent from the on-chain discovery list…</p>';
+      let agents;
+      try {
+        agents = await fetchExternalAgents();
+      } catch (err) {
+        panel.innerHTML = `<p style="padding:16px;font-size:13px;color:var(--text-secondary);">External agent discovery unavailable — ${escapeHtml(errText(err))} No external agent data shown.</p>`;
+        return;
+      }
+      const agent = agents.find(a => String(a.tokenId) === String(tokenId));
+      if (!agent) {
+        panel.innerHTML = `<p style="padding:16px;font-size:13px;color:var(--text-secondary);">No external agent #${escapeHtml(String(tokenId))} in the verified on-chain list.</p>`;
+        return;
+      }
+      let card = null;
+      try {
+        const res = await apiJsonTimeout('/api/agent/card?tokenId=' + encodeURIComponent(String(agent.tokenId)), undefined, 10000);
+        if (res.status === 200 && res.body && res.body.ok && res.body.card) card = res.body.card;
+      } catch { /* record-only view below */ }
+      panel.innerHTML = externalAgentDetailHtml(agent, card);
+      const input = document.getElementById('external-a2a-message-input');
+      const sendBtn = document.getElementById('external-a2a-send-btn');
+      const resultEl = document.getElementById('external-a2a-result');
+      if (!sendBtn || !input || !resultEl) return;
+      const send = async () => {
+        const text = input.value.trim();
+        if (!text) { resultEl.textContent = 'Type a message first.'; return; }
+        sendBtn.disabled = true;
+        resultEl.textContent = 'Sending via the same-origin proxy…';
+        let res;
+        try {
+          res = await apiJsonTimeout('/api/a2a/external', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ tokenId: agent.tokenId, payload: buildExternalMessageSendPayload(agent.tokenId, text) }),
+          }, 15000);
+        } catch (err) {
+          resultEl.innerHTML = 'Send failed — ' + escapeHtml(errText(err));
+          sendBtn.disabled = false;
+          return;
+        }
+        sendBtn.disabled = false;
+        if (!res.body || res.body.ok !== true) {
+          resultEl.innerHTML = 'Send failed — ' + escapeHtml(res.body && res.body.error ? String(res.body.error) + (res.body.reason ? ': ' + String(res.body.reason) : '') : 'proxy_http_' + res.status);
+          return;
+        }
+        const upstreamStatus = res.body.status;
+        const upstreamBody = res.body.body;
+        if (upstreamStatus === 402) {
+          const challenge = parseExternalA2aChallenge(upstreamBody);
+          if (challenge) {
+            resultEl.innerHTML = '<p><span class="badge-pending">PAYMENT REQUIRED</span></p>'
+              + '<p style="margin-top:8px;">This skill requires an x402 payment before it answers. The requirement comes from the agent\u2019s own 402 challenge — not from the local registry.</p>'
+              + '<div class="inspector-grid" style="margin-top:8px;">'
+              + '<div class="inspector-field"><span class="inspector-label">Pay to</span><span class="inspector-val"><code title="' + escapeHtml(challenge.payTo) + '">' + escapeHtml(middleTruncate(challenge.payTo, 8, 6)) + '</code></span></div>'
+              + '<div class="inspector-field"><span class="inspector-label">Amount</span><span class="inspector-val">' + escapeHtml(challenge.amount) + (challenge.asset ? ' ' + escapeHtml(challenge.asset) : '') + '</span></div>'
+              + (challenge.network ? '<div class="inspector-field"><span class="inspector-label">Network</span><span class="inspector-val">' + escapeHtml(challenge.network) + '</span></div>' : '')
+              + '</div>'
+              + '<p style="margin-top:8px;">No payment was attempted. Paying this requirement is not wired yet — the checkout only serves registry services.</p>';
+          } else {
+            resultEl.innerHTML = '<p><span class="badge-pending">PAYMENT REQUIRED</span></p><p style="margin-top:8px;">The agent answered 402, but the challenge carries no usable payment requirement. No payment was attempted.</p><pre style="font-size:11.5px;white-space:pre-wrap;word-break:break-word;">' + escapeHtml(JSON.stringify(upstreamBody, null, 2)) + '</pre>';
+          }
+          return;
+        }
+        if (upstreamStatus >= 200 && upstreamStatus < 300) {
+          resultEl.innerHTML = '<p><span class="badge-live">DELIVERED</span></p><pre style="font-size:11.5px;white-space:pre-wrap;word-break:break-word;">' + escapeHtml(JSON.stringify(upstreamBody, null, 2)) + '</pre>';
+          return;
+        }
+        resultEl.innerHTML = 'The agent answered HTTP ' + escapeHtml(String(upstreamStatus)) + ' — ' + escapeHtml(JSON.stringify(upstreamBody));
+      };
+      sendBtn.addEventListener('click', () => { void send(); });
+      input.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); void send(); } });
+    }
+
     // The detail inspector shows the LIVE 402 challenge (fetched from
     // GET /protected when a service is selected) — never a static example.
     async function renderServiceDetailInspector(serviceId) {
       const panel = document.getElementById('discover-detail-panel');
       if (!panel) return;
+      // External agents have their own detail: the registry list never
+      // contains them, so an ext- id must not fall through to the first
+      // registry service.
+      if (serviceId && serviceId.startsWith('ext-')) {
+        await renderExternalAgentDetailInspector(serviceId.slice(4), panel);
+        return;
+      }
       panel.innerHTML = '<p style="padding:16px;font-size:13px;color:var(--text-secondary);">Loading service from the live registry…</p>';
       let services;
       try {

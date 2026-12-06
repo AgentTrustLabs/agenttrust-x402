@@ -1091,6 +1091,215 @@ export async function fetchCardBytes(
   }
 }
 
+// ─── Pinned JSON POST (A2A message/send to an external agent) ────────────
+
+/** Largest A2A response the proxy buffers. */
+export const MAX_A2A_RESPONSE_BYTES = 256 * 1024;
+/** Default deadline for one proxied A2A round trip. */
+export const DEFAULT_A2A_TIMEOUT_MS = 10_000;
+
+export interface PostJsonResult {
+  /** True when an HTTP response arrived (any status, including 402). */
+  ok: boolean;
+  status: number;
+  /** Parsed JSON body, or null when the body is not JSON. */
+  body: unknown;
+  rawText: string | null;
+  error: string | null;
+  failure: 'none' | 'permanent' | 'transient';
+}
+
+/**
+ * POST a JSON body to a public `https:` endpoint over the pinned
+ * transport — the same destination validation and DNS pinning as
+ * {@link httpGetPinned}, but for a request with a body. Only `https:`
+ * is accepted (an A2A endpoint is never plain HTTP); redirects are
+ * never followed; the response is capped at `maxBytes` while streaming
+ * and parsed as JSON. A 402 is a successful transport result — the
+ * caller reads the payment challenge from `body` — while a refused
+ * destination, a timeout, or an oversized body is `ok: false`.
+ *
+ * `fetchImpl` replaces the socket layer (tests, fixtures). The URL
+ * check still runs first, so an injected fetch can never smuggle a
+ * loopback or private destination past validation.
+ */
+export async function postJsonPinned(
+  rawUrl: string,
+  bodyText: string,
+  opts: {
+    timeoutMs?: number;
+    maxBytes?: number;
+    lookup?: (hostname: string) => Promise<{ address: string; family: number }[]>;
+    ca?: string | Buffer | (string | Buffer)[];
+    /**
+     * Allow loopback/private destinations. Test-only: the route never
+     * passes this, so production can only reach public hosts.
+     */
+    allowPrivateHosts?: boolean;
+    fetchImpl?: (
+      url: string,
+      init: { method: string; headers: Record<string, string>; body: string },
+    ) => Promise<{ ok: boolean; status: number; text(): Promise<string> }>;
+  } = {},
+): Promise<PostJsonResult> {
+  const timeoutMs = opts.timeoutMs ?? DEFAULT_A2A_TIMEOUT_MS;
+  const maxBytes = opts.maxBytes ?? MAX_A2A_RESPONSE_BYTES;
+
+  const uri = checkAgentUri(rawUrl);
+  if (!uri.ok) {
+    return { ok: false, status: 0, body: null, rawText: null, error: uri.reason, failure: 'permanent' };
+  }
+  const url = new URL(uri.url);
+  if (url.protocol !== 'https:') {
+    return { ok: false, status: 0, body: null, rawText: null, error: 'endpoint must be https', failure: 'permanent' };
+  }
+
+  const parseBody = (status: number, text: string): PostJsonResult => {
+    let parsed: unknown = null;
+    try {
+      parsed = JSON.parse(text);
+    } catch {
+      return { ok: false, status, body: null, rawText: text, error: 'response is not JSON', failure: 'permanent' };
+    }
+    return { ok: true, status, body: parsed, rawText: text, error: null, failure: 'none' };
+  };
+
+  if (opts.fetchImpl) {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const res = await Promise.race([
+        opts.fetchImpl(url.toString(), {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', 'content-length': String(Buffer.byteLength(bodyText)) },
+          body: bodyText,
+        }),
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(() => reject(new Error(`A2A POST exceeded ${timeoutMs}ms`)), timeoutMs);
+        }),
+      ]);
+      const text = await res.text();
+      if (text.length > maxBytes) {
+        return { ok: false, status: res.status, body: null, rawText: null, error: `body ${text.length} bytes exceeds the ${maxBytes}-byte limit`, failure: 'permanent' };
+      }
+      return parseBody(res.status, text);
+    } catch (e) {
+      return { ok: false, status: 0, body: null, rawText: null, error: (e as Error).message, failure: 'transient' };
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  }
+
+  const deadlineAt = Date.now() + timeoutMs;
+  const remaining = () => Math.max(1, deadlineAt - Date.now());
+  let dnsTimer: ReturnType<typeof setTimeout> | undefined;
+  let dest: Awaited<ReturnType<typeof resolveCardDestination>>;
+  try {
+    dest = await Promise.race([
+      resolveCardDestination(rawUrl, opts.lookup ?? defaultLookup, {
+        ...(opts.allowPrivateHosts ? { allowPrivateHosts: true } : {}),
+      }),
+      new Promise<never>((_, reject) => {
+        dnsTimer = setTimeout(
+          () => reject(new Error(`A2A POST exceeded ${timeoutMs}ms during DNS resolution`)),
+          remaining(),
+        );
+      }),
+    ]);
+  } catch (e) {
+    return { ok: false, status: 0, body: null, rawText: null, error: (e as Error).message, failure: 'transient' };
+  } finally {
+    if (dnsTimer) clearTimeout(dnsTimer);
+  }
+  if (Date.now() >= deadlineAt) {
+    return { ok: false, status: 0, body: null, rawText: null, error: `A2A POST exceeded ${timeoutMs}ms before connecting`, failure: 'transient' };
+  }
+  if (!dest.ok) {
+    return { ok: false, status: 0, body: null, rawText: null, error: dest.reason, failure: dest.failure };
+  }
+
+  const { url: destUrl, addresses } = dest;
+  const pinned = addresses[0]!;
+  const port = destUrl.port ? Number(destUrl.port) : 443;
+
+  return await new Promise<PostJsonResult>(resolve => {
+    let settled = false;
+    const finish = (r: PostJsonResult) => {
+      if (settled) return;
+      settled = true;
+      resolve(r);
+    };
+
+    let req!: httpMod.ClientRequest;
+    const onResponse = (res: httpMod.IncomingMessage) => {
+      const status = res.statusCode ?? 0;
+      const declared = Number(res.headers['content-length'] ?? NaN);
+      if (Number.isFinite(declared) && declared > maxBytes) {
+        res.destroy();
+        req.destroy();
+        finish({ ok: false, status, body: null, rawText: null, error: `declared body ${declared} bytes exceeds the ${maxBytes}-byte limit`, failure: 'permanent' });
+        return;
+      }
+      const chunks: Buffer[] = [];
+      let total = 0;
+      let aborted = false;
+      res.on('data', (c: Buffer) => {
+        if (aborted) return;
+        total += c.length;
+        if (total > maxBytes) {
+          aborted = true;
+          res.destroy();
+          req.destroy();
+          finish({ ok: false, status, body: null, rawText: null, error: `body ${total} bytes exceeds the ${maxBytes}-byte limit`, failure: 'permanent' });
+          return;
+        }
+        chunks.push(c);
+      });
+      res.on('end', () => {
+        if (aborted) return;
+        finish(parseBody(status, Buffer.concat(chunks).toString('utf8')));
+      });
+      res.on('error', (e: Error) => {
+        if (aborted) return;
+        finish({ ok: false, status, body: null, rawText: null, error: e.message, failure: 'transient' });
+      });
+    };
+
+    req = httpsMod.request(
+      {
+        protocol: 'https:',
+        host: destUrl.hostname,
+        port,
+        path: `${destUrl.pathname}${destUrl.search}`,
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'content-length': String(Buffer.byteLength(bodyText)), connection: 'keep-alive' },
+        servername: destUrl.hostname,
+        ...(opts.ca !== undefined ? { ca: opts.ca } : {}),
+        lookup: (_hostname: string, options: { all?: boolean } | undefined, cb: Function) => {
+          if (options?.all) (cb as any)(null, addresses.map(a => ({ address: a.address, family: a.family })));
+          else (cb as any)(null, pinned.address, pinned.family);
+        },
+        agent: false,
+      },
+      onResponse,
+    );
+
+    req.on('error', (e: Error) => {
+      const code = (e as NodeJS.ErrnoException).code;
+      finish({ ok: false, status: 0, body: null, rawText: null, error: code ? `${code}: ${e.message}` : e.message, failure: 'transient' });
+    });
+    req.setTimeout(remaining(), () => {
+      req.destroy(new Error(`A2A POST aborted after ${timeoutMs}ms`));
+    });
+    const deadlineTimer = setTimeout(() => {
+      req.destroy(new Error(`A2A POST aborted after ${timeoutMs}ms (deadline)`));
+    }, remaining());
+    deadlineTimer.unref?.();
+    req.on('close', () => clearTimeout(deadlineTimer));
+
+    req.end(bodyText);
+  });
+}
+
 // ─── Card validation ──────────────────────────────────────────────────────
 
 export const BADGE_EXTENSION_URI = 'https://docs.concordium.com/a2a-extensions/concordium-badge/v1';

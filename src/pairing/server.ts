@@ -25,8 +25,10 @@ import { AccountAddress } from '@concordium/web-sdk';
 import { PairingStore, verifyOwnership, type AgentIdentityVerification } from './pairing.js';
 import type { SessionManager, SessionRecord } from './sessions.js';
 import { createWalletChallenge } from './agenticWallet.js';
+import { deriveProvisioningState, type ProvisioningStore } from './agentProvisioning.js';
+import { validateCard, postJsonPinned, type PostJsonResult } from '../verify/crossAgent.js';
 import { microCcdToCcd } from '../payments/x402.js';
-import { OWNER_PRIMARY_WALLET } from '../core/walletRoles.js';
+import { OWNER_PRIMARY_WALLET, agreedPayToProblem } from '../core/walletRoles.js';
 import { WalletSkills } from './walletSkills.js';
 import { WalletSession } from './walletSession.js';
 import type { ConcordiumWalletProvider } from './walletConnector.js';
@@ -74,6 +76,56 @@ export interface PairingServerDeps {
   getAccountInfo: (address: string) => Promise<AccountInfo | null>;
   /** CIS-8004 identity + Agent Card verification. */
   verifyAgentIdentity: (agentId: string, network: string) => Promise<AgentIdentityVerification>;
+  /**
+   * Resolve the provisioning authorizer (registry owner) for one
+   * agent token id. The production launcher wires the registry
+   * resolver; when absent, GET /api/config answers a non-default
+   * `agentId` with a null authorizer (fail closed) instead of
+   * reporting the default agent's authorizer for another token.
+   */
+  resolveProvisioningAuthorizer?: (agentId: string) => Promise<string | null>;
+  /**
+   * Registry owner resolution for one agent (the same `agent_of`
+   * record the identity verifier checks). Optional; when absent,
+   * GET /api/agent fails closed with `discovery_unavailable`. The
+   * launcher wires it from the registry client; tests inject a
+   * fixture. It never returns a guessed owner: an unreachable
+   * registry, a missing record, or a non-active record is
+   * `{ ok: false, reason }`.
+   */
+  resolveAgentOwner?: (
+    agentId: string,
+    network: string,
+  ) => Promise<
+    | { ok: true; ownerAccount: string; agentWallet: string | null; status: string | null; metadataHashHex: string | null; agentUri: string | null }
+    | { ok: false; reason: string }
+  >;
+  /**
+   * Fetch the registered Agent Card bytes for one agent URI, over the
+   * pinned transport (no loopback/private hosts, size-capped, timed
+   * out). Optional; when absent, GET /api/agent/card fails closed.
+   * The launcher wires it from fetchCardBytes; tests inject a fixture.
+   * The URI is always the one the registry names for the token — the
+   * client never supplies a URL, so this is not an open fetch proxy.
+   */
+  fetchRegisteredCard?: (
+    agentUri: string,
+  ) => Promise<
+    | { ok: true; rawText: string }
+    | { ok: false; reason: string }
+  >;
+  /**
+   * Transport for one proxied A2A JSON-RPC POST to an external agent.
+   * Optional; when absent the route uses the pinned transport
+   * (postJsonPinned) directly. Tests inject a stub or the real
+   * transport bound with test options. The endpoint is always
+   * resolved server-side from the registry — the client never
+   * supplies a URL.
+   */
+  postExternalMessage?: (
+    endpoint: string,
+    payloadText: string,
+  ) => Promise<PostJsonResult>;
   /** Permission manager. Optional; when absent, permission routes fail closed. */
   permissions?: import('./permissions.js').PermissionManager;
   /** Agentic wallet manager. Optional; when absent, wallet routes fail closed. */
@@ -288,6 +340,22 @@ export function createPairingHandler(
   };
 }
 
+function readPaymentRequirement(challenge: unknown): { payTo: string; amountMicroCcd: string; feePayer: string | null } | null {
+  if (!challenge || typeof challenge !== 'object') return null;
+  const accepts = (challenge as Record<string, unknown>)['accepts'];
+  if (!Array.isArray(accepts) || accepts.length === 0) return null;
+  const first = accepts[0];
+  if (!first || typeof first !== 'object') return null;
+  const entry = first as Record<string, unknown>;
+  const payTo = entry['payTo'];
+  const amount = entry['amount'];
+  if (typeof payTo !== 'string' || payTo.length === 0) return null;
+  if (typeof amount !== 'string' || !/^\d+$/.test(amount)) return null;
+  const extra = entry['extra'];
+  const feePayer = extra && typeof extra === 'object' ? (extra as Record<string, unknown>)['feePayer'] : null;
+  return { payTo, amountMicroCcd: amount, feePayer: typeof feePayer === 'string' ? feePayer : null };
+}
+
 function createApiHandler(deps: PairingServerDeps) {
   const { store, session, config } = deps;
   // A2A durable-task read API, mounted on the same store the A2A server
@@ -392,6 +460,331 @@ function createApiHandler(deps: PairingServerDeps) {
       return;
     }
 
+    // ── Agent discovery (read-only) ──────────────────────────────────
+    // Resolve the configured default agent from verified sources and
+    // report every identity fact with its source. No configured value
+    // is ever presented as verified, and no mismatch is silently
+    // papered over with a fallback wallet:
+    //   registry  → owner account, agent wallet, record status
+    //               (CIS-8004 `agent_of`, via resolveAgentOwner)
+    //   wallet DB → provisioned sender account, status, funding
+    //               (agent_wallets via walletManager.findByAgent)
+    //   state DB  → pairing state for (agent, network)
+    //   x402      → live payment requirement (payTo / amount / feePayer)
+    // A registry that cannot be read is a 502 with the reason, never a
+    // served guess; a missing or ambiguous wallet record is reported
+    // as null with its reason, never resolved to another wallet. The
+    // paid-readiness flag mirrors the A2A server's own gate: a wallet
+    // record exists for the REGISTRY owner (not merely for the agent)
+    // and the configured payTo is the agreed recipient.
+    if (method === 'GET' && url === '/api/agent') {
+      const agentId = config.defaultAgentId;
+      const network = config.network;
+      const resolveOwner = deps.resolveAgentOwner;
+      if (!resolveOwner) {
+        json(res, 503, { ok: false, error: 'discovery_unavailable' });
+        return;
+      }
+      let resolution: Awaited<ReturnType<typeof resolveOwner>>;
+      try {
+        resolution = await resolveOwner(agentId, network);
+      } catch (e) {
+        json(res, 502, { ok: false, error: 'registry_unavailable', reason: (e as Error)?.message ?? 'registry lookup failed' });
+        return;
+      }
+      if (!resolution.ok) {
+        json(res, 502, { ok: false, error: 'registry_unavailable', reason: resolution.reason });
+        return;
+      }
+      const operatorGrantor = config.ownerPrimaryAccount ?? null;
+      let wallet: import('./walletStore.js').WalletRecord | null = null;
+      let walletReason: string | null = null;
+      if (!deps.walletManager) {
+        walletReason = 'wallet_manager_unavailable';
+      } else {
+        const found = deps.walletManager.findByAgent(agentId, network);
+        if (found.ok) wallet = found.wallet;
+        else walletReason = found.reason;
+      }
+      const paired = store.findPaired(agentId, network) ?? null;
+      let payment: { payTo: string; amountMicroCcd: string; feePayer: string | null } | null = null;
+      let paymentReason: string | null = null;
+      if (!deps.x402) {
+        paymentReason = 'x402_unavailable';
+      } else {
+        payment = readPaymentRequirement(deps.x402.provider.challenge());
+        if (!payment) paymentReason = 'requirement_unreadable';
+      }
+      const walletForRegistryOwner = wallet !== null && wallet.ownerWalletAddress === resolution.ownerAccount;
+      const payToAgreed = payment !== null && agreedPayToProblem(payment.payTo) === null;
+      const mismatches: string[] = [];
+      if (!wallet) mismatches.push(`no wallet record for agent ${agentId} (${walletReason ?? 'unknown'})`);
+      else if (!walletForRegistryOwner) mismatches.push(`wallet record for agent ${agentId} is keyed to grantor ${wallet.ownerWalletAddress}, not registry owner ${resolution.ownerAccount} — paid skills stay disabled on the A2A server`);
+      if (!payment) mismatches.push(`no payment requirement (${paymentReason ?? 'unknown'})`);
+      else if (!payToAgreed) mismatches.push(`payment payTo ${payment.payTo} is not the agreed provider recipient`);
+      if (operatorGrantor === null) mismatches.push('operator grantor is not configured (AGENTTRUST_OWNER_PRIMARY_ACCOUNT is empty) — the grantor for this agent is unknown');
+      json(res, 200, {
+        ok: true,
+        agentId,
+        network,
+        sources: {
+          agentId: 'server config (AGENTTRUST_PAIRING_AGENT_ID, default 1004)',
+          registry: 'registry agent_of (CIS-8004) via resolveAgentOwner',
+          wallet: 'wallets.db agent_wallets via walletManager.findByAgent',
+          pairing: 'state DB pairings via store.findPaired',
+          payment: 'live x402 requirement via provider.challenge()',
+        },
+        registry: { ownerAccount: resolution.ownerAccount, agentWallet: resolution.agentWallet, status: resolution.status },
+        wallet: wallet
+          ? {
+              walletId: wallet.walletId,
+              accountAddress: wallet.accountAddress,
+              status: wallet.status,
+              fundingStatus: wallet.fundingStatus,
+              ownerWalletAddress: wallet.ownerWalletAddress,
+            }
+          : null,
+        walletReason,
+        walletForRegistryOwner,
+        pairing: paired ? { pairingId: paired.id, state: paired.state, walletAddress: paired.walletAddress } : null,
+        payment,
+        paymentReason,
+        roles: {
+          owner: resolution.ownerAccount,
+          operatorGrantor,
+          sender: wallet?.accountAddress ?? null,
+          sponsorFeePayer: payment?.feePayer ?? null,
+          payTo: payment?.payTo ?? null,
+        },
+        paidReady: walletForRegistryOwner && payToAgreed,
+        mismatches,
+      });
+      return;
+    }
+
+    // ── Per-token agent identity (read-only) ────────────────────────
+    // GET /api/agent/identity?tokenId=<id> — the `agent_of` record for
+    // one token: registry owner, agent wallet, record status, the
+    // on-chain metadata hash, and the registered card URI. The
+    // identity page renders from this, never from a hardcoded token.
+    // Fail-closed like /api/agent: 503 with no resolver, 400 for a bad
+    // token id, 502 when the registry cannot be read.
+    if (method === 'GET' && url === '/api/agent/identity') {
+      const resolveOwner = deps.resolveAgentOwner;
+      if (!resolveOwner) {
+        json(res, 503, { ok: false, error: 'discovery_unavailable' });
+        return;
+      }
+      const params = new URL(req.url ?? '/', 'http://x').searchParams;
+      const tokenIdRaw = params.get('tokenId') ?? '';
+      const tokenId = Number(tokenIdRaw);
+      if (!/^[1-9]\d*$/.test(tokenIdRaw) || !Number.isSafeInteger(tokenId) || tokenId < 1 || tokenId > 0xffffffff) {
+        json(res, 400, { ok: false, error: 'invalid_token_id' });
+        return;
+      }
+      let resolution: Awaited<ReturnType<typeof resolveOwner>>;
+      try {
+        resolution = await resolveOwner(String(tokenId), config.network);
+      } catch (e) {
+        json(res, 502, { ok: false, error: 'registry_unavailable', reason: (e as Error)?.message ?? 'registry lookup failed' });
+        return;
+      }
+      if (!resolution.ok) {
+        json(res, 502, { ok: false, error: 'registry_unavailable', reason: resolution.reason });
+        return;
+      }
+      json(res, 200, {
+        ok: true,
+        tokenId,
+        ownerAccount: resolution.ownerAccount,
+        agentWallet: resolution.agentWallet,
+        status: resolution.status,
+        metadataHashHex: resolution.metadataHashHex,
+        agentUri: resolution.agentUri,
+      });
+      return;
+    }
+
+    // ── Per-token registered card (read-only) ─────────────────────────
+    // GET /api/agent/card?tokenId=<id> — the Agent Card bytes for one
+    // token, fetched server-side from the card URI the registry names
+    // for that token, over the pinned transport. The browser cannot
+    // fetch a foreign card host directly (no CORS), and the client
+    // never supplies a URL here, so this is not an open fetch proxy:
+    // the only fetchable URI is the registry's own `agent_uri`. The
+    // card is validated (required A2A fields) before it is returned;
+    // the caller hashes `rawText` against the metadata hash from
+    // GET /api/agent/identity. 503 with no resolver or no card fetch,
+    // 400 for a bad token id, 502 when the registry or the card host
+    // cannot be read, or the served bytes are not a valid card.
+    if (method === 'GET' && url === '/api/agent/card') {
+      const resolveOwner = deps.resolveAgentOwner;
+      const fetchCard = deps.fetchRegisteredCard;
+      if (!resolveOwner || !fetchCard) {
+        json(res, 503, { ok: false, error: 'discovery_unavailable' });
+        return;
+      }
+      const params = new URL(req.url ?? '/', 'http://x').searchParams;
+      const tokenIdRaw = params.get('tokenId') ?? '';
+      const tokenId = Number(tokenIdRaw);
+      if (!/^[1-9]\d*$/.test(tokenIdRaw) || !Number.isSafeInteger(tokenId) || tokenId < 1 || tokenId > 0xffffffff) {
+        json(res, 400, { ok: false, error: 'invalid_token_id' });
+        return;
+      }
+      let resolution: Awaited<ReturnType<typeof resolveOwner>>;
+      try {
+        resolution = await resolveOwner(String(tokenId), config.network);
+      } catch (e) {
+        json(res, 502, { ok: false, error: 'registry_unavailable', reason: (e as Error)?.message ?? 'registry lookup failed' });
+        return;
+      }
+      if (!resolution.ok) {
+        json(res, 502, { ok: false, error: 'registry_unavailable', reason: resolution.reason });
+        return;
+      }
+      if (typeof resolution.agentUri !== 'string' || !resolution.agentUri) {
+        json(res, 502, { ok: false, error: 'card_unavailable', reason: 'registry record names no agent card URI' });
+        return;
+      }
+      let fetched: Awaited<ReturnType<typeof fetchCard>>;
+      try {
+        fetched = await fetchCard(resolution.agentUri);
+      } catch (e) {
+        json(res, 502, { ok: false, error: 'card_unavailable', reason: (e as Error)?.message ?? 'card fetch failed' });
+        return;
+      }
+      if (!fetched.ok) {
+        json(res, 502, { ok: false, error: 'card_unavailable', reason: fetched.reason });
+        return;
+      }
+      const checked = validateCard(new TextEncoder().encode(fetched.rawText));
+      if (!checked.ok || !checked.json) {
+        json(res, 502, { ok: false, error: 'card_invalid', reason: (checked.errors ?? ['served bytes are not a valid agent card']).join('; ') });
+        return;
+      }
+      json(res, 200, { ok: true, tokenId, agentUri: resolution.agentUri, rawText: fetched.rawText, card: checked.json });
+      return;
+    }
+
+    // ── External agent A2A proxy (write) ─────────────────────────────
+    // POST /api/a2a/external — send one A2A JSON-RPC message/send to
+    // an agent registered by ANOTHER operator. The endpoint is resolved
+    // server-side from the registry (agent_of → card URI → the card's
+    // first service URL), never taken from the client, so this is not
+    // an open proxy: the only reachable host is the one the registry
+    // names for that token, and the pinned transport refuses non-https,
+    // loopback, private, link-local, CGNAT, multicast, and
+    // IPv4-mapped-IPv6 destinations. Only method message/send is
+    // proxied. The upstream answer is returned verbatim (status +
+    // body): a 402 carries the x402 payment challenge the UI shows,
+    // with the payTo from the challenge — never from the local
+    // registry. Transport failures are 502; a bad request is 400;
+    // missing deps are 503.
+    if (method === 'POST' && url === '/api/a2a/external') {
+      const body = await readJson(req);
+      if (!body) {
+        json(res, 400, { ok: false, error: 'invalid_body' });
+        return;
+      }
+      const tokenIdRaw = body.tokenId;
+      const tokenId = typeof tokenIdRaw === 'number' || typeof tokenIdRaw === 'string' ? Number(tokenIdRaw) : NaN;
+      if (!Number.isSafeInteger(tokenId) || tokenId < 1 || tokenId > 0xffffffff) {
+        json(res, 400, { ok: false, error: 'invalid_token_id' });
+        return;
+      }
+      const payload = body.payload;
+      if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
+        json(res, 400, { ok: false, error: 'invalid_payload' });
+        return;
+      }
+      const p = payload as Record<string, unknown>;
+      if (p.method !== 'message/send') {
+        json(res, 400, { ok: false, error: 'unsupported_method' });
+        return;
+      }
+      if (p.jsonrpc !== '2.0' || (typeof p.id !== 'string' && typeof p.id !== 'number')) {
+        json(res, 400, { ok: false, error: 'invalid_payload' });
+        return;
+      }
+      const params = p.params;
+      if (!params || typeof params !== 'object' || Array.isArray(params)) {
+        json(res, 400, { ok: false, error: 'invalid_payload' });
+        return;
+      }
+      const message = (params as Record<string, unknown>).message;
+      if (!message || typeof message !== 'object' || Array.isArray(message)) {
+        json(res, 400, { ok: false, error: 'invalid_payload' });
+        return;
+      }
+      const resolveOwner = deps.resolveAgentOwner;
+      const fetchCard = deps.fetchRegisteredCard;
+      if (!resolveOwner || !fetchCard) {
+        json(res, 503, { ok: false, error: 'discovery_unavailable' });
+        return;
+      }
+      let resolution: Awaited<ReturnType<typeof resolveOwner>>;
+      try {
+        resolution = await resolveOwner(String(tokenId), config.network);
+      } catch (e) {
+        json(res, 502, { ok: false, error: 'registry_unavailable', reason: (e as Error)?.message ?? 'registry lookup failed' });
+        return;
+      }
+      if (!resolution.ok) {
+        json(res, 502, { ok: false, error: 'registry_unavailable', reason: resolution.reason });
+        return;
+      }
+      if (typeof resolution.agentUri !== 'string' || !resolution.agentUri) {
+        json(res, 502, { ok: false, error: 'card_unavailable', reason: 'registry record names no agent card URI' });
+        return;
+      }
+      let fetched: Awaited<ReturnType<typeof fetchCard>>;
+      try {
+        fetched = await fetchCard(resolution.agentUri);
+      } catch (e) {
+        json(res, 502, { ok: false, error: 'card_unavailable', reason: (e as Error)?.message ?? 'card fetch failed' });
+        return;
+      }
+      if (!fetched.ok) {
+        json(res, 502, { ok: false, error: 'card_unavailable', reason: fetched.reason });
+        return;
+      }
+      let card: Record<string, unknown>;
+      try {
+        const parsed: unknown = JSON.parse(fetched.rawText);
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('card is not an object');
+        card = parsed as Record<string, unknown>;
+      } catch {
+        json(res, 502, { ok: false, error: 'card_invalid', reason: 'served bytes are not a valid agent card' });
+        return;
+      }
+      const services = card.services;
+      // The A2A service is the one named 'a2a' (same lookup the
+      // discovery listing uses); its endpoint is the `endpoint` field.
+      const a2a = Array.isArray(services)
+        ? services.find((s: unknown) => !!s && typeof s === 'object' && !Array.isArray(s) && typeof (s as Record<string, unknown>).name === 'string' && ((s as Record<string, unknown>).name as string).toLowerCase() === 'a2a')
+        : undefined;
+      const endpoint = a2a && typeof (a2a as Record<string, unknown>).endpoint === 'string'
+        ? (a2a as Record<string, unknown>).endpoint as string
+        : null;
+      if (!endpoint) {
+        json(res, 502, { ok: false, error: 'endpoint_unavailable', reason: 'registered card names no A2A endpoint' });
+        return;
+      }
+      const post = deps.postExternalMessage ?? ((e: string, t: string) => postJsonPinned(e, t, {}));
+      let upstream: PostJsonResult;
+      try {
+        upstream = await post(endpoint, JSON.stringify(p));
+      } catch (e) {
+        json(res, 502, { ok: false, error: 'a2a_unavailable', reason: (e as Error)?.message ?? 'upstream request failed' });
+        return;
+      }
+      if (!upstream.ok) {
+        json(res, 502, { ok: false, error: 'a2a_unavailable', reason: upstream.error ?? 'upstream unreachable' });
+        return;
+      }
+      json(res, 200, { ok: true, tokenId, endpoint, status: upstream.status, body: upstream.body });
+      return;
+    }
     // ── Vault (operator unlock / lock / status) ────────────────────────
     // The passphrase is read from the request body, used once to unlock,
     // and never logged, echoed, or stored. The status answer carries the
