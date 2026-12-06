@@ -24,9 +24,12 @@
   <div class="row"><b>Recipient</b><span id="f-recipient"></span></div>
   <div class="row"><b>Amount</b><span id="f-amount"></span></div>
   <div class="row"><b>Sponsor (fee payer)</b><span id="f-sponsor"></span></div>
-  <div class="row"><b>Expires (unix)</b><span id="f-expiry"></span></div>
+  <div class="row"><b>Expires</b><span id="f-expiry"></span></div>
   <div class="row"><b>Energy (NRG)</b><span id="f-energy"></span></div>
+  <div class="row"><b>Estimated fee</b><span id="f-fee"></span></div>
+  <div class="row"><b>Network</b><span id="f-network">Concordium Testnet</span></div>
   <div class="row"><b>Request</b><span id="f-request"></span></div>
+  <p class="warn">Estimated fee = energy &times; 8,000 &micro;CCD/NRG (a lower-bound estimate: the last two payments cost 5.08&ndash;5.72 CCD). The sponsor never pays more than the 10 CCD fee cap.</p>
   <p class="warn">Approving signs this transaction with the agent wallet. Nothing is
   broadcast from this page — the signed transaction goes back to the parent
   page, which decides what to do with it.</p>
