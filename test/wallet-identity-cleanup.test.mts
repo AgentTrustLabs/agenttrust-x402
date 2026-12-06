@@ -201,7 +201,7 @@ test('07. the session dump sits behind a closed details toggle', () => {
   const start = html.indexOf('<details class="wallet-details" id="wallet-status-details"');
   const end = html.indexOf('</details>', start);
   ok(html.slice(start, end).includes('<pre id="wallet-status"'), 'the dump pre lives inside the details');
-  ok(html.includes('Session details</summary>'), 'details summary is labelled');
+  ok(html.includes('Advanced / Security — session details</summary>'), 'details summary is labelled');
   ok(html.includes('id="identity-panel" class="identity-panel-card"'), 'identity panel carries the card treatment');
   ok(html.includes('<details class="wallet-details" style="margin-top:8px;">'), 'identity panel keeps its closed Technical details');
   notOk(html.includes('<details class="wallet-details" style="margin-top:8px;" open'), 'identity Technical details start closed');

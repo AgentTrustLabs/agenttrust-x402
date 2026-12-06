@@ -180,7 +180,7 @@ async function fetchAgentWallet(walletId) {
   if (__state.walletError) throw new Error(__state.walletError);
   return __state.detail;
 }
-function agentWalletCardHtml(w, gate, extra) { return '<div class="agent-runtime-card">' + extra + '</div>'; }
+function agentWalletCardHtml(w, gate, extra, extraInside) { return '<div class="agent-runtime-card">' + extra + (extraInside || '') + '</div>'; }
 function panelPaymentGateFor() { return null; }
 function bindWalletCardActions() {}
 async function refreshLiveBalances() {}
@@ -193,6 +193,8 @@ function __snapshot() {
 `,
       extractFrom(html, 'escapeHtml'),
       extractFrom(html, 'errText'),
+      extractFrom(html, 'shortAccountAddress'),
+      extractFrom(html, 'auditEventsHtml'),
       extractFrom(html, 'walletCardSignature'),
       extractFrom(html, 'fundedEvidence'),
       extractFrom(html, 'confirmedAccountAddress'),
@@ -201,7 +203,7 @@ function __snapshot() {
     ],
     exports: ['showAgentWalletDetail'],
     data: {},
-    free: ['document', 'ownerIdentity', 'fetchAgentWallet', 'agentWalletCardHtml', 'panelPaymentGateFor', 'bindWalletCardActions', 'refreshLiveBalances', 'fillWalletActivity', 'walletControl', 'runAgentCheckout', 'escapeHtml', 'errText', 'walletCardSignature', 'fundedEvidence', 'confirmedAccountAddress', 'renderWalletListInto', 'latestAgentIdentities', 'latestIdentityGates'],
+    free: ['document', 'ownerIdentity', 'fetchAgentWallet', 'agentWalletCardHtml', 'panelPaymentGateFor', 'bindWalletCardActions', 'refreshLiveBalances', 'fillWalletActivity', 'walletControl', 'runAgentCheckout', 'escapeHtml', 'errText', 'shortAccountAddress', 'auditEventsHtml', 'walletCardSignature', 'fundedEvidence', 'confirmedAccountAddress', 'renderWalletListInto', 'latestAgentIdentities', 'latestIdentityGates'],
   });
   const run = async (state: Record<string, unknown>, walletId: string) => {
     session.setState(state);
@@ -336,7 +338,7 @@ test('04. detail keeps the full card — it is not a compact list row', () => {
   const detail = extractFrom(html, 'showAgentWalletDetail');
   ok(detail.includes('agentWalletCardHtml(w, panelPaymentGateFor(w.agentId)'), 'detail renders the shared full card');
   notOk(detail.includes('agentCompactRowHtml'), 'detail never renders compact list rows');
-  ok(detail.includes('Audit events'), 'detail owns the per-wallet audit trail');
+  ok(detail.includes('auditEventsHtml(events)'), 'detail owns the per-wallet audit trail');
   ok(detail.includes('agent-send-recipient'), 'detail owns the per-wallet Send form');
   ok(detail.includes('data-action="pause"'), 'detail owns the Pause control');
   ok(detail.includes('data-action="revoke"'), 'detail owns the Revoke control');

@@ -208,6 +208,7 @@ const pageSession = new CapabilityFreeSession({
     extractFunctionSource('renderWalletListInto'),
     extractFunctionSource('walletActivityHtml'),
     extractFunctionSource('agentWalletCardHtml'),
+    extractFunctionSource('auditEventsHtml'),
     extractFunctionSource('explorerAccountUrl'),
     extractFunctionSource('faucetUrlFor'),
     extractFunctionSource('shortKeyHex'),
@@ -270,7 +271,7 @@ const pageSession = new CapabilityFreeSession({
     'walletReadinessHtml', 'escapeHtml', 'formatMicroCcd', 'ccdscanTxUrl',
     'errText', 'fmtMicroCcd', 'fmtCcdBalance', 'shortAccountAddress', 'walletCardSignature',
     'walletListSignature', 'renderWalletListInto', 'walletActivityHtml',
-    'agentWalletCardHtml', 'explorerAccountUrl', 'faucetUrlFor', 'shortKeyHex',
+    'agentWalletCardHtml', 'auditEventsHtml', 'explorerAccountUrl', 'faucetUrlFor', 'shortKeyHex',
     'fmtStaleTime', 'markBalanceSpanStale', 'clearBalanceSpanStale', '__staleProbe',
   ],
   data: { TESTNET_NETWORK_LABELS, READINESS_MISSING_PLAIN },
@@ -349,7 +350,8 @@ const page = {
   walletCardSignature: (w: unknown, gate?: unknown) => pageCallSync('walletCardSignature', w, gate ?? null).value as string,
   walletListSignature: (wallets: unknown, gates?: unknown) => pageCallSync('walletListSignature', wallets, gates ?? {}).value as string,
   walletActivityHtml: (payments: unknown, wallet: unknown, archive?: unknown) => pageCallSync('walletActivityHtml', payments, wallet, archive ?? []).value as string,
-  agentWalletCardHtml: (w: unknown, gate?: unknown, extra?: unknown) => pageCallSync('agentWalletCardHtml', w, gate ?? null, extra ?? '').value as string,
+  agentWalletCardHtml: (w: unknown, gate?: unknown, extra?: unknown, extraInside?: unknown) => pageCallSync('agentWalletCardHtml', w, gate ?? null, extra ?? '', extraInside ?? '').value as string,
+  auditEventsHtml: (events: unknown) => pageCallSync('auditEventsHtml', events).value as string,
   staleProbe: () => pageCallSync('__staleProbe').value as Record<string, unknown>,
 };
 
@@ -973,7 +975,8 @@ test('34. wallet details start closed and keep every diagnostic field', () => {
   const card = page.agentWalletCardHtml(liveWallet1004(), gate);
   ok(card.includes('<details class="wallet-details">'), 'details section present');
   notOk(card.includes('<details class="wallet-details" open'), 'details start closed');
-  ok(card.includes('Wallet details'), 'details summary labelled');
+  ok(card.includes('Advanced / Security'), 'details summary labelled Advanced / Security');
+  notOk(card.includes('Wallet details'), 'the old Wallet details label is gone');
   ok(card.includes(ADDR_1004), 'full account address inside details');
   ok(card.includes('FUNDING:</span> funded'), 'funding value kept');
   ok(card.includes('PROVISIONING:</span> not reported'), 'provisioning wording kept');
@@ -1556,6 +1559,49 @@ test('53. lifecycle badges name each observable step and never say Finalized', (
   ok(checkoutSrc.includes("setLifecycleBadge('agent-send-lifecycle', 'submitted')"), 'confirm sets SUBMITTED');
   ok(checkoutSrc.includes("setLifecycleBadge('agent-send-lifecycle', 'failed'"), 'refusal / rejection sets FAILED');
   ok(checkoutSrc.includes('// Lifecycle stays SUBMITTED even when finalized'), 'finalized keeps the submitted badge, outcome text separate');
+});
+
+test('54. Receive panel carries a QR mount for the confirmed address, capped at 180px', () => {
+  const card = page.agentWalletCardHtml(liveWallet1004(), null);
+  ok(card.includes('data-wallet-qr-for="w_10d170ca7938666a2fcf26e4"'), 'receive panel has a QR mount');
+  ok(card.includes('data-qr-address="32VsMpTYVive9NbxYWdZw8AE5YYxNbkxmXfqocvUJaU7XdDU2E"'), 'QR mount carries the full address');
+  ok(card.includes('aria-label="QR code for 32VsMpTYVive9NbxYWdZw8AE5YYxNbkxmXfqocvUJaU7XdDU2E"'), 'QR mount labels the full address');
+  ok(card.includes('max-width:180px;'), 'QR mount caps at 180px');
+  const noAccount = page.agentWalletCardHtml(liveWallet1500(), null);
+  notOk(noAccount.includes('data-wallet-qr-for'), 'no QR mount without a confirmed address');
+  ok(html.includes('[data-wallet-qr-for] canvas,'), 'CSS caps the rendered QR canvas');
+  ok(html.includes('[data-wallet-qr-for] table {'), 'CSS caps the rendered QR table');
+  const bindSrc = extractFunctionSource('bindWalletCardActions');
+  ok(bindSrc.includes('renderReceiveQrCode(panel,'), 'Receive open renders the QR');
+  ok(extractFunctionSource('loadQrCodeLib').includes("s.src = 'qrcode.js'"), 'QR lib loads lazily from the vendored file');
+});
+
+test('55. diagnostics live under Advanced / Security; audit events carry their labelled owner', () => {
+  const gate = { paymentReady: true, paymentReason: 'delegate_authorized', permissionExpiryUnknown: true };
+  const card = page.agentWalletCardHtml(liveWallet1004(), gate, '<div class="probe-after">AFTER</div>', '<div class="probe-inside">INSIDE</div>');
+  ok(card.includes('<summary>Advanced / Security</summary>'), 'card details read Advanced / Security');
+  const detailsStart = card.indexOf('<details class="wallet-details">');
+  const detailsEnd = card.indexOf('</details>', detailsStart);
+  const inside = card.slice(detailsStart, detailsEnd);
+  ok(inside.includes('INSIDE'), 'inside-details content renders inside the toggle');
+  notOk(inside.includes('AFTER'), 'after-details content stays outside the toggle');
+  ok(card.indexOf('AFTER') > detailsEnd, 'after-details content follows the toggle');
+  // Hero, address, Send, Receive, Assets, Activity stay directly visible.
+  for (const needle of ['wallet-hero', 'Payment sender (agent wallet):', 'wallet-send-btn', 'wallet-receive-btn', '>Assets<', '>Activity<']) {
+    ok(card.indexOf(needle) >= 0 && card.indexOf(needle) < detailsStart, needle + ' stays outside the toggle');
+  }
+  ok(html.includes('Advanced / Security — session details'), 'wallet-page session dump sits under the same umbrella');
+  notOk(html.includes('>Session details</summary>'), 'the bare Session details label is gone');
+  // Audit events: the event owner is labelled, never bare.
+  const withOwner = page.auditEventsHtml([{ event: 'wallet_provisioned', ownerWalletAddress: '3o2gp4jwrDA7ctB2pwp4dqXVuxqboEYVPAuyn2RnQUuVi9y2Zf', detail: 'ok', at: 1795576997 }]);
+  ok(withOwner.includes('Audit events (1)'), 'events list headed');
+  ok(withOwner.includes('owner <code title="3o2gp4jwrDA7ctB2pwp4dqXVuxqboEYVPAuyn2RnQUuVi9y2Zf">3o2gp4jw…i9y2Zf</code>'), 'event owner shown labelled, short form with full in title');
+  const noOwner = page.auditEventsHtml([{ event: 'wallet_provisioned', detail: 'ok', at: 1795576997 }]);
+  notOk(noOwner.includes('owner '), 'no owner label without an event owner');
+  ok(page.auditEventsHtml([]).includes('No audit events recorded for this wallet.'), 'empty events stay honest');
+  const detailSrc = extractFunctionSource('showAgentWalletDetail');
+  ok(detailSrc.includes('auditEventsHtml(events)'), 'detail builds events through the labelled renderer');
+  ok(detailSrc.includes('agentWalletCardHtml(w, panelPaymentGateFor(w.agentId), sendForm + detailNotes + detailControls, eventsHtml)'), 'events ride inside details, controls and send stay outside');
 });
 
 // ═══ runner ═════════════════════════════════════════════════════════════
