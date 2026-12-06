@@ -4696,6 +4696,25 @@
           <div class="inspector-card" id="discover-detail-panel"></div>
         </div>
 
+        <!-- External agents (on-chain) — verified listing from GET
+             /api/discovery/agents. A separate source from GET
+             /api/services: agents registered by other operators,
+             verified end to end against the on-chain registry (card
+             hash match). A card here is a verified on-chain record,
+             not a local registration. -->
+        <div class="tx-panel" id="external-agents-panel">
+          <div class="card-header">
+            <div class="section-title-group">
+              <span class="eyebrow-label">ON-CHAIN DISCOVERY</span>
+              <span class="card-title">External agents (on-chain)</span>
+              <span class="badge-inconclusive" id="external-agents-badge">LOADING</span>
+            </div>
+            <span style="font-size:12px;color:var(--text-muted);font-family:var(--font-mono);">GET /api/discovery/agents</span>
+          </div>
+          <p style="font-size:13px;color:var(--text-secondary);padding:0 16px;">Agents registered by other operators, verified against the on-chain registry. Listed separately from the local service registry.</p>
+          <div class="discovery-grid" id="external-agents-grid" style="padding:0 16px 16px;"></div>
+        </div>
+
         <!-- AgentTrust Router Models Style Dense Specification Table -->
         <div class="tx-panel">
           <div class="card-header">
@@ -6228,6 +6247,41 @@
       if (!isValidLiveRegistryResponse(body)) throw new Error('registry_malformed');
       registryCache = { at: now, services: body.services };
       return body.services;
+    }
+
+    // Loopback / private endpoint check for external agent cards. The
+    // discovery server already excludes such endpoints from its list,
+    // but the UI must still show — never hide — a record that arrives
+    // with one, labelled unreachable. The host is parsed with a regex,
+    // not the URL global, so this stays usable in the capability-free
+    // test session (which has no URL global).
+    function isLoopbackEndpoint(endpoint) {
+      if (typeof endpoint !== 'string' || !endpoint) return false;
+      const match = /^[a-z][a-z0-9+.-]*:\/\/(?:[^@\/?#]*@)?(\[[^\]]+\]|[^:\/?#]+)/i.exec(endpoint);
+      if (!match) return false;
+      const host = match[1].toLowerCase();
+      if (host === 'localhost' || host === '::1' || host === '[::1]') return true;
+      if (/^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(host)) return true;
+      if (host === '0.0.0.0') return true;
+      if (/^10\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(host)) return true;
+      if (/^172\.(1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3}$/.test(host)) return true;
+      if (/^192\.168\.\d{1,3}\.\d{1,3}$/.test(host)) return true;
+      return false;
+    }
+
+    // GET /api/discovery/agents — agents registered by OTHER operators,
+    // verified end to end against the on-chain registry. A separate
+    // source from fetchRegistryServices: the two lists are never merged
+    // or mixed. Same 30 s cache shape as the registry fetch.
+    let externalAgentsCache = null;
+    async function fetchExternalAgents(force) {
+      const now = Date.now();
+      if (!force && externalAgentsCache && now - externalAgentsCache.at < 30000) return externalAgentsCache.agents;
+      const { status, body } = await apiJsonTimeout('/api/discovery/agents', undefined, 10000);
+      if (status !== 200) throw new Error('discovery_http_' + status);
+      if (!body || body.ok !== true || !Array.isArray(body.agents)) throw new Error('discovery_malformed');
+      externalAgentsCache = { at: now, agents: body.agents };
+      return body.agents;
     }
 
     // GET /api/wallets?owner=<owner address> — the owner's agent wallets.
@@ -8224,6 +8278,32 @@
       `;
     }
 
+    // Map a verified external agent record (GET /api/discovery/agents)
+    // onto the discovery-card shape buildDiscoveryCardHTML renders.
+    // The original record rides on `card` so the detail inspector can
+    // show skills and the endpoint without a second fetch. External
+    // agents carry no registry pricing, so the card shows the rate as
+    // not available; the badge (see getServiceVerificationBadge) is the
+    // on-chain hash-match badge, not the recorded-registry badge.
+    function externalAgentToDiscoveryCard(agent) {
+      return {
+        id: 'ext-' + agent.tokenId,
+        name: agent.name,
+        category: 'other',
+        status: 'active',
+        description: agent.description,
+        endpoint: agent.endpoint,
+        pricing: null,
+        available: !isLoopbackEndpoint(agent.endpoint),
+        external: true,
+        tokenId: agent.tokenId,
+        ownerAccount: agent.ownerAccount,
+        x402Support: agent.x402Support,
+        skills: Array.isArray(agent.skills) ? agent.skills.slice() : [],
+        card: agent,
+      };
+    }
+
     function buildDiscoveryCardHTML(s) {
       const vInfo = getServiceVerificationBadge(s);
       const rate = s.pricing ? escapeHtml(String(s.pricing.amountMicroCcd)) + ' µ' + escapeHtml(String(s.pricing.asset)) : 'not available';
@@ -8333,6 +8413,16 @@
     }
 
     function getServiceVerificationBadge(s) {
+      // External agents carry no registry verification record: their
+      // badge is the on-chain hash match the discovery server already
+      // verified. A loopback or private endpoint is shown, labelled
+      // unreachable, never hidden.
+      if (s.external === true) {
+        if (isLoopbackEndpoint(s.endpoint)) {
+          return { badgeHtml: '<span class="badge-failed"><svg class="at-status-ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="m15 9-6 6"/><path d="m9 9 6 6"/></svg>UNREACHABLE ENDPOINT</span>', labelText: 'UNREACHABLE ENDPOINT' };
+        }
+        return { badgeHtml: '<span class="badge-live"><svg class="at-status-ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="m8.5 12.2 2.4 2.4 4.6-4.8"/></svg>VERIFIED · ON-CHAIN HASH MATCH</span>', labelText: 'VERIFIED — ON-CHAIN HASH MATCH' };
+      }
       const vStatus = s.providerVerification && s.providerVerification.status;
       if (s.status === 'active' && s.available === true && vStatus === 'verified') {
         return { badgeHtml: '<span class="badge-live">VERIFIED · RECORDED</span>', labelText: 'VERIFIED — RECORDED STATUS' };
@@ -8768,6 +8858,35 @@
       setLiveBadge(document.getElementById('providers-leaderboard-badge'), 'LIVE', 'LIVE');
       setLiveBadge(document.getElementById('router-matrix-registry-badge'), 'LIVE', 'LIVE REGISTRY');
       setLiveBadge(document.getElementById('router-matrix-endpoints-badge'), 'LIVE', 'LIVE ENDPOINTS');
+    }
+
+    // External agents section on #/discover. Own fetch, own grid, own
+    // badge — never merged into the registry services list above. A
+    // discovery failure leaves an honest error with a retry, never an
+    // empty grid passed off as "no agents".
+    async function renderExternalAgents() {
+      const grid = document.getElementById('external-agents-grid');
+      const badge = document.getElementById('external-agents-badge');
+      if (!grid) return;
+      let agents;
+      try {
+        agents = await fetchExternalAgents();
+      } catch (err) {
+        grid.innerHTML = `<div style="font-size:13px;color:var(--text-secondary);padding:12px;">External agent discovery unavailable — ${escapeHtml(errText(err))} No external agent data shown.</div><div style="padding:0 12px 12px;"><button type="button" class="btn-retry-registry retry-external-agents-btn"><span>Retry External Agents Query</span><svg class="at-btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M23 4v6h-6"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg></button></div>`;
+        document.querySelectorAll('.retry-external-agents-btn').forEach(btn => {
+          btn.addEventListener('click', () => { renderExternalAgents(); });
+        });
+        setLiveBadge(badge, 'UNAVAILABLE');
+        return;
+      }
+      if (!agents.length) {
+        grid.innerHTML = '<div style="font-size:13px;color:var(--text-secondary);padding:12px;">No external agents found on-chain.</div>';
+        setLiveBadge(badge, 'EMPTY');
+        return;
+      }
+      grid.innerHTML = agents.map(a => buildDiscoveryCardHTML(externalAgentToDiscoveryCard(a))).join('');
+      setLiveBadge(badge, 'LIVE');
+      bindPayButtons();
     }
 
     /* Task 05 P2-1: search re-runs the Live Registry with ?q=, mirroring the
@@ -11028,6 +11147,7 @@
     // detail inspector both render from the live registry.
     function loadDiscoverPage(subParam) {
       renderProviders('');
+      renderExternalAgents();
       renderServiceDetailInspector(subParam || null);
     }
 
