@@ -6363,7 +6363,10 @@
       let cfgRes;
       let authRes;
       try {
-        cfgRes = await apiJsonTimeout('/api/config');
+        // Per-token config read: the authorizer for the target agent,
+        // never the default agent's — a bare /api/config would report
+        // the wrong owner for any other token.
+        cfgRes = await apiJsonTimeout('/api/config?agentId=' + encodeURIComponent(targetAgentId));
         authRes = await apiJsonTimeout('/api/owner/authorization?walletAddress=' + encodeURIComponent(ctx.wallet.account) + '&agentId=' + encodeURIComponent(targetAgentId));
       } catch {
         panel.hidden = true;
@@ -6418,7 +6421,9 @@
         return;
       }
       try {
-        const cfgRes = await apiJsonTimeout('/api/config');
+        // Per-token config read: the expected signer is the target
+        // token's provisioning authorizer, never the default agent's.
+        const cfgRes = await apiJsonTimeout('/api/config?agentId=' + encodeURIComponent(targetAgentId));
         if (!cfgRes.body || !cfgRes.body.ok) throw new Error('config unavailable');
         const expected = String(cfgRes.body.ownerPrimaryAccount);
         const helpers = typeof window !== 'undefined' ? window.concordiumHelpers : undefined;
@@ -10081,7 +10086,9 @@
       let cfgRes;
       let authRes;
       try {
-        cfgRes = await apiJsonTimeout('/api/config');
+        // Per-token config read: the authorizer check is against the
+        // target token's registry owner, never the default agent's.
+        cfgRes = await apiJsonTimeout('/api/config?agentId=' + encodeURIComponent(targetAgentId));
         authRes = await apiJsonTimeout('/api/owner/authorization?walletAddress=' + encodeURIComponent(owner.account) + '&agentId=' + encodeURIComponent(targetAgentId));
       } catch {
         return { ok: false, reason: 'authorization_unavailable', agentId: targetAgentId };
