@@ -27,7 +27,7 @@ import type { SessionManager, SessionRecord } from './sessions.js';
 import { createWalletChallenge } from './agenticWallet.js';
 import { validateCard } from '../verify/crossAgent.js';
 import { microCcdToCcd } from '../payments/x402.js';
-import { agreedPayToProblem } from '../core/walletRoles.js';
+import { agreedPayToProblem, isSameAccount } from '../core/walletRoles.js';
 import { WalletSkills } from './walletSkills.js';
 import { WalletSession } from './walletSession.js';
 import type { OwnerAuthorizationRow } from './ownerAuthorization.js';
@@ -575,6 +575,7 @@ function createApiHandler(deps: PairingServerDeps) {
       if (!payment) mismatches.push(`no payment requirement (${paymentReason ?? 'unknown'})`);
       else if (!payToAgreed) mismatches.push(`payment payTo ${payment.payTo} is not the agreed provider recipient`);
       if (operatorGrantor === null) mismatches.push('operator grantor is not configured (AGENTTRUST_OWNER_PRIMARY_ACCOUNT is empty) — the grantor for this agent is unknown');
+      else if (!isSameAccount(operatorGrantor, resolution.ownerAccount)) mismatches.push(`configured operator grantor ${operatorGrantor} is not the registry owner ${resolution.ownerAccount} for agent ${agentId} — set AGENTTRUST_OWNER_PRIMARY_ACCOUNT to the registry owner`);
       json(res, 200, {
         ok: true,
         agentId,

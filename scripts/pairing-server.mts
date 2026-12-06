@@ -119,7 +119,7 @@ import { createAgentIdentityVerifier, resolveRegistryOwner } from '../src/pairin
 import { AgenticWalletManager } from '../src/pairing/agenticWallet.js';
 import { WalletStore } from '../src/pairing/walletStore.js';
 import { VaultKeyStore } from '../src/pairing/embeddedVault.js';
-import { OWNER_PRIMARY_WALLET, assertAgreedPayTo } from '../src/core/walletRoles.js';
+import { assertAgreedPayTo, ownerAccountForAgent } from '../src/core/walletRoles.js';
 import { resolveMaxSinglePaymentMicroCcd } from '../src/payments/paymentLimits.js';
 import { WalletSkills } from '../src/pairing/walletSkills.js';
 import { createWalletPaymentExecutor } from '../src/pairing/walletPaymentPipeline.js';
@@ -230,8 +230,14 @@ async function main(): Promise<void> {
   // either unless the vault is unlocked again — signing stays
   // blocked until then.
   const stateDbPath = resolveStateDbPath(join(STATIC_ROOT, '..'));
+  // Owner-authorization gate default: the operator-supplied env value,
+  // else the default agent's owner from the per-token table. The old
+  // fallback named the operator grantor, which owns #1500 — not the
+  // default agent — so a fresh #1004 grant by its owner was refused
+  // whenever the env var was unset.
+  const configuredOwnerAuth = (process.env.AGENTTRUST_OWNER_PRIMARY_ACCOUNT ?? '').trim();
   const stores = createPersistentStores(join(STATIC_ROOT, '..'), {
-    ownerAuthorizationAllowedOwner: (process.env.AGENTTRUST_OWNER_PRIMARY_ACCOUNT ?? '').trim() || OWNER_PRIMARY_WALLET,
+    ownerAuthorizationAllowedOwner: configuredOwnerAuth !== '' ? configuredOwnerAuth : (ownerAccountForAgent(DEFAULT_AGENT_ID) ?? undefined),
   });
   const store = stores.store;
   // Durable A2A task store on the SAME state DB file the standalone A2A

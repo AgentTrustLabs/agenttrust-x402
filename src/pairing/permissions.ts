@@ -22,7 +22,7 @@
 import { randomBytes, createHash } from 'node:crypto';
 import { AccountAddress, type AccountInfo } from '@concordium/web-sdk';
 import { verifyOwnership, type OwnershipVerification } from './pairing.js';
-import { isOwnerPrimary, isSponsor } from '../core/walletRoles.js';
+import { isOperatorGrantor, isSponsor } from '../core/walletRoles.js';
 import {
   exceedsSinglePaymentCeiling,
   resolveMaxSinglePaymentMicroCcd,
@@ -233,9 +233,12 @@ export function validateBoundedAutoPolicy(
   }
   for (const a of spec.recipientAllowlist) {
     if (typeof a !== 'string' || !isValidAccountAddress(a)) return { ok: false, reason: 'invalid_recipient_allowlist' };
-    // A known wallet is not a verified provider recipient. The owner
-    // primary wallet and the sponsor are never valid payment recipients.
-    if (isOwnerPrimary(a)) return { ok: false, reason: 'recipient_is_owner_wallet' };
+    // A known wallet is not a verified provider recipient. The operator
+    // grantor account and the sponsor are never valid payment recipients:
+    // the grantor is the human operator's account, not a provider. The
+    // token owner (4dWn… for #1004) IS the verified provider recipient,
+    // so it is not rejected here.
+    if (isOperatorGrantor(a)) return { ok: false, reason: 'recipient_is_operator_grantor' };
     if (isSponsor(a)) return { ok: false, reason: 'recipient_is_sponsor' };
   }
   if (spec.expiresAt != null && spec.expiresAt <= nowSeconds) return { ok: false, reason: 'policy_expired' };

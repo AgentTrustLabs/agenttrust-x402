@@ -130,6 +130,7 @@ async function buildServer(opts: {
   payTo?: string;
   pair?: boolean;
   omitOwnerPrimaryAccount?: boolean;
+  ownerPrimaryAccount?: string;
 }): Promise<ServerHandle> {
   const pairing = new PairingStore({ now: () => NOW_MS });
   if (opts.pair) {
@@ -152,7 +153,7 @@ async function buildServer(opts: {
     config: {
       network: CAIP2,
       defaultAgentId: '1004',
-      ...(opts.omitOwnerPrimaryAccount ? {} : { ownerPrimaryAccount: GRANTOR }),
+      ...(opts.omitOwnerPrimaryAccount ? {} : { ownerPrimaryAccount: opts.ownerPrimaryAccount ?? GRANTOR }),
     },
     getAccountInfo: async () => null,
     verifyAgentIdentity: async () => ({ trusted: true, verdict: 'TRUSTED' }),
@@ -172,7 +173,7 @@ async function buildServer(opts: {
   return { port, close: () => new Promise<void>((r) => server.close(() => r())) };
 }
 
-test('01. live-shaped state: registry owner, grantor-keyed wallet, agreed payTo', async () => {
+test('01. grantor-keyed wallet and grantor config are both flagged; paid stays disabled', async () => {
   const h = await buildServer({
     resolveAgentOwner: registryOk(),
     walletResult: { ok: true, wallet: walletRecord(GRANTOR) },
@@ -205,9 +206,10 @@ test('01. live-shaped state: registry owner, grantor-keyed wallet, agreed payTo'
     eq(r.json.roles.sponsorFeePayer, FEE_PAYER, 'role sponsor');
     eq(r.json.roles.payTo, OWNER, 'role payTo');
     eq(r.json.paidReady, false, 'paid not ready while the wallet is grantor-keyed');
-    eq(r.json.mismatches.length, 1, 'one mismatch');
-    ok(r.json.mismatches[0].includes(GRANTOR), 'mismatch names the grantor');
-    ok(r.json.mismatches[0].includes(OWNER), 'mismatch names the registry owner');
+    eq(r.json.mismatches.length, 2, 'two mismatches: grantor-keyed wallet and grantor config');
+    ok(r.json.mismatches.some((m: string) => m.includes('keyed to grantor')), 'wallet mismatch names the keying');
+    ok(r.json.mismatches.some((m: string) => m.includes('AGENTTRUST_OWNER_PRIMARY_ACCOUNT')), 'config mismatch names the env var to fix');
+    ok(r.json.mismatches.every((m: string) => m.includes(GRANTOR) && m.includes(OWNER)), 'both mismatches name the grantor and the registry owner');
     ok(typeof r.json.sources.registry === 'string' && r.json.sources.registry.length > 0, 'registry source named');
     ok(typeof r.json.sources.wallet === 'string' && r.json.sources.wallet.length > 0, 'wallet source named');
     ok(typeof r.json.sources.pairing === 'string' && r.json.sources.pairing.length > 0, 'pairing source named');
@@ -287,6 +289,7 @@ test('06. consistent state reports paidReady with no mismatches', async () => {
     resolveAgentOwner: registryOk(),
     walletResult: { ok: true, wallet: walletRecord(OWNER) },
     pair: true,
+    ownerPrimaryAccount: OWNER,
   });
   try {
     const r = await api(h.port, '/api/agent');
