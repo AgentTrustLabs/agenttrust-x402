@@ -60,6 +60,7 @@ export const API_SERVICES = ['pairing', 'resource', 'a2a'];
 export const ROUTE_OWNERSHIP = [
   // Pairing server (src/pairing/server.ts).
   ['/api/config', 'pairing'],
+  [/api/discovery/agents, pairing],
   ['/api/status', 'pairing'],
   ['/api/session', 'pairing'],
   ['/api/challenge', 'pairing'],

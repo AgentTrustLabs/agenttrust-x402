@@ -25,6 +25,7 @@ import { AccountAddress } from '@concordium/web-sdk';
 import { PairingStore, verifyOwnership, type AgentIdentityVerification } from './pairing.js';
 import type { SessionManager, SessionRecord } from './sessions.js';
 import { createWalletChallenge } from './agenticWallet.js';
+import type { ExternalDiscovery } from ../discovery/externalAgents.js;
 import { microCcdToCcd } from '../payments/x402.js';
 import { OWNER_PRIMARY_WALLET } from '../core/walletRoles.js';
 import { WalletSkills } from './walletSkills.js';
@@ -78,6 +79,12 @@ export interface PairingServerDeps {
   permissions?: import('./permissions.js').PermissionManager;
   /** Agentic wallet manager. Optional; when absent, wallet routes fail closed. */
   walletManager?: import('./agenticWallet.js').AgenticWalletManager;
+  /**
+   * External agent discovery (GET /api/discovery/agents). Optional;
+   * when absent the route fails closed with `discovery_unavailable`.
+   * The launcher wires the registry client; tests inject a fixture.
+   */
+  externalDiscovery?: ExternalDiscovery;
   /** Skills layer. Optional; when absent, skills routes fail closed. */
   skills?: WalletSkills;
   /** x402 provider + agent-wallet client. Optional. */
@@ -389,6 +396,36 @@ function createApiHandler(deps: PairingServerDeps) {
         nodeConfigured: true,
         registryConfigured: true,
       });
+      return;
+    }
+
+    // ── External agent discovery (read-only) ─────────────────────────
+    // GET /api/discovery/agents?q=&limit=&cursor= — agents registered
+    // by OTHER operators, verified end to end (see
+    // src/discovery/externalAgents.ts): only candidates that pass
+    // `agent_of` Active + TRUSTED card verification + SHA-256 + badge
+    // owner + a public https A2A endpoint are returned. A registry
+    // that cannot be read is 502 with the reason, never an empty
+    // list passed off as "no agents".
+    if (method === 'GET' && url === '/api/discovery/agents') {
+      const discovery = deps.externalDiscovery;
+      if (!discovery) {
+        json(res, 503, { ok: false, error: 'discovery_unavailable' });
+        return;
+      }
+      const params = new URL(req.url ?? '/', 'http://x').searchParams;
+      const limitRaw = params.get('limit');
+      const result = await discovery.search({
+        q: params.get('q') ?? '',
+        ...(limitRaw === null ? {} : { limit: Number(limitRaw) }),
+        ...(params.get('cursor') === null ? {} : { cursor: params.get('cursor') as string }),
+      });
+      if (!result.ok) {
+        const status = result.error === 'registry_unavailable' ? 502 : 400;
+        json(res, status, { ok: false, error: result.error, reason: result.reason });
+        return;
+      }
+      json(res, 200, result);
       return;
     }
 

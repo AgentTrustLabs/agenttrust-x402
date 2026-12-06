@@ -137,6 +137,7 @@ import { A2ATaskStore } from '../src/a2a/taskStore.js';
 import { promptHidden } from '../src/pairing/ttyPrompt.js';
 import { GrpcAccountInfoProvider } from '../services/facilitator/src/grpcAccountInfoProvider.js';
 import { AgentRegistryMcp } from '../src/registry/mcpClient.js';
+import { createExternalDiscovery } from ../src/discovery/externalAgents.js;
 import { isLoopbackHost, isLoopbackPeerAddress } from '../services/facilitator/src/loopback.js';
 
 const HOST = process.env.AGENTTRUST_PAIRING_HOST ?? '127.0.0.1';
@@ -409,6 +410,7 @@ async function main(): Promise<void> {
       permissions,
       a2aTasks,
       walletManager,
+      externalDiscovery: createExternalDiscovery({ mcp: registry }),
       vault,
       skills,
       x402: { provider: x402Provider, client: x402Client },
