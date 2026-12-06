@@ -1,0 +1,230 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Concordium Wallet Ownership Verification</title>
+<style>
+  :root { --bg:#0b0e13; --panel:#111823; --line:#2a3646; --text:#dbe7f3; --muted:#8fa3b8; --ok:#2e7d4f; --okbg:#12351f; --bad:#7d2e2e; --badbg:#351212; --warn:#a97b1f; --warnbg:#3a2a12; }
+  * { box-sizing: border-box; }
+  body { font-family: ui-monospace, Menlo, Consolas, monospace; background: var(--bg); color: var(--text); margin: 0; padding: 16px; font-size: 14px; line-height: 1.45; }
+  main { max-width: 860px; margin: 0 auto; }
+  h1 { font-size: 20px; margin: 8px 0 4px; }
+  h2 { font-size: 15px; margin: 22px 0 8px; border-bottom: 1px solid var(--line); padding-bottom: 4px; }
+  p.lead { color: var(--muted); margin: 0 0 12px; }
+  .card { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 12px; margin: 10px 0; }
+  table { border-collapse: collapse; width: 100%; }
+  td, th { border: 1px solid var(--line); padding: 6px 8px; text-align: left; vertical-align: top; }
+  td:first-child { width: 42%; color: var(--muted); }
+  .val { font-weight: 700; word-break: break-all; }
+  .OK { color: #7ee0a4; } .BAD { color: #f08a8a; } .PEND { color: #f0cf8a; }
+  button { background: #14532d; color: #fff; border: 0; border-radius: 6px; padding: 10px 14px; margin: 6px 6px 6px 0; cursor: pointer; font-family: inherit; font-size: 14px; }
+  button.secondary { background: #1f2a38; }
+  button:disabled { opacity: .45; cursor: not-allowed; }
+  pre { background: #0e141d; border: 1px solid var(--line); border-radius: 6px; padding: 10px; overflow-x: auto; white-space: pre-wrap; word-break: break-word; font-size: 12.5px; margin: 6px 0; }
+  textarea { width: 100%; min-height: 130px; background: #0e141d; color: var(--text); border: 1px solid var(--line); border-radius: 6px; padding: 8px; font-family: inherit; font-size: 12.5px; }
+  .msg { border-radius: 6px; padding: 10px 12px; margin: 8px 0; }
+  .msg.warn { background: var(--warnbg); border: 1px solid var(--warn); }
+  .msg.ok { background: var(--okbg); border: 1px solid var(--ok); }
+  .msg.bad { background: var(--badbg); border: 1px solid var(--bad); }
+  .hint { color: var(--muted); font-size: 12.5px; }
+  @media (max-width: 520px) { body { padding: 12px; } td:first-child { width: 40%; } button { width: 100%; } }
+</style>
+</head>
+<body>
+<main>
+  <h1>Concordium Wallet Ownership Verification</h1>
+  <p class="lead">Proves you control the AgentTrust staging owner account by signing a message. No transaction, no fee, no key ever leaves your wallet.</p>
+
+  <h2>Status</h2>
+  <div class="card">
+    <table>
+      <tr><td>Wallet provider</td><td class="val" id="st-provider">NOT DETECTED</td></tr>
+      <tr><td>Connected account</td><td class="val" id="st-account">NOT CONNECTED</td></tr>
+      <tr><td>Network</td><td class="val" id="st-network">UNVERIFIED</td></tr>
+      <tr><td>Cryptographic ownership</td><td class="val" id="st-ownership">NOT VERIFIED</td></tr>
+    </table>
+  </div>
+  <div id="notice"></div>
+
+  <h2>1. Wallet</h2>
+  <button id="btn-detect" onclick="detectWallet()">Detect Wallet</button>
+  <button id="btn-connect" class="secondary" onclick="connectWallet()">Connect Wallet</button>
+  <div class="hint">Expected owner: <code>4dWn8miA4PB7qE7mQpAPtG71JNWz5BBsNJPuq98znRF5evZg4d</code> · Expected network: Concordium Testnet (genesis prefix <code>4221332d34e1694168c2a0c0b3fd0f27</code>)</div>
+
+  <h2>2. Challenge</h2>
+  <button id="btn-generate" onclick="generateChallenge()" disabled>Generate challenge</button>
+  <div class="hint">Enabled only after the connected account MATCHes and the network PASSes. A challenge is single-use and expires after 300 seconds.</div>
+  <pre id="challenge-box">No challenge yet.</pre>
+  <div id="expiry-line" class="hint"></div>
+  <div class="msg warn" id="review-warning" style="display:none">Review the message above EXACTLY as shown. Your wallet will sign this exact text. If anything differs from what you expect, cancel in the wallet.</div>
+
+  <h2>3. Sign</h2>
+  <button id="btn-sign" onclick="signChallenge()" disabled>Sign challenge with wallet</button>
+  <div class="hint">Uses the official <code>provider.signMessage(account, message)</code>. No seed phrase, private key or passphrase is ever requested here.</div>
+  <pre id="sign-result">Not signed yet.</pre>
+
+  <h2>4. Proof for server-side verification</h2>
+  <button id="btn-copy" class="secondary" onclick="copyProof()" disabled>Copy proof JSON</button>
+  <textarea id="proof-json" readonly placeholder="The signed proof JSON appears here after signing..."></textarea>
+  <div class="hint">Send this JSON to Hermes. Ownership becomes VERIFIED only after the server verifies the signature against your on-chain credentials and consumes the nonce.</div>
+
+  <h2>Notes</h2>
+  <div class="hint">
+    Wallet extension not detected? Open this page in desktop Chromium (Chrome, Edge, Brave, Opera) with the Concordium Wallet extension installed.
+    Android browsers cannot install this extension; the mobile wallet connects through WalletConnect instead, which this page does not implement.
+  </div>
+</main>
+<script src="./concordiumHelpers.min.js"></script>
+<script>
+const EXPECTED_OWNER = '4dWn8miA4PB7qE7mQpAPtG71JNWz5BBsNJPuq98znRF5evZg4d';
+const EXPECTED_GENESIS = '4221332d34e1694168c2a0c0b3fd0f27';
+const EXPECTED_NETWORK = 'ccd:' + EXPECTED_GENESIS;
+let provider = null;
+let connected = { account: null, networkOk: false };
+
+const $ = (id) => document.getElementById(id);
+function setStatus(id, text, cls) { const el = $(id); el.textContent = text; el.className = 'val ' + (cls || ''); }
+function notice(text, kind) { $('notice').innerHTML = text ? '<div class="msg ' + (kind || 'warn') + '">' + text + '</div>' : ''; }
+function syncButtons() {
+  const canSign = !!provider && typeof provider.signMessage === 'function';
+  const valid = connected.account === EXPECTED_OWNER && connected.networkOk === true && canSign;
+  $('btn-generate').disabled = !valid;
+  const hasChallenge = !!$('challenge-box').dataset.message;
+  $('btn-sign').disabled = !valid || !hasChallenge;
+}
+
+async function detectWallet() {
+  const helpers = window.concordiumHelpers;
+  if (!helpers || typeof helpers.detectConcordiumProvider !== 'function') {
+    provider = null; setStatus('st-provider', 'NOT DETECTED', 'BAD');
+    notice('Wallet helper failed to load. Reload the page; if it persists, the page deployment is broken.', 'bad');
+    return null;
+  }
+  try {
+    provider = await helpers.detectConcordiumProvider(10000);
+  } catch {
+    provider = null; setStatus('st-provider', 'NOT DETECTED', 'BAD');
+    notice('Wallet extension tidak terdeteksi. Buka halaman ini di desktop Chromium dengan Concordium Wallet extension.', 'bad');
+    return null;
+  }
+  setStatus('st-provider', 'DETECTED', 'OK');
+  if (typeof provider.signMessage !== 'function') {
+    notice('BLOCKED: this provider has no signMessage method. Ownership cannot be proven; address match is NOT a substitute.', 'bad');
+    $('btn-generate').disabled = true; $('btn-sign').disabled = true;
+    return provider;
+  }
+  notice('Provider detected. Now connect the wallet.', 'ok');
+  return provider;
+}
+
+async function connectWallet() {
+  if (!provider) { const p = await detectWallet(); if (!p) return; }
+  $('btn-connect').disabled = true;
+  try {
+    let account = null;
+    if (typeof provider.getMostRecentlySelectedAccount === 'function') account = await provider.getMostRecentlySelectedAccount();
+    if (!account) account = await provider.connect();
+    if (!account) { setStatus('st-account', 'NOT CONNECTED', 'BAD'); notice('Connect returned no account. Unlock the wallet and retry.', 'bad'); return; }
+    const accountOk = account === EXPECTED_OWNER;
+    connected.account = accountOk ? account : null;
+    setStatus('st-account', account + (accountOk ? ' (MATCH)' : ' (MISMATCH)'), accountOk ? 'OK' : 'BAD');
+    if (!accountOk) notice('BLOCKED: connected account does not match the expected owner. Select the owner account in the wallet.', 'bad');
+
+    if (typeof provider.getSelectedChain !== 'function') {
+      connected.networkOk = false; setStatus('st-network', 'UNVERIFIED (no getSelectedChain)', 'PEND');
+      notice('BLOCKED: network cannot be read from this provider, so Testnet cannot be confirmed.', 'bad');
+      return;
+    }
+    let chain;
+    try { chain = await provider.getSelectedChain(); } catch (e) { chain = null; }
+    if (typeof chain !== 'string' || chain.length === 0) {
+      connected.networkOk = false; setStatus('st-network', 'UNVERIFIED', 'PEND');
+      notice('BLOCKED: network could not be read.', 'bad');
+      return;
+    }
+    const ok = chain.toLowerCase().startsWith(EXPECTED_GENESIS);
+    connected.networkOk = ok;
+    setStatus('st-network', ok ? 'PASS (Testnet)' : 'FAIL (wallet chain ' + chain.slice(0, 20) + '…)', ok ? 'OK' : 'BAD');
+    if (!ok) notice('BLOCKED: wallet is not on Concordium Testnet. Switch network in the wallet and reconnect.', 'bad');
+    else if (accountOk && (typeof provider.signMessage !== 'function')) notice('BLOCKED: signMessage tidak tersedia di provider ini. Ownership tidak dapat dibuktikan; address match bukan pengganti.', 'bad');
+    else if (accountOk) notice('Account MATCH and Network PASS. Generate a challenge.', 'ok');
+  } catch (e) {
+    notice('Connect failed: ' + (e && e.message ? e.message : String(e)), 'bad');
+  } finally {
+    $('btn-connect').disabled = false;
+    syncButtons();
+  }
+}
+
+function generateChallenge() {
+  if (connected.account !== EXPECTED_OWNER || connected.networkOk !== true) {
+    notice('BLOCKED: account and network must be valid before generating a challenge.', 'bad');
+    return;
+  }
+  const bytes = crypto.getRandomValues(new Uint8Array(32));
+  const nonce = [...bytes].map((b) => b.toString(16).padStart(2, '0')).join('');
+  const expires = Math.floor(Date.now() / 1000) + 300;
+  const message = ['agenttrust-ownership-proof', 'domain=agenttrust-staging', 'account=' + EXPECTED_OWNER, 'network=' + EXPECTED_NETWORK, 'nonce=' + nonce, 'expires=' + expires].join('\n');
+  const box = $('challenge-box');
+  box.textContent = message;
+  box.dataset.message = message;
+  box.dataset.expires = String(expires);
+  $('expiry-line').textContent = 'Expires at ' + new Date(expires * 1000).toISOString() + ' (' + expires + '). Single use.';
+  $('review-warning').style.display = 'block';
+  $('sign-result').textContent = 'Not signed yet.';
+  $('proof-json').value = '';
+  setStatus('st-ownership', 'NOT VERIFIED', 'PEND');
+  syncButtons();
+}
+
+async function signChallenge() {
+  const box = $('challenge-box');
+  const message = box.dataset.message;
+  const expires = Number(box.dataset.expires || 0);
+  if (!message) { notice('Generate a challenge first.', 'bad'); return; }
+  if (Math.floor(Date.now() / 1000) > expires) {
+    setStatus('st-ownership', 'NOT VERIFIED', 'PEND');
+    notice('Challenge expired. Generate a new one.', 'bad');
+    box.dataset.message = ''; box.textContent = 'No challenge yet.';
+    $('expiry-line').textContent = ''; $('review-warning').style.display = 'none';
+    syncButtons();
+    return;
+  }
+  if (connected.account !== EXPECTED_OWNER || connected.networkOk !== true) { notice('BLOCKED: account/network no longer valid. Reconnect.', 'bad'); return; }
+  if (!provider || typeof provider.signMessage !== 'function') { notice('BLOCKED: signMessage not available. Ownership stays NOT VERIFIED.', 'bad'); return; }
+  $('btn-sign').disabled = true;
+  try {
+    const signature = await provider.signMessage(connected.account, message);
+    const proof = { account: connected.account, network: EXPECTED_NETWORK, message, signature };
+    $('sign-result').textContent = 'SIGNED (not verified yet).\n' + JSON.stringify(signature, null, 1);
+    $('proof-json').value = JSON.stringify(proof, null, 1);
+    $('btn-copy').disabled = false;
+    setStatus('st-ownership', 'NOT VERIFIED (awaiting server verification)', 'PEND');
+    notice('Signed. Send the proof JSON to Hermes: ownership becomes VERIFIED only after server-side verification.', 'ok');
+  } catch (e) {
+    setStatus('st-ownership', 'NOT VERIFIED', 'BAD');
+    notice('Signing cancelled or rejected: ' + (e && e.message ? e.message : String(e)) + '. Ownership stays NOT VERIFIED.', 'bad');
+  } finally {
+    syncButtons();
+  }
+}
+
+function copyProof() {
+  const t = $('proof-json');
+  t.removeAttribute('readonly'); t.select(); document.execCommand('copy'); t.setAttribute('readonly', 'readonly');
+  notice('Proof JSON copied.', 'ok');
+}
+
+// Server verdict is never invented in the browser: the VERIFIED banner is
+// shown only when the verifier's nonce is passed back in the URL.
+window.addEventListener('load', () => {
+  try {
+    const verifiedNonce = new URLSearchParams(location.search).get('verified_nonce');
+    if (verifiedNonce) setStatus('st-ownership', 'VERIFIED (nonce ' + verifiedNonce.slice(0, 12) + '…)', 'OK');
+  } catch (e) { /* ignore */ }
+  detectWallet();
+});
+</script>
+</body>
+</html>
