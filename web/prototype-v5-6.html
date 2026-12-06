@@ -4236,6 +4236,40 @@
         width: 100%;
       }
     }
+    /* Send form at phone widths: the row is flex-wrap, but the inline
+       flex/min-width (recipient 220px, amount fixed 140px) would keep
+       the amount beside a squeezed recipient at 390px and could push
+       the row past the card below ~348px. At 390px both fields stack
+       full-width and the button goes full-width; the !important is
+       needed because the widths are inline styles. Below 348px every
+       row child drops its min-width and inputs stay 100%, so nothing
+       in the form can force horizontal overflow — body
+       overflow-x:hidden alone would only hide it. */
+    @media (max-width: 390px) {
+      .agent-send-recipient {
+        flex: 1 1 100% !important;
+        min-width: 0 !important;
+      }
+      .agent-send-amount {
+        flex: 1 1 100% !important;
+        min-width: 0 !important;
+      }
+      .agent-send-submit {
+        width: 100%;
+      }
+    }
+    @media (max-width: 348px) {
+      .agent-send-form-row {
+        min-width: 0;
+      }
+      .agent-send-form-row > * {
+        min-width: 0;
+      }
+      .agent-send-form-row input {
+        width: 100%;
+        min-width: 0;
+      }
+    }
     /* =====================================================================
        BEAUTIFY (GPT-6.2 Sol spec v2, Kaggle run 7677918) — paint only, in place.
        CSS + one decorative SVG in the Dashboard hero. No layout, structure,
@@ -10099,10 +10133,10 @@
         <div style="margin-top:12px;padding:10px 12px;border:1px solid var(--border-hairline);border-radius:var(--radius-xs);background:var(--bg-subtle);">
           <div style="font-weight:700;font-size:13px;margin-bottom:6px;"><svg class="at-sec-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m22 2-7 20-4-9-9-4Z"/><path d="M22 2 11 13"/></svg>Send CCD (x402 checkout)</div>
           <p style="font-size:12.5px;color:var(--text-secondary);margin:0 0 8px;">Sends CCD from this agent wallet to the recipient below. The payment is prepared on the server, approved by you in the Agent Wallet Approval frame, signed by this wallet's key, and settled through the facilitator. Only a provider-confirmed finalized transaction counts as paid — any other outcome is reported with its own status, never as success.</p>
-          <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:flex-end;">
-            <label style="flex:2;min-width:220px;font-size:12px;color:var(--text-secondary);">Recipient (Concordium account)<input id="agent-send-recipient" type="text" autocomplete="off" spellcheck="false" placeholder="4..." style="width:100%;margin-top:4px;"></label>
-            <label style="flex:0 0 140px;font-size:12px;color:var(--text-secondary);">Amount (CCD)<input id="agent-send-amount" type="text" inputmode="decimal" autocomplete="off" spellcheck="false" placeholder="0.0005" style="width:100%;margin-top:4px;"></label>
-            <button type="button" class="btn-sm-accent" id="agent-send-btn"><svg class="at-btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m22 2-7 20-4-9-9-4Z"/><path d="M22 2 11 13"/></svg>Prepare &amp; Send</button>
+          <div class="agent-send-form-row" style="display:flex;gap:8px;flex-wrap:wrap;align-items:flex-end;">
+            <label class="agent-send-recipient" style="flex:2;min-width:220px;font-size:12px;color:var(--text-secondary);">Recipient (Concordium account)<input id="agent-send-recipient" type="text" autocomplete="off" spellcheck="false" placeholder="4..." style="width:100%;margin-top:4px;"></label>
+            <label class="agent-send-amount" style="flex:0 0 140px;font-size:12px;color:var(--text-secondary);">Amount (CCD)<input id="agent-send-amount" type="text" inputmode="decimal" autocomplete="off" spellcheck="false" placeholder="0.0005" style="width:100%;margin-top:4px;"></label>
+            <button type="button" class="btn-sm-accent agent-send-submit" id="agent-send-btn"><svg class="at-btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m22 2-7 20-4-9-9-4Z"/><path d="M22 2 11 13"/></svg>Prepare &amp; Send</button>
           </div>
           <div id="agent-send-status" role="status" aria-live="polite" style="font-size:12.5px;color:var(--text-secondary);margin-top:8px;"></div>
         </div>` : '';

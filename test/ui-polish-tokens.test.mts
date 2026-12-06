@@ -232,3 +232,53 @@ test('15. no hex literal inside any badge rule; placeholder and verified border 
   const inconclusiveDot = css.match(/\.badge-inconclusive::before\s*\{([^}]*)\}/);
   assert.ok((inconclusiveDot?.[1] as string).includes('background: var(--text-muted)'), 'inconclusive dot follows --text-muted');
 });
+
+function mediaBlock(css: string, query: string): string {
+  const start = css.indexOf(query);
+  assert.ok(start >= 0, `${query} block present`);
+  let depth = 0;
+  for (let j = css.indexOf('{', start); j < css.length; j++) {
+    if (css[j] === '{') depth++;
+    else if (css[j] === '}') {
+      depth--;
+      if (depth === 0) return css.slice(start, j + 1);
+    }
+  }
+  throw new Error(`unbalanced block ${query}`);
+}
+
+test('16. Send form stacks full-width at 390px instead of squeezing beside the amount', () => {
+  const css = styleBlock();
+  const block = mediaBlock(css, '@media (max-width: 390px)');
+  for (const sel of ['.agent-send-recipient', '.agent-send-amount']) {
+    assert.ok(block.includes(sel), `${sel} has a 390px rule`);
+  }
+  assert.ok(block.includes('flex: 1 1 100% !important'), 'fields stack full-width');
+  assert.ok(block.includes('min-width: 0 !important'), 'inline min-width is overridden');
+  assert.ok(block.includes('.agent-send-submit'), 'submit button has a 390px rule');
+  assert.ok(block.includes('width: 100%'), 'submit button goes full-width');
+  // The form carries the class hooks (ids alone cannot be targeted:
+  // the widths are inline styles, so the rules need classes).
+  assert.ok(html.includes('class="agent-send-form-row"'), 'send row has its class hook');
+  assert.ok(html.includes('class="agent-send-recipient"'), 'recipient label has its class hook');
+  assert.ok(html.includes('class="agent-send-amount"'), 'amount label has its class hook');
+  assert.ok(html.includes('agent-send-submit'), 'submit button has its class hook');
+  assert.ok(html.includes('id="agent-send-recipient"'), 'recipient id stays');
+  assert.ok(html.includes('id="agent-send-amount"'), 'amount id stays');
+});
+
+test('17. below 348px no send-form child can force horizontal overflow; bell sheet offset stands', () => {
+  const css = styleBlock();
+  const block = mediaBlock(css, '@media (max-width: 348px)');
+  assert.ok(block.includes('.agent-send-form-row'), 'row has a 348px rule');
+  assert.ok(block.includes('.agent-send-form-row > *'), 'row children drop their min-width');
+  assert.ok(block.includes('.agent-send-form-row input'), 'inputs have a 348px rule');
+  assert.ok(block.includes('min-width: 0'), 'min-width is zeroed');
+  assert.ok(block.includes('width: 100%'), 'inputs stay full-width');
+  // The bell sheet offset is the measured value (testnet-banner bottom
+  // 223px at 390px + 8px gap); its measurement comment and the banner
+  // rule it depends on are unchanged, so the offset stands.
+  assert.ok(css.includes('top: 231px'), 'bell sheet stays at top 231px');
+  assert.ok(html.includes('measured testnet-banner bottom (223px at'), 'measurement comment intact');
+  assert.ok(css.includes('.notify-popover'), 'bell sheet rule present');
+});
