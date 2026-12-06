@@ -5571,9 +5571,6 @@
 
             <!-- Wallet connection lives in the global header, not on this
                  page. This page shows session info only. -->
-            <div style="display:flex;align-items:center;flex-wrap:wrap;gap:12px;">
-              <button type="button" class="btn-sm-ghost" id="connect-wallet-secondary-btn">Inspect WalletConnect Spec <svg class="at-btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14"/><path d="m12 5 7 7-7 7"/></svg></button>
-            </div>
             <!-- Real wallet connection state (T5). Shows only server-derived
                  data: account, network, agent, pairing, session status/expiry.
                  No balances, no transaction history, no demo content. -->
@@ -11601,12 +11598,12 @@
 
     // Real Concordium Browser Wallet connection (T5). The Connect Wallet
     // button runs the full flow: extension detection → Testnet account →
-    // challenge → wallet signature → server ownership verification → CIS-8004
-    // identity check → pairing → server session, validated through
-    // GET /api/session. The bearer credential stays in memory only.
-    // The secondary button still describes WalletConnect, which is out of
-    // scope for T5 and remains not implemented.
-    //
+    // re-authentication challenge for the already-paired agent → the page
+    // shows the registered signer in full, the operator confirms, then
+    // the wallet signs → server session, validated through GET /api/session.
+    // An unpaired agent takes the original pairing flow instead: challenge
+    // → wallet signature → server ownership verification → CIS-8004 identity
+    // check → pairing → server session. The bearer credential stays in memory only.
     // The wallet state machine in wallet-connect.mjs is the single source of
     // truth for the whole Wallet UI. Every transition calls
     // updateWalletMainUI with the same (state, context) pair, so the page
@@ -11865,14 +11862,6 @@
       });
     }
 
-    function openWalletNotImplementedModal() {
-      openModal(
-        'WalletConnect Protocol (Not Implemented)',
-        'WalletConnect is not implemented in this iteration. The live path is the Concordium Browser Wallet extension: it displays the authenticated account address, active network (Testnet), agent, and session status directly from the connected wallet and the pairing server.'
-      );
-    }
-    document.getElementById('connect-wallet-secondary-btn').addEventListener('click', openWalletNotImplementedModal);
-
     /* =========================================================================
        6. AgentTrust CALL STATISTICS ACCENT BAR + SETTLEMENT LINE SVG CHART (7D/30D/90D)
        ========================================================================= */
@@ -11977,17 +11966,8 @@
     const modalHeading = document.getElementById('modal-heading');
     const modalText = document.getElementById('modal-text');
 
-    /* Task 05 P2: modal focus trap + restore (hand-applied to the spliced tail:
-       Argon's output truncated before openModal). */
+    /* Modal focus trap + restore. */
     let modalLastFocused = null;
-    function openModal(title, text) {
-      modalLastFocused = document.activeElement;
-      modalHeading.textContent = title;
-      modalText.textContent = text;
-      modal.classList.add('open');
-      const closeBtn = document.getElementById('close-modal-btn');
-      if (closeBtn) closeBtn.focus();
-    }
     function closeModal() {
       modal.classList.remove('open');
       if (modalLastFocused && document.contains(modalLastFocused)) modalLastFocused.focus();
