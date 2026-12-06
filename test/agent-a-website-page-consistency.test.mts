@@ -183,6 +183,7 @@ const pageSession = new CapabilityFreeSession({
     extractFunctionSource('formatLiveNetwork'),
     extractFunctionSource('formatLiveEnergy'),
     extractFunctionSource('liveRowStateBadge'),
+    extractFunctionSource('checkoutLifecycleBadge'),
     extractFunctionSource('liveProofProgress'),
     extractFunctionSource('renderLiveProofProgress'),
     extractFunctionSource('formatBlockTimeWib'),
@@ -262,7 +263,7 @@ const pageSession = new CapabilityFreeSession({
   exports: [
     'enrichLiveTxRows', 'shortAddr', 'formatLiveAmount', 'formatLiveFee',
     'formatLiveBlock', 'formatLiveNetwork', 'formatLiveEnergy',
-    'liveRowStateBadge', 'liveProofProgress', 'renderLiveProofProgress',
+    'liveRowStateBadge', 'checkoutLifecycleBadge', 'liveProofProgress', 'renderLiveProofProgress',
     'formatBlockTimeWib', 'formatLiveTxTime', 'buildLiveTxTableHTML',
     'liveTxTableSignature', 'readinessStateLabel', 'readinessDetailHtml',
     'confirmedAccountAddress', 'provisioningHtml', 'recoveryGuaranteeHtml',
@@ -328,6 +329,7 @@ const page = {
   formatLiveNetwork: (p: unknown) => pageCallSync('formatLiveNetwork', p).value as string,
   formatLiveEnergy: (p: unknown) => pageCallSync('formatLiveEnergy', p).value as string,
   liveRowStateBadge: (state: unknown) => pageCallSync('liveRowStateBadge', state).value as string,
+  checkoutLifecycleBadge: (stage: unknown, reason?: unknown) => pageCallSync('checkoutLifecycleBadge', stage, reason ?? null).value as string,
   liveProofProgress: (p: unknown) => pageCallSync('liveProofProgress', p).value as { percent: number | null; label: string },
   renderLiveProofProgress: (p: unknown) => pageCallSync('renderLiveProofProgress', p).value as string,
   formatLiveTxTime: (updatedAt: unknown) => pageCallSync('formatLiveTxTime', updatedAt).value as string,
@@ -1510,6 +1512,50 @@ test('52. stale balance is visible next to the number, with the last good read t
   eq(r.afterClearChildren, 1, 'clear removes the note');
   eq(r.afterClearTitle, '', 'clear clears the title');
   eq(r.afterClearStale, true, 'clear clears the stale flag');
+});
+
+test('53. lifecycle badges name each observable step and never say Finalized', () => {
+  const paired = page.checkoutLifecycleBadge('paired');
+  ok(paired.includes('>PAIRED<'), 'paired badge');
+  ok(paired.includes('badge-live'), 'paired is a live badge');
+  const created = page.checkoutLifecycleBadge('wallet_created');
+  ok(created.includes('>WALLET CREATED<'), 'wallet-created badge');
+  ok(created.includes('badge-live'), 'wallet-created is a live badge');
+  const signed = page.checkoutLifecycleBadge('signed');
+  ok(signed.includes('>SIGNED<'), 'signed badge');
+  ok(signed.includes('badge-live'), 'signed is a live badge');
+  for (const stage of ['broadcast', 'submitted']) {
+    const out = page.checkoutLifecycleBadge(stage);
+    ok(out.includes('SUBMITTED — AWAITING FINALIZATION'), stage + ' reads submitted, awaiting finalization');
+    ok(out.includes('badge-pending'), stage + ' is a pending badge');
+  }
+  for (const reason of ['user_rejected', 'signing_request_expired', 'session_mismatch']) {
+    const out = page.checkoutLifecycleBadge('failed', reason);
+    ok(out.includes('>FAILED'), 'failed badge');
+    ok(out.includes(reason), 'failed badge carries the existing reason: ' + reason);
+    ok(out.includes('badge-failed'), 'failed is a failed badge');
+  }
+  eq(page.checkoutLifecycleBadge('bogus'), '', 'unknown stage renders nothing');
+  for (const stage of ['paired', 'wallet_created', 'signed', 'broadcast', 'submitted', 'failed']) {
+    notOk(page.checkoutLifecycleBadge(stage, 'user_rejected').includes('Finalized'), 'lifecycle badge never says Finalized: ' + stage);
+  }
+  // Strips exist where the flows write them.
+  ok(html.includes('id="agent-send-lifecycle"'), 'Send form carries a lifecycle strip');
+  ok(html.includes('id="create-agent-lifecycle"'), 'create-agent form carries a lifecycle strip');
+  // Wiring: the create flow sets PAIRED after /api/pair and WALLET
+  // CREATED only when the provision response says created, and the
+  // checkout sets SIGNED after approval, SUBMITTED on confirm, FAILED
+  // on refusal / rejection / expiry — from the reasons already used.
+  const createSrc = extractFunctionSource('createAgentAndProvision');
+  ok(createSrc.includes("setLifecycleBadge('create-agent-lifecycle', 'paired')"), 'pair success sets PAIRED');
+  ok(createSrc.includes("setLifecycleBadge('create-agent-lifecycle', 'wallet_created')"), 'provision-created sets WALLET CREATED');
+  ok(createSrc.includes("setLifecycleBadge('create-agent-lifecycle', 'failed'"), 'create failures set FAILED');
+  eq(createSrc.split("'wallet_created'").length - 1, 1, 'WALLET CREATED is set in exactly one place (created === true only)');
+  const checkoutSrc = extractFunctionSource('runAgentCheckout');
+  ok(checkoutSrc.includes("setLifecycleBadge('agent-send-lifecycle', 'signed')"), 'approval success sets SIGNED');
+  ok(checkoutSrc.includes("setLifecycleBadge('agent-send-lifecycle', 'submitted')"), 'confirm sets SUBMITTED');
+  ok(checkoutSrc.includes("setLifecycleBadge('agent-send-lifecycle', 'failed'"), 'refusal / rejection sets FAILED');
+  ok(checkoutSrc.includes('// Lifecycle stays SUBMITTED even when finalized'), 'finalized keeps the submitted badge, outcome text separate');
 });
 
 // ═══ runner ═════════════════════════════════════════════════════════════

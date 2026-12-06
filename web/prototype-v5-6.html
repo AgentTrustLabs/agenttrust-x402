@@ -5411,6 +5411,7 @@
               </div>
             </div>
             <div id="create-agent-status" role="status" aria-live="polite" style="font-size:12.5px;color:var(--text-secondary);padding:8px 0;"></div>
+            <div id="create-agent-lifecycle" style="font-size:12.5px;padding:2px 0 8px;" aria-live="polite"></div>
             <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:12px;padding-top:6px;">
               <span style="font-size:12px;color:var(--text-secondary)">Owner: <strong id="create-agent-owner-label">not connected</strong></span>
               <span style="display:flex;gap:6px;flex-wrap:wrap;">
@@ -8348,6 +8349,25 @@
       }
       return '<span class="badge-failed">Not finalized — ' + escapeHtml(String(state || 'unknown')).toUpperCase() + '</span>';
     }
+    /* Checkout / provisioning lifecycle badge. Pure: stage -> badge html.
+       Stages are observable steps only — PAIRED, WALLET CREATED, SIGNED,
+       BROADCAST / SUBMITTED, FAILED. A lifecycle badge NEVER says
+       Finalized: finality is an evidence-gated verdict (liveProofProgress
+       === 100), never a lifecycle step, so a submitted payment keeps the
+       submitted badge while the outcome text says what the chain says. */
+    function checkoutLifecycleBadge(stage, reason) {
+      const r = reason ? ' — ' + escapeHtml(String(reason)) : '';
+      if (stage === 'paired') return '<span class="badge-live"><svg class="at-status-ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="m8.5 12.2 2.4 2.4 4.6-4.8"/></svg>PAIRED</span>';
+      if (stage === 'wallet_created') return '<span class="badge-live"><svg class="at-status-ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="m8.5 12.2 2.4 2.4 4.6-4.8"/></svg>WALLET CREATED</span>';
+      if (stage === 'signed') return '<span class="badge-live"><svg class="at-status-ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="m8.5 12.2 2.4 2.4 4.6-4.8"/></svg>SIGNED</span>';
+      if (stage === 'broadcast' || stage === 'submitted') return '<span class="badge-pending"><svg class="at-status-ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 6v6l4 2"/></svg>SUBMITTED — AWAITING FINALIZATION</span>';
+      if (stage === 'failed') return '<span class="badge-failed"><svg class="at-status-ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="m15 9-6 6"/><path d="m9 9 6 6"/></svg>FAILED' + r + '</span>';
+      return '';
+    }
+    function setLifecycleBadge(elId, stage, reason) {
+      const el = document.getElementById(elId);
+      if (el) el.innerHTML = checkoutLifecycleBadge(stage, reason);
+    }
     /* Proof Progress is 100% only when BOTH the stored state is `finalized`
        AND the row carries genuine live evidence (available + finalized
        + observed finalized + non-blank source + 64-hex block hash).
@@ -10636,6 +10656,7 @@
             <button type="button" class="btn-sm-accent" id="agent-send-btn">Prepare &amp; Send</button>
           </div>
           <div id="agent-send-status" role="status" aria-live="polite" style="font-size:12.5px;color:var(--text-secondary);margin-top:8px;"></div>
+          <div id="agent-send-lifecycle" style="margin-top:6px;" aria-live="polite"></div>
         </div>` : '';
       const detailNotes = ''
         + (w.status === 'recovery_required' ? '<p style="font-size:12.5px;color:var(--text-secondary);">Recovery requires a backend re-provision path — not yet available. This wallet cannot pay until the backend provides one.</p>' : '')
@@ -10790,11 +10811,13 @@
             }),
           }, 15000);
         } catch (err) {
+          setLifecycleBadge('agent-send-lifecycle', 'failed', errText(err));
           say('Checkout preparation failed — ' + escapeHtml(errText(err)) + ' Nothing was signed.');
           return;
         }
         if (prepared.status !== 200 || !prepared.body || prepared.body.ok !== true) {
           const reason = prepared.body && prepared.body.error ? String(prepared.body.error) : 'http_' + prepared.status;
+          setLifecycleBadge('agent-send-lifecycle', 'failed', reason);
           say('Checkout preparation refused (' + escapeHtml(reason) + '). ' + (reason.indexOf('wallet_not_payment_ready') === 0 ? 'The wallet is not payment-ready: check its provisioning, recovery credential, funding, and spending policy (bounded_auto) on the Permissions page.' : 'Nothing was signed.'));
           return;
         }
@@ -10810,9 +10833,11 @@
           try {
             await apiJsonTimeout('/api/x402/cancel', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ checkoutId: checkout.checkoutId }) }, 10000);
           } catch { /* the checkout expires on its own; the cancel is best-effort */ }
+          setLifecycleBadge('agent-send-lifecycle', 'failed', String(signed.reason || 'rejected'));
           say('Checkout not signed (' + escapeHtml(String(signed.reason || 'rejected')) + '). Nothing was sent; the prepared checkout was cancelled.');
           return;
         }
+        setLifecycleBadge('agent-send-lifecycle', 'signed');
         say('Signed — confirming the checkout…');
         let confirmed;
         try {
@@ -10830,17 +10855,23 @@
         const explorer = body.checkout && body.checkout.explorerUrl ? String(body.checkout.explorerUrl) : (body.receipt && body.receipt.explorerUrl ? String(body.receipt.explorerUrl) : null);
         const txLine = txHash ? ' Transaction: <code>' + escapeHtml(txHash) + '</code>' + (explorer ? ' · <a target="_blank" rel="noopener" href="' + escapeHtml(explorer) + '">View on CCDExplorer →</a>' : '') : '';
         if (confirmed.status === 200 && body.ok === true && body.status === 'finalized') {
-          say('<strong>Paid — finalized on chain.</strong> Amount: <strong>' + escapeHtml(fmtMicroCcd(checkout.amountMicroCcd)) + '</strong> · To: <code>' + escapeHtml(checkout.payTo) + '</code>.' + txLine + ' <a href="#/transactions" class="text-link">View in Transactions →</a>');
+          // Lifecycle stays SUBMITTED even when finalized: finality is
+          // the outcome text below, never the lifecycle badge.
+          setLifecycleBadge('agent-send-lifecycle', 'submitted');
+          say('<strong>Paid — finalized on chain.</strong> Amount: <strong>' + escapeHtml(fmtMicroCcd(checkout.amountMicroCcd)) + '</strong> · To: <code>' + escapeHtml(checkout.payTo) + '</code>.' + txLine + ' <a href="#/transactions" class="text-link">View in Transactions <svg class="at-btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14"/><path d="m12 5 7 7-7 7"/></svg></a>');
           // The payment changed this wallet's balance: force the
           // list refresh (which re-reads balances) instead of firing
           // a second, duplicate balance read for the same wallet
           // alongside it.
           void loadAgentWallets(true);
         } else if (body.status === 'pending') {
+          setLifecycleBadge('agent-send-lifecycle', 'submitted');
           say('<strong>Settled, not yet finalized.</strong> The facilitator returned a transaction, but the chain has not finalized it yet. Do not treat this as paid.' + txLine + ' Re-check it in <a href="#/transactions" class="text-link">Transactions</a>.');
         } else if (body.status === 'unknown') {
+          if (txHash) setLifecycleBadge('agent-send-lifecycle', 'submitted');
           say('<strong>Outcome unknown.</strong> ' + escapeHtml(String(body.error || 'the settlement outcome could not be determined')) + '.' + txLine + ' Do not re-send blindly — check the Transactions page first.');
         } else {
+          setLifecycleBadge('agent-send-lifecycle', 'failed', String(body.error || 'the payment was refused'));
           say('<strong>Checkout rejected.</strong> ' + escapeHtml(String(body.error || 'the payment was refused')) + '. Nothing was paid.' + txLine);
         }
       } finally {
@@ -11382,6 +11413,7 @@
         try {
           signature = await signOwnerMessage(challenge.message);
         } catch (err) {
+          setLifecycleBadge('create-agent-lifecycle', 'failed', errText(err));
           say('Pairing signature cancelled or failed — ' + escapeHtml(errText(err)) + ' No agent created.');
           return;
         }
@@ -11394,7 +11426,9 @@
           if (res.status !== 200 || !res.body || !res.body.ok) throw new Error(res.body && res.body.error ? res.body.error : 'pair failed (HTTP ' + res.status + ')');
           // The pair response may carry a session secret — it is ignored
           // on purpose: the wallet-connect module owns the live session.
+          setLifecycleBadge('create-agent-lifecycle', 'paired');
         } catch (err) {
+          setLifecycleBadge('create-agent-lifecycle', 'failed', errText(err));
           say('Pairing failed — ' + escapeHtml(errText(err)) + ' No agent created.');
           return;
         }
@@ -11411,6 +11445,7 @@
         if (res.status !== 200 || !res.body || !res.body.ok) throw new Error(res.body && res.body.error ? res.body.error : 'provision challenge failed (HTTP ' + res.status + ')');
         pChallenge = res.body;
       } catch (err) {
+        setLifecycleBadge('create-agent-lifecycle', 'failed', errText(err));
         say('Provision challenge failed — ' + escapeHtml(errText(err)) + ' Agent paired but no wallet provisioned.');
         return;
       }
@@ -11418,6 +11453,7 @@
       try {
         pSignature = await signOwnerMessage(pChallenge.message);
       } catch (err) {
+        setLifecycleBadge('create-agent-lifecycle', 'failed', errText(err));
         say('Provision signature cancelled or failed — ' + escapeHtml(errText(err)) + ' Agent paired but no wallet provisioned.');
         return;
       }
@@ -11430,6 +11466,7 @@
         if (res.status !== 200 || !res.body || !res.body.ok) throw new Error(res.body && res.body.error ? res.body.error : 'provision failed (HTTP ' + res.status + ')');
         const w = res.body.wallet;
         if (res.body.created === true) {
+          setLifecycleBadge('create-agent-lifecycle', 'wallet_created');
           say('Agent #' + escapeHtml(String(agentId)) + ' created — wallet <code>' + escapeHtml(w.walletId) + '</code> provisioned (status: ' + escapeHtml(w.status) + ').' + (confirmedAccountAddress(w) ? '' : ' No confirmed on-chain account yet — credential deployment pending.'));
         } else if (res.body.created === false) {
           say('Agent #' + escapeHtml(String(agentId)) + ' already has a wallet — reusing existing wallet <code>' + escapeHtml(w.walletId) + '</code> (status: ' + escapeHtml(w.status) + '). No new wallet was created.' + (confirmedAccountAddress(w) ? '' : ' No confirmed on-chain account yet — credential deployment pending.'));
@@ -11438,6 +11475,7 @@
         }
         await loadAgentsPage();
       } catch (err) {
+        setLifecycleBadge('create-agent-lifecycle', 'failed', errText(err));
         say('Wallet provisioning failed — ' + escapeHtml(errText(err)));
       }
     }
