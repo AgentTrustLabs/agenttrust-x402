@@ -1,10 +1,14 @@
 // Browser entry for signing the approved CIS-8004 registration from the
 // review page through the Concordium Wallet for Web extension.
 //
-// The extension's official API is provider.sendTransaction(account, type,
-// payload) with SDK-typed payload fields (never raw hex/numbers), so this
-// module is bundled with the real @concordium/web-sdk and the page only
-// calls these functions. No key material is ever handled here.
+// WHY THIS SHAPE: the extension's compatibility layer deliberately OVERWRITES
+// the Update payload's `message` with `Parameter.empty()` and re-serializes it
+// from the separate `parameters` + `schema` arguments
+// (concordium-browser-wallet: wallet-api/compatibility.ts +
+// shared/utils/payload-helpers.ts `parsePayload`). Passing an already-encoded
+// `message` therefore signs an EMPTY parameter, which the contract rejects.
+// We pass the same schema-driven path the extension uses, and verify locally
+// that it reproduces the approved parameter bytes before opening the wallet.
 import {
   AccountTransactionType,
   CcdAmount,
@@ -13,8 +17,9 @@ import {
   Parameter,
   ReceiveName,
 } from '@concordium/web-sdk';
+import { serializeReceiveContractParameters } from '@concordium/rust-bindings';
 
-/** Build the Update payload from the unsigned transaction JSON shown on the page. */
+/** Build the Update payload the extension expects (message intentionally left to the wallet). */
 export function buildUpdatePayload(txJson) {
   const payload = txJson && txJson.payload ? txJson.payload : {};
   const header = txJson && txJson.header ? txJson.header : {};
@@ -22,8 +27,34 @@ export function buildUpdatePayload(txJson) {
     amount: CcdAmount.fromMicroCcd(BigInt(String(payload.amount ?? '0'))),
     address: ContractAddress.create(BigInt(payload.address.index), BigInt(payload.address.subindex ?? 0)),
     receiveName: ReceiveName.fromStringUnchecked(payload.receiveName),
-    message: Parameter.fromHexString(payload.message),
+    message: Parameter.empty(),
     maxContractExecutionEnergy: Energy.create(BigInt(String(header.executionEnergyAmount))),
+  };
+}
+
+function toHex(bytes) {
+  return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+/**
+ * Re-serialize the contract parameters exactly like the extension does
+ * (schema-driven, module schema of the deployed contract) and compare with the
+ * approved parameter bytes. Returns the comparison; never signs.
+ */
+export function verifyParameters({ schemaHex, contractName, entrypoint, parameters, expectedParameterHex }) {
+  const producedHex = serializeReceiveContractParameters(
+    JSON.stringify(parameters),
+    schemaHex,
+    contractName,
+    entrypoint,
+    0,
+    true,
+  );
+  return {
+    producedHex,
+    producedLength: producedHex.length / 2,
+    expectedLength: expectedParameterHex.length / 2,
+    matches: producedHex === expectedParameterHex,
   };
 }
 
@@ -36,16 +67,23 @@ export function describeUpdate(txJson) {
     receiveName: p.receiveName.toString(),
     amountMicroCcd: p.amount.microCcdAmount.toString(),
     energy: p.maxContractExecutionEnergy.value.toString(),
-    parameterHex: Array.from(p.message.buffer, (b) => b.toString(16).padStart(2, '0')).join(''),
+    messageHexAtBoundary: toHex(p.message.buffer),
   };
 }
 
 /**
- * Ask the wallet to sign and submit the registration. Resolves with the
- * transaction hash the wallet returns; the wallet broadcasts only after the
- * operator confirms in its own UI.
+ * Ask the wallet to sign and submit the registration with the schema-driven
+ * parameter path. Resolves with the transaction hash the wallet returns; the
+ * wallet broadcasts only after the operator confirms in its own UI.
  */
-export async function sendRegistration(provider, account, txJson) {
+export async function sendRegistration(provider, account, txJson, parameters, schemaBase64, schemaVersion = 0) {
   const payload = buildUpdatePayload(txJson);
-  return provider.sendTransaction(account, AccountTransactionType.Update, payload);
+  return provider.sendTransaction(
+    account,
+    AccountTransactionType.Update,
+    payload,
+    parameters,
+    { type: 'module', value: schemaBase64 },
+    schemaVersion,
+  );
 }

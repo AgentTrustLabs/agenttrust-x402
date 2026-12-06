@@ -3159,7 +3159,7 @@ var require_bignumber = __commonJS({
 var require_stringify = __commonJS({
   "../../../opt/agenttrust/node_modules/json-bigint/lib/stringify.js"(exports, module) {
     var BigNumber = require_bignumber();
-    var JSON = module.exports;
+    var JSON2 = module.exports;
     (function() {
       "use strict";
       function f(n2) {
@@ -3244,8 +3244,8 @@ var require_stringify = __commonJS({
             return v;
         }
       }
-      if (typeof JSON.stringify !== "function") {
-        JSON.stringify = function(value, replacer, space) {
+      if (typeof JSON2.stringify !== "function") {
+        JSON2.stringify = function(value, replacer, space) {
           var i2;
           gap = "";
           indent = "";
@@ -5454,6 +5454,18 @@ function R(A2) {
     A3 < 132 || (w[A3] = o, o = A3);
   }(A2), I2;
 }
+function c(A2, I2, g2, Q2, C2, E2) {
+  let D2, w2;
+  try {
+    const Y2 = B.__wbindgen_add_to_stack_pointer(-16), s2 = y(A2, B.__wbindgen_malloc, B.__wbindgen_realloc), c2 = G, U2 = y(I2, B.__wbindgen_malloc, B.__wbindgen_realloc), L2 = G, S2 = y(g2, B.__wbindgen_malloc, B.__wbindgen_realloc), K2 = G, H2 = y(Q2, B.__wbindgen_malloc, B.__wbindgen_realloc), q2 = G;
+    B.serializeReceiveContractParameters(Y2, s2, c2, U2, L2, S2, K2, H2, q2, k(C2) ? 16777215 : C2, k(E2) ? 16777215 : E2 ? 1 : 0);
+    var o2 = a().getInt32(Y2 + 0, true), N2 = a().getInt32(Y2 + 4, true), M2 = a().getInt32(Y2 + 8, true), F2 = a().getInt32(Y2 + 12, true), h2 = o2, J2 = N2;
+    if (F2) throw h2 = 0, J2 = 0, R(M2);
+    return D2 = h2, w2 = J2, i(h2, J2);
+  } finally {
+    B.__wbindgen_add_to_stack_pointer(16), B.__wbindgen_free(D2, w2, 1);
+  }
+}
 function K(A2, I2, g2) {
   let Q2, C2;
   try {
@@ -6059,8 +6071,27 @@ function buildUpdatePayload(txJson) {
     amount: CcdAmount_exports.fromMicroCcd(BigInt(String(payload.amount ?? "0"))),
     address: ContractAddress_exports.create(BigInt(payload.address.index), BigInt(payload.address.subindex ?? 0)),
     receiveName: ReceiveName_exports.fromStringUnchecked(payload.receiveName),
-    message: Parameter_exports2.fromHexString(payload.message),
+    message: Parameter_exports2.empty(),
     maxContractExecutionEnergy: Energy_exports.create(BigInt(String(header.executionEnergyAmount)))
+  };
+}
+function toHex(bytes) {
+  return Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+}
+function verifyParameters({ schemaHex, contractName, entrypoint, parameters, expectedParameterHex }) {
+  const producedHex = c(
+    JSON.stringify(parameters),
+    schemaHex,
+    contractName,
+    entrypoint,
+    0,
+    true
+  );
+  return {
+    producedHex,
+    producedLength: producedHex.length / 2,
+    expectedLength: expectedParameterHex.length / 2,
+    matches: producedHex === expectedParameterHex
   };
 }
 function describeUpdate(txJson) {
@@ -6071,17 +6102,25 @@ function describeUpdate(txJson) {
     receiveName: p2.receiveName.toString(),
     amountMicroCcd: p2.amount.microCcdAmount.toString(),
     energy: p2.maxContractExecutionEnergy.value.toString(),
-    parameterHex: Array.from(p2.message.buffer, (b) => b.toString(16).padStart(2, "0")).join("")
+    messageHexAtBoundary: toHex(p2.message.buffer)
   };
 }
-async function sendRegistration(provider, account, txJson) {
+async function sendRegistration(provider, account, txJson, parameters, schemaBase64, schemaVersion = 0) {
   const payload = buildUpdatePayload(txJson);
-  return provider.sendTransaction(account, AccountTransactionType.Update, payload);
+  return provider.sendTransaction(
+    account,
+    AccountTransactionType.Update,
+    payload,
+    parameters,
+    { type: "module", value: schemaBase64 },
+    schemaVersion
+  );
 }
 export {
   buildUpdatePayload,
   describeUpdate,
-  sendRegistration
+  sendRegistration,
+  verifyParameters
 };
 /*! Bundled license information:
 
