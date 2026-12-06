@@ -193,3 +193,42 @@ test('14. pending and failed badges follow theme tokens, not hardcoded light col
     assert.ok(dark.includes(token), `dark theme defines ${token}`);
   }
 });
+
+test('15. no hex literal inside any badge rule; placeholder and verified border are themed tokens', () => {
+  const css = styleBlock();
+  const hex = /#[0-9A-Fa-f]{3,8}\b/;
+  // The whole badge section: base rule, each variant, each ::before dot.
+  const section = css.slice(css.indexOf('Unified Status & Provenance Badges'), css.indexOf('AgentTrust Global White Top Bar'));
+  assert.ok(section.length > 0, 'badge section present');
+  assert.ok(!hex.test(section), 'no hex literal anywhere in the badge rules');
+  // The live-table badge glow lives outside the badge section.
+  const glow = css.match(/#live-tx-table-mount \.badge-live,\s*#live-tx-table-mount \.badge-verified\s*\{([^}]*)\}/);
+  assert.ok(glow, 'live-table badge glow rule present');
+  assert.ok((glow[1] as string).includes('box-shadow: var(--badge-table-glow)'), 'glow follows the token');
+  assert.ok(!hex.test(glow[1] as string), 'no hex literal in the glow rule');
+  // Placeholder + verified border tokens exist in both themes.
+  const light = lightRoot(css);
+  const dark = darkRoot(css);
+  for (const token of ['--badge-placeholder-bg: #F3E8FF', '--badge-placeholder-text: #6B21A8', '--badge-placeholder-border: #D8B4FE', '--badge-verified-border: #BFDBFE']) {
+    assert.ok(light.includes(token), `light :root defines ${token}`);
+  }
+  for (const token of ['--badge-placeholder-bg: #3B0764', '--badge-placeholder-text: #E9D5FF', '--badge-placeholder-border: #A855F7', '--badge-verified-border: #1D4ED8']) {
+    assert.ok(dark.includes(token), `dark theme defines ${token}`);
+  }
+  // The rules use the tokens, and the inconclusive dot follows --text-muted.
+  // (.badge-placeholder / .badge-verified also appear in the grouped base
+  // selector, so take the standalone rule body — the one that sets a
+  // background — not the shared display rule.)
+  const ruleBody = (sel: string) => {
+    const bodies = [...css.matchAll(new RegExp(`\\${sel}\\s*\\{([^}]*)\\}`, 'g'))].map((m) => m[1] as string);
+    return bodies.find((b) => b.includes('background:')) ?? '';
+  };
+  const placeholder = ruleBody('.badge-placeholder');
+  assert.ok(placeholder.includes('background: var(--badge-placeholder-bg)'), 'placeholder background follows its token');
+  assert.ok(placeholder.includes('color: var(--badge-placeholder-text)'), 'placeholder text follows its token');
+  assert.ok(placeholder.includes('border: 1px solid var(--badge-placeholder-border)'), 'placeholder border follows its token');
+  const verified = ruleBody('.badge-verified');
+  assert.ok(verified.includes('border: 1px solid var(--badge-verified-border)'), 'verified border follows its token');
+  const inconclusiveDot = css.match(/\.badge-inconclusive::before\s*\{([^}]*)\}/);
+  assert.ok((inconclusiveDot?.[1] as string).includes('background: var(--text-muted)'), 'inconclusive dot follows --text-muted');
+});
