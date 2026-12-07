@@ -42,7 +42,7 @@
 import { DatabaseSync } from 'node:sqlite';
 
 /** Current schema version. Bump when a new migration is appended. */
-export const STATE_SCHEMA_VERSION = 4;
+export const STATE_SCHEMA_VERSION = 5;
 
 /** v1 schema, exported so the migration test can build a genuine v1 file. */
 export const MIGRATION_V1 = `
@@ -295,8 +295,62 @@ CREATE TABLE IF NOT EXISTS skill_grants (
 CREATE INDEX IF NOT EXISTS ix_skill_grants_agent ON skill_grants (agent_id);
 `;
 
+/**
+ * v5: workflow definitions, instances and step executions.
+ *
+ * Definitions are immutable once stored (workflow_id + version). Instances
+ * carry the coordinator (agent/owner) and an idempotency key unique per
+ * owner, so a retried start returns the same instance instead of a second
+ * execution. Step rows link 1:1 to durable A2A task records in the task
+ * store; the engine never deletes rows (history is the audit trail).
+ */
+const MIGRATION_V5 = `
+CREATE TABLE IF NOT EXISTS workflow_definitions (
+  workflow_id   TEXT NOT NULL,
+  version       TEXT NOT NULL,
+  owner         TEXT NOT NULL,
+  definition_json TEXT NOT NULL,
+  integrity_hash  TEXT NOT NULL,
+  created_at    INTEGER NOT NULL,
+  PRIMARY KEY (workflow_id, version)
+);
+
+CREATE TABLE IF NOT EXISTS workflow_instances (
+  instance_id     TEXT PRIMARY KEY,
+  workflow_id     TEXT NOT NULL,
+  version         TEXT NOT NULL,
+  owner           TEXT NOT NULL,
+  coordinator_agent_id TEXT NOT NULL,
+  network         TEXT NOT NULL,
+  idempotency_key TEXT NOT NULL,
+  status          TEXT NOT NULL CHECK (status IN ('running', 'completed', 'failed', 'cancelled', 'reconciling')),
+  created_at      INTEGER NOT NULL,
+  updated_at      INTEGER NOT NULL,
+  UNIQUE (owner, idempotency_key)
+);
+CREATE INDEX IF NOT EXISTS ix_workflow_instances_owner ON workflow_instances (owner, created_at);
+
+CREATE TABLE IF NOT EXISTS workflow_steps (
+  instance_id   TEXT NOT NULL,
+  step_id       TEXT NOT NULL,
+  agent_id      TEXT NOT NULL,
+  skill_id      TEXT NOT NULL,
+  skill_version TEXT NOT NULL,
+  integrity_hash TEXT,
+  task_id       TEXT,
+  state         TEXT NOT NULL,
+  attempt       INTEGER NOT NULL DEFAULT 0,
+  output_text   TEXT,
+  detail        TEXT NOT NULL DEFAULT '',
+  started_at    INTEGER,
+  updated_at    INTEGER NOT NULL,
+  PRIMARY KEY (instance_id, step_id)
+);
+CREATE INDEX IF NOT EXISTS ix_workflow_steps_instance ON workflow_steps (instance_id);
+`;
+
 /** Migrations in version order. Index i applies version i + 1. */
-const MIGRATIONS: string[] = [MIGRATION_V1, MIGRATION_V2, MIGRATION_V3, MIGRATION_V4];
+const MIGRATIONS: string[] = [MIGRATION_V1, MIGRATION_V2, MIGRATION_V3, MIGRATION_V4, MIGRATION_V5];
 
 /**
  * Open (or create) the state database at `path` (`:memory:` is allowed for

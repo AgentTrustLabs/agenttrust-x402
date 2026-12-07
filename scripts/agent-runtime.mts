@@ -29,6 +29,8 @@ import { A2ATaskStore } from '../src/a2a/taskStore.js';
 import { RuntimeWorker } from '../src/pairing/runtimeWorker.js';
 import { SkillRegistry } from '../src/pairing/skillRegistry.js';
 import { SqliteSkillRegistryBackend } from '../src/pairing/skillSqlite.js';
+import { WorkflowEngine } from '../src/pairing/workflowEngine.js';
+import { SqliteWorkflowBackend } from '../src/pairing/workflowSqlite.js';
 import { SkillSandbox } from '../src/pairing/skillSandbox.js';
 
 export const RUNTIME_VERSION = '0.1.0';
@@ -338,6 +340,12 @@ async function main(): Promise<void> {
       })
     : null;
   if (worker !== null) console.log(`runtime executing free A2A tasks for agent ${config.agentId} from ${config.taskDbPath}`);
+  // Workflow coordination (optional, same DB): advance instances this agent
+  // coordinates so dependents are dispatched and outcomes adopted without the
+  // website being open.
+  const workflows = taskStore !== null
+    ? new WorkflowEngine({ backend: new SqliteWorkflowBackend(config.taskDbPath!), tasks: taskStore, skills: new SkillRegistry(new SqliteSkillRegistryBackend(config.taskDbPath!)) })
+    : null;
   while (!stopping) {
     if (worker !== null && !stopping) {
       try {
@@ -346,6 +354,14 @@ async function main(): Promise<void> {
         }
       } catch (e) {
         console.log(`task execution error: ${(e as Error)?.message ?? e}`);
+      }
+    }
+    if (workflows !== null && !stopping) {
+      try {
+        const advanced = workflows.advanceAllFor(config.agentId);
+        if (advanced > 0) console.log(`workflow tick: ${advanced} instance(s) advanced`);
+      } catch (e) {
+        console.log(`workflow tick error: ${(e as Error)?.message ?? e}`);
       }
     }
     if (stopping) break;

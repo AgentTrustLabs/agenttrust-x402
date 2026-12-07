@@ -27,6 +27,8 @@ import type { SessionManager, SessionRecord } from './sessions.js';
 import { createWalletChallenge } from './agenticWallet.js';
 import type { RuntimeRegistry } from './runtimeRegistry.js';
 import type { SkillRegistry } from './skillRegistry.js';
+import type { WorkflowEngine } from './workflowEngine.js';
+import { validateWorkflowDefinition } from './workflowEngine.js';
 import {
   RUNTIME_PROTOCOL_VERSION, MAX_CAPABILITIES, MAX_CAPABILITY_LENGTH, MAX_DIAGNOSTICS_LENGTH,
   MAX_HEARTBEAT_BODY_BYTES, MAX_REGISTER_BODY_BYTES,
@@ -117,6 +119,14 @@ export interface PairingServerDeps {
    * path. The launcher wires the SQLite-backed registry.
    */
   skillsRegistry?: SkillRegistry;
+  /**
+   * Workflow engine. Optional: when absent, workflow routes fail closed with
+   * 503 workflows_unavailable. The launcher wires it over the shared state DB
+   * and task store.
+   */
+  workflows?: WorkflowEngine;
+  /** Registry owner lookup for workflow delegation validation (null = unknown). */
+  workflowsAgentOwner?: (agentId: string) => string | null;
   /**
    * Authenticated signing boundary for runtime signing requests. When
    * wired (production: the agent wallet manager), the control plane is the
@@ -1407,6 +1417,107 @@ function createApiHandler(deps: PairingServerDeps) {
     // control-plane owner.
     const skillLifecycleAllowed = (session: SessionRecord, publisher: string): boolean =>
       session.walletAddress === publisher || session.walletAddress === config.ownerPrimaryAccount;
+
+    // ── Workflows (durable orchestration) ──────────────────────────────────
+    if (url.startsWith('/api/workflows')) {
+      if (!deps.workflows) {
+        runtimeJson(res, 503, { ok: false, error: 'workflows_unavailable' });
+        return;
+      }
+      const session = requireBearerSession(req, res);
+      if (!session) return;
+      const owner = session.walletAddress;
+      const engine = deps.workflows;
+
+      if (method === 'POST' && url === '/api/workflows/validate') {
+        const body = await readJson(req);
+        if (!body || typeof body !== 'object') { runtimeJson(res, 400, { ok: false, error: 'invalid_body' }); return; }
+        const def = { ...(body as Record<string, unknown>), owner: (body as Record<string, unknown>)['owner'] ?? owner, coordinatorAgentId: (body as Record<string, unknown>)['coordinatorAgentId'] ?? session.agentId };
+        const v = validateWorkflowDefinition(def, {
+          skills: deps.skillsRegistry ?? null,
+          agentOwner: (agentId: string) => (agentId === session.agentId ? owner : (deps.workflowsAgentOwner?.(agentId) ?? null)),
+        });
+        runtimeJson(res, v.ok ? 200 : 400, v.ok
+          ? { ok: true, workflowId: v.definition.workflowId, version: v.definition.version, integrityHash: v.integrityHash, stepCount: v.definition.steps.length }
+          : { ok: false, error: v.reason, errors: v.errors });
+        return;
+      }
+      if (method === 'POST' && url === '/api/workflows/define') {
+        const body = await readJson(req);
+        if (!body || typeof body !== 'object') { runtimeJson(res, 400, { ok: false, error: 'invalid_body' }); return; }
+        const def = { ...(body as Record<string, unknown>), owner, coordinatorAgentId: (body as Record<string, unknown>)['coordinatorAgentId'] ?? session.agentId };
+        if (String(def['coordinatorAgentId']) !== session.agentId) { runtimeJson(res, 403, { ok: false, error: 'agent_mismatch' }); return; }
+        const out = engine.define(def, {
+          skills: deps.skillsRegistry ?? null,
+          agentOwner: (agentId: string) => (agentId === session.agentId ? owner : (deps.workflowsAgentOwner?.(agentId) ?? null)),
+        });
+        runtimeJson(res, out.ok ? 200 : 400, out.ok
+          ? { ok: true, workflowId: out.stored!.workflowId, version: out.stored!.version, integrityHash: out.stored!.integrityHash }
+          : { ok: false, error: out.reason, errors: (out as { errors?: string[] }).errors });
+        return;
+      }
+      if (method === 'POST' && url === '/api/workflows/start') {
+        const body = await readJson(req);
+        if (!body || typeof body !== 'object') { runtimeJson(res, 400, { ok: false, error: 'invalid_body' }); return; }
+        const { workflowId, version, idempotencyKey } = body as Record<string, unknown>;
+        const out = engine.start({
+          workflowId: String(workflowId ?? ''), version: String(version ?? ''),
+          owner, idempotencyKey: String(idempotencyKey ?? ''),
+        });
+        if (!out.ok) { runtimeJson(res, 400, { ok: false, error: out.reason }); return; }
+        runtimeJson(res, out.deduplicated ? 200 : 201, {
+          ok: true, instanceId: out.instance.instanceId, workflowId: out.instance.workflowId,
+          version: out.instance.version, status: out.instance.status, deduplicated: out.deduplicated,
+        });
+        return;
+      }
+      if (method === 'GET' && url === '/api/workflows') {
+        const items = engine.listForOwner(owner).map((i) => ({
+          instanceId: i.instanceId, workflowId: i.workflowId, version: i.version,
+          status: i.status, coordinatorAgentId: i.coordinatorAgentId, createdAt: i.createdAt,
+        }));
+        runtimeJson(res, 200, { ok: true, items });
+        return;
+      }
+      const m = url.match(/^\/api\/workflows\/([^/]+)(?:\/(tick|cancel|reconcile))?$/);
+      if (m) {
+        const instanceId = m[1]!;
+        const action = m[2];
+        const inst = engine.get(instanceId);
+        if (!inst || inst.owner !== owner) { runtimeJson(res, 404, { ok: false, error: 'workflow_not_found' }); return; }
+        if (method === 'GET' && !action) {
+          const after = engine.advance(instanceId);
+          runtimeJson(res, 200, {
+            ok: true,
+            instance: after ? { instanceId: after.instanceId, workflowId: after.workflowId, version: after.version, status: after.status, coordinatorAgentId: after.coordinatorAgentId, network: after.network, createdAt: after.createdAt, updatedAt: after.updatedAt } : null,
+            steps: engine.stepsOf(instanceId).map((s) => ({
+              stepId: s.stepId, agentId: s.agentId, skillId: s.skillId, skillVersion: s.skillVersion,
+              state: s.state, attempt: s.attempt, taskId: s.taskId, outputText: s.outputText, detail: s.detail,
+            })),
+          });
+          return;
+        }
+        if (method === 'POST' && action === 'tick') {
+          const after = engine.advance(instanceId);
+          runtimeJson(res, 200, { ok: true, status: after?.status ?? null });
+          return;
+        }
+        if (method === 'POST' && action === 'cancel') {
+          const out = engine.cancel(instanceId, owner);
+          runtimeJson(res, out.ok ? 200 : 400, out.ok ? { ok: true, status: 'cancelled' } : { ok: false, error: out.reason });
+          return;
+        }
+        if (method === 'POST' && action === 'reconcile') {
+          const body = await readJson(req);
+          const stepId = body && typeof body === 'object' ? String((body as Record<string, unknown>)['stepId'] ?? '') : '';
+          const out = engine.reconcileStep(instanceId, stepId, owner);
+          runtimeJson(res, out.ok ? 200 : 400, out.ok ? { ok: true, state: out.state } : { ok: false, error: out.reason });
+          return;
+        }
+      }
+      runtimeJson(res, 404, { ok: false, error: 'not_found' });
+      return;
+    }
 
     if (method === 'GET' && url === '/api/skills') {
       if (!deps.skillsRegistry) {

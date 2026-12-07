@@ -241,6 +241,21 @@ async function main(): Promise<void> {
   // launcher; the mount option accepts one when a deployment wires it.
   const a2aTasks = new A2ATaskStore({ path: stateDbPath });
   console.log('  a2a tasks mounted on the state db (GET /api/a2a/tasks)');
+  // Workflow engine on the same state DB + task store. Agent ownership for
+  // delegation validation comes from the registry resolver above.
+  const { SqliteWorkflowBackend } = await import('../src/pairing/workflowSqlite.js');
+  const { WorkflowEngine } = await import('../src/pairing/workflowEngine.js');
+  const workflowBackend = new SqliteWorkflowBackend(stateDbPath);
+  const workflows = new WorkflowEngine({
+    backend: workflowBackend,
+    tasks: a2aTasks,
+    skills,
+    agentOwner: (agentId: string) => {
+      if (agentId === DEFAULT_AGENT_ID) return configuredOwner;
+      const found = walletManager.findByAgent(agentId, NETWORK);
+      return found.ok ? found.wallet.ownerWalletAddress : null;
+    },
+  });
   const permissions = stores.permissions;
   // Periodic reclaim of expired reservations (every 60 s): capacity
   // held by a payment that never resolved is freed durably. The
@@ -443,6 +458,12 @@ async function main(): Promise<void> {
       walletManager,
       vault,
       skills,
+      workflows,
+      workflowsAgentOwner: (agentId: string) => {
+        if (agentId === DEFAULT_AGENT_ID) return configuredOwner;
+        const found = walletManager.findByAgent(agentId, NETWORK);
+        return found.ok ? found.wallet.ownerWalletAddress : null;
+      },
       x402: { provider: x402Provider, client: x402Client },
       agentWallet: {
         resolveContext: (sessionId) => agentWalletRegistry.ensure(sessionId),
@@ -479,6 +500,7 @@ async function main(): Promise<void> {
     // Lock first: wipe the passphrase and every decrypted seed before
     // the process exits. Then close the durable stores.
     try { vault.lock(); } catch { /* best effort: the process is exiting */ }
+    try { workflows.close(); } catch { /* best effort */ }
     try { a2aTasks.close(); } catch { /* best effort */ }
     try { stores.close(); } catch { /* best effort */ }
     server.close(() => process.exit(0));
