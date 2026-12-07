@@ -80,6 +80,12 @@ async function apiJsonTimeout(path, init, timeout) {
   if (!entry) throw new Error('api_unreachable');
   return entry;
 }
+async function walletApiJson(path, init, timeout) {
+  return apiJsonTimeout(path, init, timeout);
+}
+function hasLivePairingSession() {
+  return __state.hasSession !== false;
+}
 function __snapshot() {
   return {
     badgeText: __dom.badge.textContent,
@@ -119,7 +125,7 @@ const session = new CapabilityFreeSession({
     extractFunctionSource('errText'),
   ],
   exports: ['refreshVaultLockStatus', 'lockVault', 'unlockVault'],
-  free: ['document', 'apiJsonTimeout', 'errText', 'refreshVaultLockStatus'],
+  free: ['document', 'apiJsonTimeout', 'walletApiJson', 'hasLivePairingSession', 'errText', 'refreshVaultLockStatus'],
   controls: ['__resetApiCounters', '__setInput', '__resetDom'],
 });
 
@@ -286,6 +292,21 @@ test('09. the Wallet page mirror follows the vault status without any controls',
   ok(refresh.includes("getElementById('wallet-signing-status-badge')"), 'refresh updates the Wallet mirror badge');
   ok(refresh.includes("getElementById('wallet-signing-status-text')"), 'refresh updates the Wallet mirror text');
   notOk(refresh.includes('vault-passphrase-input'), 'refresh never touches the passphrase field');
+});
+
+test('10. lock and unlock refuse without a live owner session — no request sent', async () => {
+  setup({
+    '/api/vault/lock': { status: 200, body: { ok: true, locked: true } },
+    '/api/vault/unlock': { status: 200, body: { ok: true, locked: false } },
+  });
+  session.setState({ hasSession: false, testPhrase: TEST_PHRASE });
+  session.control('__setInput');
+  await run('unlockVault');
+  eq(callsFor('/api/vault/unlock'), 0, 'no unlock call without a session');
+  ok(snap().statusText.includes('no active owner session'), 'unlock names the missing session');
+  await run('lockVault');
+  eq(callsFor('/api/vault/lock'), 0, 'no lock call without a session');
+  ok(snap().statusText.includes('no active owner session'), 'lock names the missing session');
 });
 
 // ── runner ──────────────────────────────────────────────────────────────

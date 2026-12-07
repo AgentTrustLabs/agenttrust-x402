@@ -1,5 +1,5 @@
 /**
- * Create Agent prepare flow (PR4).
+ * Create Agent prepare flow.
  *
  * Pins the prepare-only contract of POST /api/agents/prepareRegister:
  * canonical card + metadata hash from the registry builders, exact

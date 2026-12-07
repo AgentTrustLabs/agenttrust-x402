@@ -1971,7 +1971,7 @@ function createApiHandler(deps: PairingServerDeps) {
     // other outcome is reported with its own status, never as success.
     const checkout = deps.checkout;
 
-    // ── Agent creation prepare (PR4, prepare-only) ─────────────
+    // ── Agent creation prepare (prepare-only) ─────────────
     // Modes are operations, not one button:
     //   register_new  build a CIS-8004 register payload for owner review
     //   connect       verify an already-registered token (registry + card)

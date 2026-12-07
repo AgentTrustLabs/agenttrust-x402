@@ -6553,6 +6553,19 @@
       return walletConnection.authenticatedJson(path, init, timeoutMs);
     }
 
+    // Whether the wallet connection currently holds a live pairing
+    // session credential. Read from the connection's own context (the
+    // credential itself never leaves the closure). Mount reads are only
+    // attempted when this is true.
+    function hasLivePairingSession() {
+      try {
+        const ctx = walletConnection ? walletConnection.getContext() : null;
+        return !!(ctx && ctx.hasCredential);
+      } catch {
+        return false;
+      }
+    }
+
     function errText(err) {
       const m = err && err.message ? String(err.message) : String(err || 'unknown error');
       if (m === 'api_unreachable') return 'Backend unreachable — the API could not be reached. No data shown.';
@@ -10783,7 +10796,7 @@
         return;
       }
       setOwnerGate(true, '');
-      if (statusEl) statusEl.textContent = 'Loading your agents…';
+      if (statusEl && grid.innerHTML === '') statusEl.textContent = 'Loading your agents…';
       let wallets;
       try {
         wallets = await fetchOwnerWallets();
@@ -10883,10 +10896,17 @@
        labelled as the event owner, never bare: an event owner (e.g.
        3o2g…) is a different account from the record owner (4dWn…), and
        an unlabelled address would read as the record owner. */
-    function auditEventsHtml(events) {
+    /* Audit trail: an event whose owner differs from the record's
+       current owner is history, not a live authorization. When the caller
+       passes the record's current owner as the second argument, an event
+       whose owner differs from it is marked 'historical owner at event
+       time': the event is history, not a live authorization. An event
+       with no owner, or one matching the current owner, reads normally;
+       an unlabelled address would read as the record owner. */
+    function auditEventsHtml(events, currentOwner) {
       const list = Array.isArray(events) ? events : [];
       if (!list.length) return '<div style="display:flex;align-items:center;gap:12px;font-size:12.5px;color:var(--text-secondary);">' + '<svg class="at-empty-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M22 12h-6l-2 3h-4l-2-3H2"/><path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"/></svg>' + '<span>No audit events recorded for this wallet.</span></div>';
-      return '<div style="margin-top:12px;"><div style="font-weight:700;font-size:13px;margin-bottom:6px;"><svg class="at-sec-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 6h13"/><path d="M8 12h13"/><path d="M8 18h13"/><path d="M3 6h.01"/><path d="M3 12h.01"/><path d="M3 18h.01"/></svg>Audit events (' + list.length + ')</div><ul style="margin:0;padding-left:18px;font-size:12.5px;color:var(--text-secondary);">' + list.map(e => '<li>' + escapeHtml(e.event || 'event') + (typeof e.ownerWalletAddress === 'string' && e.ownerWalletAddress ? ' · owner <code title="' + escapeHtml(e.ownerWalletAddress) + '">' + escapeHtml(shortAccountAddress(e.ownerWalletAddress)) + '</code>' : '') + (e.detail ? ' — ' + escapeHtml(String(e.detail)) : '') + (typeof e.at === 'number' ? ' · ' + escapeHtml(new Date(e.at * 1000).toLocaleString()) : '') + '</li>').join('') + '</ul></div>';
+      return '<div style="margin-top:12px;"><div style="font-weight:700;font-size:13px;margin-bottom:6px;"><svg class="at-sec-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 6h13"/><path d="M8 12h13"/><path d="M8 18h13"/><path d="M3 6h.01"/><path d="M3 12h.01"/><path d="M3 18h.01"/></svg>Audit events (' + list.length + ')</div><ul style="margin:0;padding-left:18px;font-size:12.5px;color:var(--text-secondary);">' + list.map(e => '<li>' + escapeHtml(e.event || 'event') + (typeof e.ownerWalletAddress === 'string' && e.ownerWalletAddress ? ' · owner <code title="' + escapeHtml(e.ownerWalletAddress) + '">' + escapeHtml(shortAccountAddress(e.ownerWalletAddress)) + '</code>' : '') + (typeof e.ownerWalletAddress === 'string' && e.ownerWalletAddress && typeof currentOwner === 'string' && currentOwner && e.ownerWalletAddress !== currentOwner ? ' · historical owner at event time' : '') + (e.detail ? ' — ' + escapeHtml(String(e.detail)) : '') + (typeof e.at === 'number' ? ' · ' + escapeHtml(new Date(e.at * 1000).toLocaleString()) : '') + '</li>').join('') + '</ul></div>';
     }
 
     async function showAgentWalletDetail(walletId) {
@@ -10934,7 +10954,7 @@
       const confirmedAddress = confirmedAccountAddress(w);
       const canControl = w.status !== 'revoked' && w.status !== 'recovery_required';
       const events = Array.isArray(data.events) ? data.events : [];
-      const eventsHtml = auditEventsHtml(events);
+      const eventsHtml = auditEventsHtml(events, w.ownerWalletAddress);
       const sendForm = confirmedAddress && w.status === 'active' ? `
         <div style="margin-top:12px;padding:10px 12px;border:1px solid var(--border-hairline);border-radius:var(--radius-xs);background:var(--bg-subtle);">
           <div style="font-weight:700;font-size:13px;margin-bottom:6px;">Send CCD (x402 checkout)</div>
@@ -11859,7 +11879,7 @@
       void loadAgentsPage();
     }
 
-    // PR4: prepare-only Create Agent flow. Calls the backend preparation
+    // Prepare-only Create Agent flow. Calls the backend preparation
     // endpoint and renders the review; it never signs, broadcasts,
     // registers, provisions, or funds. The wallet-provisioning button below
     // stays a separate, explicitly signed operation.
@@ -12054,9 +12074,10 @@
     async function lockVault() {
       const statusEl = document.getElementById('vault-lock-status');
       const say = (m) => { if (statusEl) statusEl.textContent = m; };
+      if (!hasLivePairingSession()) { say('Lock refused — no active owner session. Connect your Concordium Wallet from the header first.'); return; }
       let res;
       try {
-        res = await apiJsonTimeout('/api/vault/lock', { method: 'POST' }, 8000);
+        res = await walletApiJson('/api/vault/lock', { method: 'POST' }, 8000);
       } catch (err) {
         say('Lock failed — ' + errText(err));
         return;
@@ -12075,9 +12096,10 @@
       const passphrase = input ? input.value : '';
       if (input) input.value = '';
       if (!passphrase) { say('Enter the vault passphrase first.'); return; }
+      if (!hasLivePairingSession()) { say('Unlock refused — no active owner session. Connect your Concordium Wallet from the header first.'); return; }
       let res;
       try {
-        res = await apiJsonTimeout('/api/vault/unlock', {
+        res = await walletApiJson('/api/vault/unlock', {
           method: 'POST',
           headers: { 'content-type': 'application/json' },
           body: JSON.stringify({ passphrase }),
@@ -12824,10 +12846,21 @@
       noteEl.textContent = 'stale — last good ' + fmtStaleTime(atMs);
     }
 
+    /* Balance account for the owner field: the session signer, not the
+       extension's currently selected account. After an account switch
+       to the delegate or the owner, the extension selection changes
+       but the session still names the account it was issued for — the
+       balance must keep reading that account. Pure: ctx -> address. */
+    function sessionBalanceAccount(ctx) {
+      if (!ctx || typeof ctx !== 'object') return null;
+      if (typeof ctx.sessionAccount === 'string' && ctx.sessionAccount) return ctx.sessionAccount;
+      return ctx.wallet && typeof ctx.wallet.account === 'string' && ctx.wallet.account ? ctx.wallet.account : null;
+    }
+
     async function refreshOwnerBalance(state, ctx) {
       const fBalance = document.getElementById('wallet-field-balance');
       if (!fBalance) return;
-      const account = ctx.wallet ? ctx.wallet.account : null;
+      const account = sessionBalanceAccount(ctx);
       if (state !== 'session-active' || !account) {
         fBalance.textContent = 'Not available';
         fBalance.removeAttribute('data-balance-stale');

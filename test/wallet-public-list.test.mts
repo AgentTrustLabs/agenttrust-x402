@@ -359,7 +359,7 @@ test('04. detail keeps the full card — it is not a compact list row', () => {
   const detail = extractFrom(html, 'showAgentWalletDetail');
   ok(detail.includes('agentWalletCardHtml(w, panelPaymentGateFor(w.agentId)'), 'detail renders the shared full card');
   notOk(detail.includes('agentCompactRowHtml'), 'detail never renders compact list rows');
-  ok(detail.includes('auditEventsHtml(events)'), 'detail owns the per-wallet audit trail');
+  ok(detail.includes('auditEventsHtml(events, w.ownerWalletAddress)'), 'detail owns the per-wallet audit trail, with the record owner so old events read as history');
   ok(detail.includes('agent-send-recipient'), 'detail owns the per-wallet Send form');
   ok(detail.includes('data-action="pause"'), 'detail owns the Pause control');
   ok(detail.includes('data-action="revoke"'), 'detail owns the Revoke control');

@@ -57,14 +57,15 @@ function setStatus(text) {
 }
 
 // Estimated sponsor fee for the unsigned transaction, in CCD. The
-// pairing server prices sponsorship at 8,000 microCCD per NRG of
-// energy; that rate is a lower bound — the last two payments actually
-// cost 5.08–5.72 CCD — and the sponsor fee is capped at 10 CCD. The
+// Estimated sponsor fee in CCD, computed server-side from live chain
+// exchange parameters and carried on summary.feeEstimateMicroCcd.
+// No live figure arrived -> Unavailable, never a guessed rate. The
 // cell is labelled an estimate; it is never the charged fee.
-function formatFeeEstimateCcd(energy) {
-  const n = Number(energy);
-  if (!Number.isFinite(n) || n <= 0) return 'Not available';
-  return '~' + ((n * 8000) / 1000000).toFixed(2) + ' CCD (estimate)';
+function formatFeeEstimateCcd(summary) {
+  const raw = summary && typeof summary === 'object' ? summary.feeEstimateMicroCcd : null;
+  const n = Number(raw);
+  if (raw === null || raw === undefined || !Number.isFinite(n) || n < 0) return 'Unavailable — live fee data missing';
+  return '~' + (n / 1000000).toFixed(2) + ' CCD (estimate, live chain parameters)';
 }
 
 // Transaction expiry is a unix timestamp in seconds; show it as a
@@ -84,7 +85,7 @@ function showSummary(summary, requestId) {
   expiryEl.textContent = formatExpiry(summary.expiry);
   expiryEl.title = String(summary.expiry);
   document.getElementById('f-energy').textContent = String(summary.energy);
-  document.getElementById('f-fee').textContent = formatFeeEstimateCcd(summary.energy);
+  document.getElementById('f-fee').textContent = formatFeeEstimateCcd(summary);
   document.getElementById('f-request').textContent = requestId;
   detailsEl.hidden = false;
 }

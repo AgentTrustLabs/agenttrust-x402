@@ -433,7 +433,7 @@ async function main(): Promise<void> {
         return { ok: true, rawText: new TextDecoder().decode(fetched.bytes) };
       },
       // CIS-8004 prepare builders for POST /api/agents/prepareRegister
-      // (PR4, prepare-only): the registry MCP builds the canonical card
+      // (prepare-only): the registry MCP builds the canonical card
       // and register payload; the route signs nothing and submits nothing.
       buildRegistryCard: (args) => registry.buildAgentCard(args),
       buildRegistryRegister: (args) => registry.buildRegister(args),

@@ -306,6 +306,7 @@ function __snapshot() {
       extractFrom(html, 'fmtMicroCcd'),
       extractFrom(html, 'fmtStaleTime'),
       extractFrom(html, 'setOwnerBalanceStaleNote'),
+      extractFrom(html, 'sessionBalanceAccount'),
       ('async ' + extractFrom(html, 'refreshOwnerBalance')),
     ],
     exports: ['refreshOwnerBalance'],

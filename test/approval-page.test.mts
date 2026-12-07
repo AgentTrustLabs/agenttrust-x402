@@ -4,8 +4,8 @@
  *
  * The page is a plain classic script, so the tests load it in a
  * node:vm context with stubbed document/window and call showSummary
- * directly: the fee cell must be an estimate from energy x 8,000
- * microCCD/NRG, the expiry must read as a human date/time (raw unix
+ * directly: the fee cell must be the server's live chain-parameter
+ * estimate (never a hardcoded rate), the expiry must read as a human date/time (raw unix
  * seconds only in the title attribute), and the network must read
  * Concordium Testnet. No network, no chain, no broadcast.
  *
@@ -52,14 +52,17 @@ const SUMMARY = {
   // 2026-11-25 10:23:17 WIB — the first verified settlement's neighbourhood.
   expiry: 1795576997,
   energy: 635,
+  feeEstimateMicroCcd: '5080000',
+  feeEstimateSource: 'live-chain-parameters',
 };
 
-test('01. fee estimate is energy x 8,000 microCCD/NRG, labelled an estimate', () => {
+test('01. fee estimate is the server live-parameter figure, labelled an estimate; missing data is unavailable', () => {
   const { formatFeeEstimateCcd } = loadPage();
-  eq(formatFeeEstimateCcd(635), '~5.08 CCD (estimate)', '635 NRG x 8,000 microCCD/NRG = 5.08 CCD');
-  eq(formatFeeEstimateCcd(603), '~4.82 CCD (estimate)', '603 NRG estimates 4.82 CCD');
-  eq(formatFeeEstimateCcd(0), 'Not available', 'zero energy is not a fee');
-  eq(formatFeeEstimateCcd('not-a-number'), 'Not available', 'unparsable energy is honest');
+  eq(formatFeeEstimateCcd({ feeEstimateMicroCcd: '5080000' }), '~5.08 CCD (estimate, live chain parameters)', 'server figure rendered as CCD');
+  eq(formatFeeEstimateCcd({ feeEstimateMicroCcd: '4820000' }), '~4.82 CCD (estimate, live chain parameters)', 'second figure rendered');
+  eq(formatFeeEstimateCcd({ feeEstimateMicroCcd: null }), 'Unavailable \u2014 live fee data missing', 'null estimate is unavailable, never a guessed rate');
+  eq(formatFeeEstimateCcd({}), 'Unavailable \u2014 live fee data missing', 'missing estimate is unavailable');
+  eq(formatFeeEstimateCcd('not-a-number'), 'Unavailable \u2014 live fee data missing', 'unparsable input is honest');
 });
 
 test('02. expiry reads as a human date and time, never raw unix seconds', () => {
@@ -75,7 +78,7 @@ test('02. expiry reads as a human date and time, never raw unix seconds', () => 
 test('03. showSummary fills fee, human expiry, and network', () => {
   const { els, showSummary } = loadPage();
   showSummary(SUMMARY, 'req-1');
-  eq(els['f-fee'].textContent, '~5.08 CCD (estimate)', 'fee cell shows the estimate');
+  eq(els['f-fee'].textContent, '~5.08 CCD (estimate, live chain parameters)', 'fee cell shows the live estimate');
   ok(els['f-expiry'].textContent.includes('2026'), 'expiry cell reads as a human date');
   notOk(els['f-expiry'].textContent.includes('1795576997'), 'expiry cell never shows raw unix seconds');
   eq(els['f-expiry'].title, '1795576997', 'raw unix seconds stay in the title attribute');
@@ -88,7 +91,8 @@ test('04. page labels the network and states the estimate bounds', () => {
   ok(html.includes('<span id="f-network">Concordium Testnet</span>'), 'network row reads Concordium Testnet');
   ok(html.includes('<b>Estimated fee</b>'), 'estimated-fee row exists');
   ok(html.includes('id="f-fee"'), 'fee cell exists');
-  ok(html.includes('5.08&ndash;5.72 CCD'), 'note carries the observed 5.08-5.72 CCD range');
+  ok(html.includes('live from the chain exchange parameters'), 'note names the live source');
+  notOk(html.includes('8,000 &micro;CCD/NRG'), 'no hardcoded 8,000 rate remains');
   ok(html.includes('10 CCD fee cap'), 'note carries the 10 CCD cap');
   notOk(html.includes('Expires (unix)'), 'the raw-unix label is gone');
   ok(!contextSrc.includes("document.getElementById('f-expiry').textContent = String(summary.expiry)"), 'showSummary no longer renders raw unix expiry');
