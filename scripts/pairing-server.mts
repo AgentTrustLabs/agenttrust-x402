@@ -139,6 +139,7 @@ import { createWalletPaymentExecutor } from '../src/pairing/walletPaymentPipelin
 import { structuralPayload } from '../src/commerce/simulation.js';
 import { agentWalletsPort, createGrpcNonceProvider } from '../src/x402/agentSenderSigning.js';
 import { createPairingFacilitator } from '../src/pairing/facilitatorWiring.js';
+import { verifySettleTokenAccepted } from ../src/x402/settleToken.js;
 import { createAgentWalletContextRegistry } from '../src/pairing/agentWalletContextRegistry.js';
 import { createCheckoutService } from '../src/pairing/checkout.js';
 import { buildPaymentRequirements, buildPaymentRequired, preflightPaymentPayload } from '../src/payments/x402.js';
@@ -301,10 +302,26 @@ async function main(): Promise<void> {
   // (staging rehearsal — the mock never settles a real transaction).
   // With neither set the server refuses to start instead of silently
   // settling through a mock.
-  const { facilitator, selection: facilitatorSelection } = createPairingFacilitator(process.env);
+  const { facilitator, selection: facilitatorSelection, settleToken: facilitatorSettleToken } = createPairingFacilitator(process.env);
   console.log(
     `  facilitator: ${facilitatorSelection.kind === 'http' ? `http ${facilitatorSelection.url}` : 'mock (explicit flag — never settles real transactions)'}`,
   );
+  console.log(`  facilitator settle token: ${facilitatorSettleToken ? 'configured' : 'not configured'}`);
+  // A configured token is verified against the facilitator before any payment:
+  // /supported is unauthenticated, so only a POST /verify proves acceptance.
+  // A rejected token refuses startup instead of failing the first payment.
+  if (facilitatorSelection.kind === 'http' && facilitatorSettleToken) {
+    const tokenCheck = await verifySettleTokenAccepted({
+      url: facilitatorSelection.url,
+      token: facilitatorSettleToken,
+      timeoutMs: 10_000,
+    });
+    if (!tokenCheck.ok) {
+      console.error(`FATAL: ${tokenCheck.reason}`);
+      process.exit(1);
+    }
+    console.log(`  facilitator settle token: ${tokenCheck.reason}`);
+  }
 
   // Sponsor readiness for the wallet manager, probed once at startup
   // from the facilitator this process actually settles through plus

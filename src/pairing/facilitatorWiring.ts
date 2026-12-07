@@ -15,44 +15,75 @@
  * settling through a mock. A malformed URL refuses startup the same
  * way. There is no default, no fallback, and no silent mock.
  *
- * This module selects and constructs the facilitator only. It never
- * configures a settle token or a sponsor signing service — flipping
- * a live facilitator to real mode is a separate operator decision.
+ * Setting BOTH the URL and the mock flag is a configuration error: the
+ * mock can never win over a configured URL, so the ambiguity is refused
+ * instead of resolved silently.
+ *
+ * The URL is resolved through `resolveFacilitatorConfig`
+ * (`src/x402/facilitatorConfig.ts`) with `AGENTTRUST_ENV`, so the
+ * pairing server obeys the same staging/production port gate as every
+ * other launcher: a staging deployment cannot reach the production
+ * facilitator on 8787 by accident.
+ *
+ * When the selection is HTTP and `AGENTTRUST_FACILITATOR_SETTLE_TOKEN`
+ * is set, the token is attached as a bearer for `/verify` and `/settle`
+ * (the facilitator gates both). The token value is never logged; the
+ * launcher logs only whether one is configured, and verifies it against
+ * the facilitator at startup.
  */
 
 import { createHttpFacilitator } from '../payments/x402Sdk.js';
 import type { ConsumerFacilitator } from '../payments/x402.js';
 import { mockFacilitator } from '../commerce/simulation.js';
+import { resolveFacilitatorConfig } from '../x402/facilitatorConfig.js';
+import { resolveSettleToken } from '../x402/settleToken.js';
 
 export type PairingFacilitatorSelection = { kind: 'http'; url: string } | { kind: 'mock' };
 
 export const MOCK_FACILITATOR_ENV = 'AGENTTRUST_X402_MOCK_FACILITATOR';
 export const FACILITATOR_URL_ENV = 'AGENTTRUST_FACILITATOR_URL';
+export const FACILITATOR_ENV_ENV = 'AGENTTRUST_ENV';
+export const SETTLE_TOKEN_ENV = 'AGENTTRUST_FACILITATOR_SETTLE_TOKEN';
 
 /**
  * Resolve which facilitator the pairing server settles through.
- * Throws on an unconfigured or malformed selection — the caller
- * refuses startup with the message.
+ * Throws on an unconfigured, ambiguous, or malformed selection — the
+ * caller refuses startup with the message.
  */
 export function resolvePairingFacilitator(env: NodeJS.ProcessEnv): PairingFacilitatorSelection {
   const url = (env[FACILITATOR_URL_ENV] ?? '').trim();
-  if (url !== '') {
-    let parsed: URL;
-    try {
-      parsed = new URL(url);
-    } catch {
-      throw new Error(`invalid ${FACILITATOR_URL_ENV}: not a URL: '${url}'`);
-    }
-    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
-      throw new Error(`invalid ${FACILITATOR_URL_ENV}: scheme must be http or https, got '${parsed.protocol}'`);
-    }
-    return { kind: 'http', url: url.replace(/\/+$/, '') };
+  const mockFlag = (env[MOCK_FACILITATOR_ENV] ?? '').trim() === '1';
+  if (url !== '' && mockFlag) {
+    throw new Error(
+      `ambiguous facilitator configuration: both ${FACILITATOR_URL_ENV} and ${MOCK_FACILITATOR_ENV}=1 are set. ` +
+        'Unset one of them: the mock is only for staging rehearsal and never wins over a configured URL.',
+    );
   }
-  if ((env[MOCK_FACILITATOR_ENV] ?? '').trim() === '1') return { kind: 'mock' };
+  if (url !== '') {
+    const config = resolveFacilitatorConfig({ environment: env[FACILITATOR_ENV_ENV], facilitatorUrl: url });
+    return { kind: 'http', url: config.url };
+  }
+  if (mockFlag) return { kind: 'mock' };
   throw new Error(
     `pairing facilitator is not configured: set ${FACILITATOR_URL_ENV} to the facilitator to settle through (real mode), ` +
       `or ${MOCK_FACILITATOR_ENV}=1 for the explicit mock (staging rehearsal only — the mock never settles a real transaction)`,
   );
+}
+
+/**
+ * The bearer token for the facilitator's gated /verify and /settle, or
+ * null when unset (mock mode, or a facilitator without a token gate).
+ * Throws when a token is set in mock mode together with the explicit
+ * mock flag, because a mock never contacts a facilitator.
+ */
+export function resolvePairingSettleToken(env: NodeJS.ProcessEnv, selection: PairingFacilitatorSelection): string | null {
+  if (selection.kind === 'mock') {
+    // Mock mode ignores any token (documented, not an error) exactly like
+    // the resource server: no facilitator is contacted.
+    return resolveSettleToken(env[SETTLE_TOKEN_ENV], 'mock');
+  }
+  const raw = env[SETTLE_TOKEN_ENV];
+  return raw === undefined || raw.trim() === '' ? null : resolveSettleToken(raw, 'real');
 }
 
 /**
@@ -62,9 +93,16 @@ export function resolvePairingFacilitator(env: NodeJS.ProcessEnv): PairingFacili
 export function createPairingFacilitator(env: NodeJS.ProcessEnv): {
   facilitator: ConsumerFacilitator;
   selection: PairingFacilitatorSelection;
+  settleToken: string | null;
 } {
   const selection = resolvePairingFacilitator(env);
+  const settleToken = resolvePairingSettleToken(env, selection);
   const facilitator =
-    selection.kind === 'http' ? createHttpFacilitator({ url: selection.url }) : mockFacilitator('ok');
-  return { facilitator, selection };
+    selection.kind === 'http'
+      ? createHttpFacilitator({
+          url: selection.url,
+          ...(settleToken ? { settleToken } : {}),
+        })
+      : mockFacilitator('ok');
+  return { facilitator, selection, settleToken };
 }
