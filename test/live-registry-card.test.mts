@@ -46,10 +46,12 @@ function extractFunctionSource(name: string): string {
 const cardSession = new CapabilityFreeSession({
   sources: [
     extractFunctionSource('escapeHtml'),
+    extractFunctionSource('isLoopbackEndpoint'),
     extractFunctionSource('getServiceVerificationBadge'),
     extractFunctionSource('buildLiveServiceCardHTML'),
   ],
   exports: ['escapeHtml', 'getServiceVerificationBadge', 'buildLiveServiceCardHTML'],
+  free: ['isLoopbackEndpoint'],
 });
 const escapeHtml = (s: unknown) => cardSession.callSync('escapeHtml', [s]).value as string;
 const getServiceVerificationBadge = (s: unknown) => cardSession.callSync('getServiceVerificationBadge', [s]).value as { badgeHtml: string; labelText: string };
@@ -216,6 +218,7 @@ function __snapshot() {
       "const VALID_VERIFICATION_STATUSES = new Set(['registered', 'verified', 'rejected', 'unverified']);",
       extractFunctionSource('escapeHtml'),
       validatorSrc,
+      extractFunctionSource('isLoopbackEndpoint'),
       extractFunctionSource('getServiceVerificationBadge'),
       extractFunctionSource('buildLiveServiceCardHTML'),
       extractFunctionSource('bindPayButtons'),
@@ -230,7 +233,7 @@ function __snapshot() {
       'liveRegistryAbortController', 'activeCategoryFilter', 'categoryApiMap',
       'searchInput', 'VALID_SERVICE_CATEGORIES', 'VALID_VERIFICATION_STATUSES',
       'escapeHtml', 'isValidLiveRegistryResponse',
-      'getServiceVerificationBadge', 'buildLiveServiceCardHTML', 'bindPayButtons',
+      'getServiceVerificationBadge', 'isLoopbackEndpoint', 'buildLiveServiceCardHTML', 'bindPayButtons',
       // startAgentPayment is only invoked from a pay-button click handler
       // (bindPayButtons); no test clicks a pay button, so the loader's
       // render/count behaviour does not depend on it. The real function

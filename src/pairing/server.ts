@@ -29,6 +29,9 @@ import { receiptFromTaskRecord } from '../a2a/commerceReceipt.js';
 import { estimateDeploymentFeeMicroCcd } from './agentCredentialDeployment.js';
 import { validateCard } from '../verify/crossAgent.js';
 import { deriveAgentStatus, type AgentStatusView } from './agentStatus.js';
+import type { ExternalDiscovery } from '../discovery/externalAgents.js';
+import type { ScopedIdentityManager } from './scopedIdentity.js';
+import type { RegistryLookupService } from '../a2a/registryLookup.js';
 import { microCcdToCcd } from '../payments/x402.js';
 import { agreedPayToProblem, isSameAccount } from '../core/walletRoles.js';
 import { WalletSkills } from './walletSkills.js';
@@ -137,17 +140,13 @@ export interface PairingServerDeps {
     | { ok: false; reason: string }
   >;
   /**
-   * External agent discovery (read-only). Optional; when absent,
-   * GET /api/discovery/agents fails closed with
-   * `discovery_unavailable`. The discovery module itself is out of
-   * scope here; this field only types the shape the route consumes.
+   * Interoperable identity: agent keys, external pairing, scoped
+   * credentials. Optional: when absent, /api/external routes fail closed
+   * with 503 external_identity_unavailable.
    */
-  externalDiscovery?: {
-    search: (args: { q: string; limit?: number; cursor?: string }) => Promise<
-      | { ok: true; [key: string]: unknown }
-      | { ok: false; error: string; reason?: string }
-    >;
-  };
+  identity?: ScopedIdentityManager;
+  /** Authoritative CIS-8004 registry lookup (chain-backed in production). */
+  registryLookup?: RegistryLookupService;
   /** Permission manager. Optional; when absent, permission routes fail closed. */
   permissions?: import('./permissions.js').PermissionManager;
   /**
@@ -160,6 +159,12 @@ export interface PairingServerDeps {
   ownerAuthorizations?: import('./ownerAuthorization.js').OwnerAuthorizationStore;
   /** Agentic wallet manager. Optional; when absent, wallet routes fail closed. */
   walletManager?: import('./agenticWallet.js').AgenticWalletManager;
+  /**
+   * External agent discovery (GET /api/discovery/agents). Optional;
+   * when absent the route fails closed with `discovery_unavailable`.
+   * The launcher wires the registry client; tests inject a fixture.
+   */
+  externalDiscovery?: ExternalDiscovery;
   /** Skills layer. Optional; when absent, skills routes fail closed. */
   skills?: WalletSkills;
   /**
@@ -2319,6 +2324,165 @@ function createApiHandler(deps: PairingServerDeps) {
     // other outcome is reported with its own status, never as success.
     const checkout = deps.checkout;
 
+    // ── External agents: signed cards, pairing, scoped credentials ─────────
+    if (url.startsWith('/api/external')) {
+      if (!deps.identity) {
+        json(res, 503, { ok: false, error: 'external_identity_unavailable' });
+        return;
+      }
+      const session = requireBearerSession(req, res);
+      if (!session) return;
+      const owner = session.walletAddress;
+      const identity = deps.identity;
+      const mine = session.agentId;
+
+      if (method === 'POST' && url === '/api/external/verify-card') {
+        const body = await readJson(req);
+        if (!body || typeof body !== 'object') { json(res, 400, { ok: false, error: 'invalid_body' }); return; }
+        const cardUrl = body['cardUrl'];
+        const agentId = body['agentId'];
+        if (typeof cardUrl !== 'string' || cardUrl === '' || cardUrl.length > 2048 || typeof agentId !== 'string' || !/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/.test(agentId)) {
+          json(res, 400, { ok: false, error: 'invalid_request' });
+          return;
+        }
+        const { verifyExternalAgentCard } = await import('../a2a/identityVerification.js');
+        const result = await verifyExternalAgentCard({
+          cardUrl, expectedAgentId: agentId, network: config.network,
+          resolveKey: (kid, id) => { const r = identity.resolveKey(id, kid); return r.ok ? { ok: true, publicKey: r.publicKey, revoked: r.revoked } : { ok: false, reason: r.reason }; },
+          // Registry status comes from the authoritative lookup when the
+          // launcher wired one; a failed lookup is UNKNOWN, never active.
+          // Without it, only the locally managed agent can be corroborated.
+          ...(deps.registryLookup
+            ? { registryLookupAsync: async (id: string) => {
+                const found = await deps.registryLookup!.lookup(id);
+                return {
+                  status: found.status === 'active' ? 'active' : found.status === 'revoked' ? 'revoked' : found.status === 'not_found' ? 'unregistered' : 'unknown',
+                  ownerAccount: found.ownerAccount,
+                  agentUri: found.record?.agent_uri ?? null,
+                  metadataHashHex: found.record?.metadata_hash_hex ?? null,
+                  source: found.source, fetchedAt: found.fetchedAt, stale: found.stale,
+                };
+              } }
+            : { registryLookup: (id: string) => (id === mine ? { status: 'active' as const, ownerAccount: owner, source: 'local wallet record (not chain)' } : { status: 'unregistered' as const, ownerAccount: null, source: 'no registry lookup wired' }) }),
+        });
+        json(res, 200, { ok: true, verification: result });
+        return;
+      }
+
+      if (method === 'POST' && url === '/api/external/keys') {
+        const body = await readJson(req);
+        if (!body || typeof body !== 'object') { json(res, 400, { ok: false, error: 'invalid_body' }); return; }
+        const kid = body['kid'];
+        const publicKeyPem = body['publicKeyPem'];
+        if (typeof kid !== 'string' || typeof publicKeyPem !== 'string' || publicKeyPem.length > 4096) {
+          json(res, 400, { ok: false, error: 'invalid_request' });
+          return;
+        }
+        const out = identity.registerKey({ agentId: mine, kid, publicKeyPem });
+        json(res, out.ok ? 200 : 400, out.ok ? { ok: true, kid } : { ok: false, error: out.reason });
+        return;
+      }
+
+      if (method === 'GET' && url === '/api/external/keys') {
+        const keys = identity.listKeys(mine).map((k) => ({ kid: k.kid, status: k.status, createdAt: k.createdAt, revokedAt: k.revokedAt }));
+        json(res, 200, { ok: true, agentId: mine, keys });
+        return;
+      }
+
+      if (method === 'POST' && url === '/api/external/pairing/initiate') {
+        const body = await readJson(req);
+        if (!body || typeof body !== 'object') { json(res, 400, { ok: false, error: 'invalid_body' }); return; }
+        const recipientId = body['recipientId'];
+        if (typeof recipientId !== 'string' || !/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/.test(recipientId)) {
+          json(res, 400, { ok: false, error: 'invalid_recipient' });
+          return;
+        }
+        const out = identity.initiatePairing({ initiatorId: mine, recipientId, network: config.network });
+        json(res, out.ok ? 200 : 400, out);
+        return;
+      }
+
+      if (method === 'POST' && url === '/api/external/pairing/complete') {
+        const body = await readJson(req);
+        if (!body || typeof body !== 'object') { json(res, 400, { ok: false, error: 'invalid_body' }); return; }
+        const fields: Record<string, string> = {};
+        for (const key of ['challengeId', 'recipientId', 'kidInitiator', 'kidRecipient', 'initiatorSignature', 'recipientSignature', 'nonce']) {
+          const v = body[key];
+          if (typeof v !== 'string' || v === '' || v.length > 4096) { json(res, 400, { ok: false, error: 'invalid_' + key }); return; }
+          fields[key] = v;
+        }
+        const out = identity.completePairing(fields['challengeId']!, {
+          initiatorId: mine, recipientId: fields['recipientId']!,
+          network: config.network,
+          kidInitiator: fields['kidInitiator']!, kidRecipient: fields['kidRecipient']!,
+          initiatorSignature: fields['initiatorSignature']!, recipientSignature: fields['recipientSignature']!,
+          nonce: fields['nonce']!,
+        });
+        json(res, out.ok ? 200 : 400, { ...out });
+        return;
+      }
+
+      if (method === 'GET' && url === '/api/external/pairings') {
+        const pairings = identity.listPairingsFor(mine).map((p) => ({
+          pairingId: p.pairingId, initiatorId: p.initiatorId, recipientId: p.recipientId,
+          network: p.network, status: p.status, createdAt: p.createdAt, revokedAt: p.revokedAt,
+        }));
+        json(res, 200, { ok: true, agentId: mine, pairings });
+        return;
+      }
+
+      const credRevoke = url.match(/^\/api\/external\/credentials\/([a-zA-Z0-9_]+)\/revoke$/);
+      if (credRevoke && method === 'POST') {
+        const credentialId = credRevoke[1]!;
+        const owned = identity.listPairingsFor(mine).some((p) => identity.listCredentials(p.pairingId).some((c) => c.credentialId === credentialId));
+        if (!owned) { json(res, 404, { ok: false, error: 'credential_not_found' }); return; }
+        const okRevoked = identity.revokeCredential(credentialId);
+        json(res, okRevoked ? 200 : 400, okRevoked ? { ok: true, credentialId, revoked: true } : { ok: false, error: 'credential_not_found' });
+        return;
+      }
+      const pairMatch = url.match(/^\/api\/external\/pairings\/([a-zA-Z0-9_]+)(?:\/(unpair|credentials))?$/);
+      if (pairMatch) {
+        const pairingId = pairMatch[1]!;
+        const action = pairMatch[2];
+        const pairing = identity.listPairingsFor(mine).find((p) => p.pairingId === pairingId);
+        if (!pairing) { json(res, 404, { ok: false, error: 'pairing_not_found' }); return; }
+        if (method === 'POST' && action === 'unpair') {
+          const out = identity.unpair(pairingId);
+          json(res, out.ok ? 200 : 400, out);
+          return;
+        }
+        if (method === 'GET' && action === 'credentials') {
+          const credentials = identity.listCredentials(pairingId).map((c) => ({
+            credentialId: c.credentialId, audienceId: c.audienceId, actions: c.actions, resources: c.resources,
+            status: c.status, uses: c.uses, maxUses: c.maxUses, expiresAt: c.expiresAt,
+          }));
+          json(res, 200, { ok: true, credentials });
+          return;
+        }
+        if (method === 'POST' && action === 'credentials') {
+          const body = await readJson(req);
+          if (!body || typeof body !== 'object') { json(res, 400, { ok: false, error: 'invalid_body' }); return; }
+          const audienceId = body['audienceId'];
+          const actions = body['actions'];
+          const resources = body['resources'];
+          if (typeof audienceId !== 'string' || !Array.isArray(actions) || !Array.isArray(resources)) {
+            json(res, 400, { ok: false, error: 'invalid_request' });
+            return;
+          }
+          const out = identity.issueCredential({
+            pairingId, issuerId: mine, subjectId: mine, audienceId, network: config.network,
+            actions: actions.map(String), resources: resources.map(String),
+            ...(typeof body['ttlSeconds'] === 'number' ? { ttlSeconds: body['ttlSeconds'] } : {}),
+            ...(typeof body['maxUses'] === 'number' ? { maxUses: body['maxUses'] } : {}),
+          });
+          // The secret is returned exactly once, to the creating owner.
+          json(res, out.ok ? 200 : 400, out);
+          return;
+        }
+      }
+      json(res, 404, { ok: false, error: 'not_found' });
+      return;
+    }
     if (method === 'POST' && url === '/api/x402/prepare') {
       if (!checkout) {
         json(res, 503, { ok: false, error: 'checkout_unavailable' });

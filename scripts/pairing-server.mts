@@ -162,6 +162,7 @@ import { ConcordiumGRPCNodeClient } from '@concordium/web-sdk/nodejs';
 import { credentials } from '@grpc/grpc-js';
 import { AgentRegistryMcp } from '../src/registry/mcpClient.js';
 import { fetchCardBytes } from '../src/verify/crossAgent.js';
+import { createExternalDiscovery } from '../src/discovery/externalAgents.js';
 import { isLoopbackHost, isLoopbackPeerAddress } from '../services/facilitator/src/loopback.js';
 
 const HOST = process.env.AGENTTRUST_PAIRING_HOST ?? '127.0.0.1';
@@ -273,6 +274,38 @@ async function main(): Promise<void> {
   // launcher; the mount option accepts one when a deployment wires it.
   const a2aTasks = new A2ATaskStore({ path: stateDbPath });
   console.log('  a2a tasks mounted on the state db (GET /api/a2a/tasks)');
+  // Interoperable identity (keys, external pairing, scoped credentials) on
+  // the same state DB. Secrets are hashed by the store; nothing here signs.
+  const { ScopedIdentityManager } = await import('../src/pairing/scopedIdentity.js');
+  const { SqliteIdentityBackend } = await import('../src/pairing/scopedIdentitySqlite.js');
+  const identity = new ScopedIdentityManager({ backend: new SqliteIdentityBackend(stateDbPath) });
+  // Authoritative registry lookup: reads go through the Agent Registry MCP
+  // agent_of tool (CIS-8004 contract 12802.0 on Concordium Testnet), cached
+  // briefly with source/timestamp; failures are UNAVAILABLE, never active.
+  const { RegistryLookupService } = await import('../src/a2a/registryLookup.js');
+  const registryLookup = new RegistryLookupService({
+    readAgent: async (tokenId) => {
+      let record: Record<string, unknown>;
+      try {
+        record = await registry.callToolRaw('agent_of', { token_id: tokenId }) as Record<string, unknown>;
+      } catch (e) {
+        // The registry tool errors for a token that does not exist; that is a
+        // definitive not-found, distinct from an unavailable registry.
+        if (/not.?found|does not exist|no agent/i.test((e as Error)?.message ?? '')) return null;
+        throw e;
+      }
+      const rec = (record && typeof record === 'object' ? record : null) as { token_id?: unknown; owner_account?: unknown; agent_uri?: unknown; metadata_hash_hex?: unknown; status?: unknown } | null;
+      if (!rec || rec.token_id === undefined) return null;
+      return {
+        token_id: tokenId,
+        owner_account: String(rec.owner_account ?? ''),
+        agent_uri: typeof rec.agent_uri === 'string' ? rec.agent_uri : null,
+        metadata_hash_hex: typeof rec.metadata_hash_hex === 'string' ? rec.metadata_hash_hex : null,
+        status: String(rec.status ?? ''),
+      };
+    },
+    source: 'registry MCP agent_of (CIS-8004 12802.0, Concordium Testnet)',
+  });
   const permissions = stores.permissions;
   // Periodic reclaim of expired reservations (every 60 s): capacity
   // held by a payment that never resolved is freed durably. The
@@ -535,8 +568,11 @@ async function main(): Promise<void> {
       ownerAuthorizations: stores.ownerAuthorizations,
       a2aTasks,
       walletManager,
+      externalDiscovery: createExternalDiscovery({ mcp: registry }),
       vault,
       skills,
+      identity,
+      registryLookup,
       x402: { provider: x402Provider, client: x402Client },
       agentWallet: {
         resolveContext: (sessionId) => agentWalletRegistry.ensure(sessionId),
@@ -573,6 +609,7 @@ async function main(): Promise<void> {
     // Lock first: wipe the passphrase and every decrypted seed before
     // the process exits. Then close the durable stores.
     try { vault.lock(); } catch { /* best effort: the process is exiting */ }
+    try { identity.close(); } catch { /* best effort */ }
     try { a2aTasks.close(); } catch { /* best effort */ }
     try { stores.close(); } catch { /* best effort */ }
     server.close(() => process.exit(0));
