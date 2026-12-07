@@ -122,9 +122,14 @@ async function startServer(deps: Parameters<typeof createPairingHandler>[0]): Pr
   return { port, close: () => new Promise<void>((r) => server.close(() => r())) };
 }
 
+// The pairing server now binds /api/x402/prepare to the bearer session
+// (PR2). buildStack records the owner session it minted; api() attaches
+// it unless the caller passes an explicit bearer (undefined = none).
+let harnessBearer: string | undefined;
 async function api(port: number, path: string, body?: unknown, bearer?: string): Promise<{ status: number; json: any }> {
+  const effectiveBearer = bearer === '' ? undefined : (bearer !== undefined ? bearer : harnessBearer);
   const headers: Record<string, string> = body === undefined ? {} : { 'content-type': 'application/json' };
-  if (bearer !== undefined) headers['Authorization'] = `Bearer ${bearer}`;
+  if (effectiveBearer !== undefined) headers['Authorization'] = `Bearer ${effectiveBearer}`;
   const res = await fetch(`http://127.0.0.1:${port}${path}`, {
     method: body === undefined ? 'GET' : 'POST',
     headers: Object.keys(headers).length === 0 ? undefined : headers,
@@ -284,6 +289,7 @@ async function buildStack(opts: StackOptions = {}) {
   };
   const sessions = new SessionManager();
   const ownerToken = sessions.createSession({ walletAddress: OWNER, agentId: 'agent-1', network: CAIP2, pairingId }).token;
+  harnessBearer = ownerToken;
   const server = await startServer({
     store: pairing,
     session: new WalletSession(),
@@ -414,6 +420,22 @@ test('checkout prepare: unsigned tx, digest, energy, nonce, expiry', async () =>
     assert.equal(checkout.txJson.payload.amount, AMOUNT);
     assert.match(checkout.digest, /^[0-9a-f]{64}$/);
     assert.equal(pendingReservations(stack), 1, 'prepare must reserve capacity');
+    // PR2: a body suppling a sender/account cannot override the authoritative
+    // wallet identity (the sender is resolved from the agent's wallet record).
+    const spoofed = await api(stack.server.port, '/api/x402/prepare', prepareBody(stack, {
+      sender: FEE_PAYER, accountAddress: FEE_PAYER, senderAddress: FEE_PAYER,
+    }));
+    assert.equal(spoofed.status, 200, JSON.stringify(spoofed.json));
+    assert.equal(spoofed.json.checkout.sender, AGENT_ACCOUNT, 'sender stays the agent wallet account');
+    assert.equal(spoofed.json.checkout.sponsor, FEE_PAYER, 'sponsor is not taken from the body');
+    // PR2: the session binds agent/owner/network; any mismatch is refused.
+    const wrongOwner = await api(stack.server.port, '/api/x402/prepare', prepareBody(stack, { ownerWalletAddress: FEE_PAYER }));
+    assert.equal(wrongOwner.status, 403, JSON.stringify(wrongOwner.json));
+    assert.equal(wrongOwner.json.error, 'owner_mismatch');
+    const wrongNetwork = await api(stack.server.port, '/api/x402/prepare', prepareBody(stack, { network: 'ccd:00000000000000000000000000000000' }));
+    assert.equal(wrongNetwork.status, 403, 'network mismatch refused');
+    const noSession = await api(stack.server.port, '/api/x402/prepare', prepareBody(stack), '');
+    assert.equal(noSession.status, 401, 'prepare needs a bearer session');
   } finally {
     await stack.server.close();
   }
@@ -424,7 +446,7 @@ test('checkout prepare refuses unpaired agent, not-ready wallet, manual policy',
   try {
     const unpaired = await api(stack.server.port, '/api/x402/prepare', prepareBody(stack, { agentId: 'agent-2' }));
     assert.equal(unpaired.status, 403);
-    assert.match(String(unpaired.json.error), /agent_not_paired/);
+    assert.match(String(unpaired.json.error), /owner_mismatch/, 'session binds agent-1: naming agent-2 is refused before pairing state is consulted');
   } finally {
     await stack.server.close();
   }
@@ -1080,7 +1102,7 @@ test('balance route is a live chain read, honest about failures', async () => {
     const unknownAddress = await api(stack.server.port, '/api/wallet/balance?address=' + FEE_PAYER, undefined, stack.ownerToken);
     assert.equal(unknownAddress.status, 404);
     assert.equal(unknownAddress.json.error, 'wallet_not_found');
-    const unauthenticated = await api(stack.server.port, '/api/wallet/balance?walletId=' + stack.wallet.walletId);
+    const unauthenticated = await api(stack.server.port, '/api/wallet/balance?walletId=' + stack.wallet.walletId, undefined, '');
     assert.equal(unauthenticated.status, 401);
     const noParam = await api(stack.server.port, '/api/wallet/balance', undefined, stack.ownerToken);
     assert.equal(noParam.status, 400);
@@ -1304,10 +1326,10 @@ test('unlink cancels a prepared checkout and invalidates the permission; a later
     assert.equal(refused.json.ok, false);
     assert.match(String(refused.json.error), /checkout_already_confirmed/);
     assert.equal(pendingReservations(stack), 0, 'refused confirm must hold no reservation');
-    // And no fresh checkout can be prepared for the unlinked agent.
+    // And no fresh checkout can be prepared for the unlinked agent: the
+    // unlink revoked the pairing's session, so the stale bearer is 401.
     const again = await api(stack.server.port, '/api/x402/prepare', prepareBody(stack));
-    assert.equal(again.status, 403, JSON.stringify(again.json));
-    assert.match(String(again.json.error), /agent_not_paired/);
+    assert.equal(again.status, 401, JSON.stringify(again.json));
   } finally {
     await stack.server.close();
   }

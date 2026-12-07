@@ -98,7 +98,7 @@
  *   AGENTTRUST_NODE_PORT  default 20000 (Testnet node port)
  *   --host            default 127.0.0.1 (loopback only; a non-loopback host is refused)
  *   --port            default 4020 (0 = ephemeral; the real port is printed)
- *   --agent-id        default 1004
+ *   --agent-id        required (no default)
  *   --fee-payer       override the sponsor address (default: read from /supported)
  *   --network         default ccd:4221332d34e1694168c2a0c0b3fd0f27 (Testnet only)
  *
@@ -133,7 +133,7 @@ function usage(): string {
     '',
     '  --host <host>            bind host, loopback only (default 127.0.0.1)',
     '  --port <port>            bind port (default 4020; 0 = ephemeral)',
-    '  --agent-id <id>          provider agent id (default 1004)',
+    '  --agent-id <id>          provider agent id (required)',
     '  --owner <address>        provider owner wallet address (verified against the registry owner)',
     '  --state-db <path>        state DB file (REQUIRED: --state-db, else $AGENTTRUST_STATE_DB; no default)',
     '  --wallet-db <path>       wallet DB file (REQUIRED: --wallet-db, else $AGENTTRUST_WALLET_DB; no default)',
@@ -202,7 +202,12 @@ async function main(): Promise<void> {
   if (!Number.isSafeInteger(port) || port < 0 || port > 65535) {
     throw new Error(`a2a server: invalid --port "${portRaw}"`);
   }
-  const agentId = args['agent-id'] ?? '1004';
+  // Required, no default agent (PR2): an unset --agent-id refuses
+  // startup rather than silently serving as agent 1004.
+  const agentId = args['agent-id'];
+  if (typeof agentId !== 'string' || agentId.trim() === '') {
+    throw new Error('a2a server: --agent-id is required (no default agent)');
+  }
   const network = args['network'] ?? CCD_TESTNET_CAIP2;
   if (network !== CCD_TESTNET_CAIP2) {
     throw new Error(`a2a server: network ${network} is not the Testnet CAIP-2 (${CCD_TESTNET_CAIP2}) — Testnet only`);

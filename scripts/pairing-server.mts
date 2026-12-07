@@ -153,7 +153,14 @@ if (!isLoopbackHost(HOST)) {
 }
 const PORT = Number(process.env.AGENTTRUST_PAIRING_PORT ?? 4518);
 const NETWORK = process.env.AGENTTRUST_PAIRING_NETWORK ?? TESTNET.caip2;
-const DEFAULT_AGENT_ID = process.env.AGENTTRUST_PAIRING_AGENT_ID ?? '1004';
+// The local agent identity is REQUIRED configuration (PR2): there is no
+// built-in default agent. An unset value refuses startup instead of
+// silently becoming agent 1004 on a deployment that never chose it.
+const DEFAULT_AGENT_ID = (process.env.AGENTTRUST_PAIRING_AGENT_ID ?? '').trim();
+if (!DEFAULT_AGENT_ID) {
+  console.error('refusing to start: AGENTTRUST_PAIRING_AGENT_ID is required (no default agent)');
+  process.exit(1);
+}
 const NODE_HOST_RAW = process.env.AGENTTRUST_NODE_HOST ?? TESTNET.grpcHost;
 // `TESTNET.grpcHost` carries a scheme for URL display; the gRPC client wants a bare host.
 const NODE_HOST = NODE_HOST_RAW.replace(/^https?:\/\//, '');
@@ -446,7 +453,7 @@ async function main(): Promise<void> {
   await new Promise<void>((resolve) => server.listen(PORT, HOST, () => resolve()));
 
   console.log(`AgentTrust pairing server on http://${HOST}:${PORT}`);
-  console.log(`  network=${NETWORK}  default agent=${DEFAULT_AGENT_ID}`);
+  console.log(`  network=${NETWORK}  local agent=${DEFAULT_AGENT_ID}`);
   console.log(`  node=${NODE_HOST}:${NODE_PORT}  registry=${REGISTRY_URL}`);
   console.log(`  vault=${vault.isUnlocked() ? 'unlocked' : 'locked'} dir=${VAULT_DIR} idle_ttl=${VAULT_IDLE_TTL_SECONDS}s`);
   console.log('  Ctrl-C to stop.');

@@ -6492,13 +6492,12 @@
     // the form then fails closed until they type an id).
     let createAgentIdEdited = false;
     function formAgentId() {
+      // Explicit entry only (PR2): the create-agent field is the single
+      // source. No configured default is substituted when it is empty —
+      // callers fail closed and ask for an agent id.
       const input = document.getElementById('create-agent-id-input');
       const v = input ? input.value.trim() : '';
-      if (/^\d+$/.test(v)) return v;
-      if (!createAgentIdEdited && cachedPairingConfig && cachedPairingConfig.defaultAgentId) {
-        return String(cachedPairingConfig.defaultAgentId);
-      }
-      return '';
+      return /^\d+$/.test(v) ? v : '';
     }
 
     // Fetch + JSON parse with a bounded timeout, routed to the service
@@ -7468,7 +7467,7 @@
       // owner) is not a failure — it goes straight to the listing.
       for (let attempt = 0; attempt < 2; attempt++) {
         try {
-          const res = await apiJsonTimeout('/api/agent', undefined, 10000);
+          const res = await apiJsonTimeout('/api/agent?agentId=' + encodeURIComponent(targetAgentId), undefined, 10000);
           const body = res && res.body ? res.body : null;
           if (body && body.ok === true && String(body.agentId) === String(targetAgentId)
               && body.registry && typeof body.registry.ownerAccount === 'string' && body.registry.ownerAccount) {
@@ -11156,9 +11155,11 @@
        settlement evidence is shown only when the record carries it.
        ========================================================================= */
     const A2A_POLL_MS = 5000;
-    // The A2A agent is the server-configured default, resolved from
+    // The A2A provider agent is the deployment-configured agent from
     // /api/config — never a hardcoded token id. Empty until the config
-    // loads; callers fail closed when it is empty.
+    // loads; callers fail closed when it is empty. (Provider identity
+    // is deployment configuration; caller wallet selection is never
+    // derived from it.)
     let a2aAgentId = '';
     async function resolveA2AAgentId() {
       if (a2aAgentId) return a2aAgentId;
@@ -11485,18 +11486,50 @@
     const GATEWAY_CARD_EXPECTED_BYTES = 2777;
     let identityCardLoaded = false;
 
-    async function loadIdentityCard() {
+    async function loadIdentityCard(routeTokenId) {
       const statusEl = document.getElementById('identity-live-card-status');
       const bodyEl = document.getElementById('identity-live-card-body');
       const fieldsEl = document.getElementById('identity-live-card-fields');
       const hashEl = document.getElementById('identity-live-card-hash');
       const badgeEl = document.getElementById('identity-live-card-badge');
-      if (!statusEl || identityCardLoaded) return;
-      identityCardLoaded = true;
-      statusEl.textContent = 'Fetching the live gateway Agent Card…';
+      if (!statusEl) return;
+      // Token: explicit route selection only (PR2). The configured
+      // default agent is never substituted — no selection, no identity.
+      const tokenId = routeTokenId || null;
+      if (!tokenId || !/^[1-9]\d*$/.test(tokenId)) {
+        statusEl.textContent = 'Select an agent token to view its identity.';
+        if (badgeEl) { badgeEl.textContent = 'UNAVAILABLE'; badgeEl.className = 'badge-failed'; }
+        return;
+      }
+      if (identityCardLoadedFor === tokenId) return;
+      identityCardLoadedFor = tokenId;
+      statusEl.textContent = 'Loading agent identity for token #' + tokenId + '…';
+      let identity;
+      try {
+        const res = await apiJsonTimeout('/api/agent/identity?tokenId=' + encodeURIComponent(tokenId), undefined, 10000);
+        if (res.status !== 200 || !res.body || res.body.ok !== true) throw new Error(res.body && res.body.error ? res.body.error : 'identity_http_' + res.status);
+        identity = res.body;
+      } catch (err) {
+        statusEl.innerHTML = 'Agent identity unavailable — ' + escapeHtml(errText(err)) + ' No identity data shown.';
+        if (badgeEl) { badgeEl.textContent = 'UNAVAILABLE'; badgeEl.className = 'badge-failed'; }
+        identityCardLoadedFor = null;
+        return;
+      }
+      renderIdentityTokenCopy(identity);
+      livePassportIdentity.tokenId = String(identity.tokenId);
+      if (typeof identity.ownerAccount === 'string' && identity.ownerAccount) {
+        livePassportIdentity.providerAccount = identity.ownerAccount;
+      }
+      populatePassportIdentity();
+      // Card fetch: always the pairing server's pinned-transport fetch
+      // of the registry-named card URI (PR2: no default-token shortcut
+      // through the resource server).
+      statusEl.textContent = 'Fetching the live Agent Card…';
       let fetched;
       try {
-        fetched = await fetchGatewayCardRaw(fetch, a2aConfigOrThrow());
+        const res = await apiJsonTimeout('/api/agent/card?tokenId=' + encodeURIComponent(tokenId), undefined, 10000);
+        if (res.status !== 200 || !res.body || res.body.ok !== true) throw new Error(res.body && res.body.error ? res.body.error : 'card_http_' + res.status);
+        fetched = { card: res.body.card, rawText: res.body.rawText };
       } catch (err) {
         statusEl.innerHTML = 'Live Agent Card unavailable — ' + escapeHtml(errText(err)) + ' The reference values above are the on-chain record, not a live fetch.';
         /* T1.1: the header badge ends here too — never LIVE next to an
@@ -11827,18 +11860,10 @@
       const input = document.getElementById('create-agent-id-input');
       if (input) { input.scrollIntoView({ behavior: 'smooth', block: 'center' }); input.focus(); }
     });
-    // Default agent ID comes from the backend config when available.
-    // It fills the field only while the operator has not typed in it;
-    // on config failure the field stays empty and the form fails
-    // closed (no hardcoded agent id anywhere on this page).
-    fetchPairingConfig().then(cfg => {
-      if (cfg && cfg.defaultAgentId) {
-        livePassportIdentity.tokenId = String(cfg.defaultAgentId);
-        populatePassportIdentity();
-        const input = document.getElementById('create-agent-id-input');
-        if (input && !input.value && !createAgentIdEdited) input.value = String(cfg.defaultAgentId);
-      }
-    }).catch(() => { /* config unavailable: the field stays empty */ });
+    // No default agent is prefilled (PR2): the create-agent field starts
+    // empty and the operator (or a deep link) names the agent explicitly.
+    // fetchPairingConfig still loads the deployment config for the
+    // connect handshake; its defaultAgentId is never substituted here.
     loadAgentsPage();
 
     /* Wallet page — Agent Wallets panel (#/wallet). The connected owner account
@@ -13193,9 +13218,14 @@
     function handleRouteChange() {
       const rawHash = window.location.hash || '#/dashboard';
       const cleaned = rawHash.replace(/^#\/?/, '');
-      const parts = cleaned.split('/').filter(Boolean);
+      const queryIndex = cleaned.indexOf('?');
+      const queryString = queryIndex >= 0 ? cleaned.slice(queryIndex + 1) : '';
+      const pathPart = queryIndex >= 0 ? cleaned.slice(0, queryIndex) : cleaned;
+      const parts = pathPart.split('/').filter(Boolean);
       const baseRoute = parts[0] || 'dashboard';
       const subParam = parts[1] || null;
+      const tokenIdMatch = /(?:^|&)tokenId=([^&]*)/.exec(queryString);
+      const routeTokenId = tokenIdMatch ? decodeURIComponent(tokenIdMatch[1]) : null;
 
       const legacyMap = {
         'top': 'dashboard',
@@ -13253,7 +13283,7 @@
         loadA2APage(subParam);
       }
       if (baseRoute === 'identity') {
-        loadIdentityCard();
+        loadIdentityCard(routeTokenId);
       }
       if (baseRoute === 'wallet') {
         loadAgentWallets(undefined, subParam);
