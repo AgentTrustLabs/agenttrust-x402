@@ -355,10 +355,14 @@ const page = {
     ? pageCallSync('walletReadinessHtml', w).value as string
     : pageCallSync('walletReadinessHtml', w, gate).value as string,
   sessionBalanceAccount: (ctx: unknown) => pageCallSync('sessionBalanceAccount', ctx).value as string | null,
-    'createWalletStageSummary', 'fmtMicroCcd', 'fmtCcdBalance', 'shortAccountAddress', 'walletCardSignature',
-    'walletListSignature', 'renderWalletListInto', 'walletActivityHtml',
-    'agentWalletCardHtml', 'auditEventsHtml', 'explorerAccountUrl', 'faucetUrlFor', 'shortKeyHex',
-    'fmtStaleTime', 'markBalanceSpanStale', 'clearBalanceSpanStale', '__staleProbe',
+  fmtCcdBalance: (ccd: unknown, micro: unknown) => pageCallSync('fmtCcdBalance', ccd, micro).value as string,
+  shortAccountAddress: (addr: unknown) => pageCallSync('shortAccountAddress', addr).value as string,
+  walletCardSignature: (w: unknown, gate?: unknown) => pageCallSync('walletCardSignature', w, gate ?? null).value as string,
+  walletListSignature: (wallets: unknown, gates?: unknown) => pageCallSync('walletListSignature', wallets, gates ?? {}).value as string,
+  walletActivityHtml: (payments: unknown, wallet: unknown, archive?: unknown) => pageCallSync('walletActivityHtml', payments, wallet, archive ?? []).value as string,
+  agentWalletCardHtml: (w: unknown, gate?: unknown, extra?: unknown, extraInside?: unknown) => pageCallSync('agentWalletCardHtml', w, gate ?? null, extra ?? '', extraInside ?? '').value as string,
+  auditEventsHtml: (events: unknown) => pageCallSync('auditEventsHtml', events).value as string,
+  staleProbe: () => pageCallSync('__staleProbe').value as Record<string, unknown>,
 };
 
 /** The API-shaped wallet object the page consumes (as `serialiseWallet` returns it). */
@@ -641,22 +645,25 @@ test('25. live 1004 record: funded address confirmed, readiness not reported wit
 test('26. card templates never claim no account from absent provisioning data', () => {
   // ACCOUNT lines: confirmed address, else proven-absence wording,
   // else the honest reported wording.
-  eq(html.split("noAccountProven(w) ? 'No confirmed on-chain account yet' : 'No confirmed on-chain account reported'").length - 1, 3, 'three ACCOUNT lines use the proven-absence wording');
+  eq(html.split("noAccountProven(w) ? 'No confirmed on-chain account yet' : 'No confirmed on-chain account reported'").length - 1, 2, 'two proven-absence wordings in the shared card (ACCOUNT line + address row)');
   // Agents-list pending paragraph only when no account is proven.
-  ok(html.includes('${!confirmedAddress && noAccountProven(w) ?'), 'agents-list pending paragraph gated on proven absence');
+  const cardSrc = extractFunctionSource('agentWalletCardHtml');
+  ok(extractFunctionSource('loadAgentsPage').includes('!confirmedAddress && noAccountProven(w)'), 'agents-list pending paragraph gated on proven absence');
   ok(html.includes('No confirmed on-chain account reported — the API did not report a provisioning state, so account existence is not established from this record.'), 'agents-list honest fallback present');
   // Wallet-page funding paragraph: same gate.
-  ok(html.includes(': noAccountProven(w)'), 'wallet-page funding paragraph gated on proven absence');
+  ok(cardSrc.includes('noAccountProven(w)'), 'shared card receive panel gated on proven absence');
   ok(html.includes('No confirmed on-chain account reported — the API did not report a provisioning state, so funding readiness is not established from this record.'), 'wallet-page honest fallback present');
   // Readiness renders take the panel gate.
-  eq(html.split('walletReadinessHtml(w, panelPaymentGateFor(w.agentId))').length - 1, 3, 'three readiness renders take the panel gate');
+  eq(html.split('agentWalletCardHtml(w, panelPaymentGateFor(w.agentId)').length - 1, 2, 'two render sites use the shared card with the panel gate (wallet list + detail; the agents list renders compact rows instead)');
+  ok(cardSrc.includes('walletReadinessHtml(w, panelGate)'), 'shared card renders readiness from the panel gate once');
   // The panel refreshes the lists after the gates resolve.
   const panel = extractFunctionSource('renderIdentityPanel');
   ok(panel.includes('void loadAgentWallets()'), 'panel refreshes the wallet list');
   ok(panel.includes('void loadAgentsPage()'), 'panel refreshes the agents list');
   // Provisioning-flow messages for a genuinely new wallet keep the
-  // pending wording (that path is genuinely correct).
-  eq(html.split("No confirmed on-chain account yet — credential deployment pending.'));").length - 1, 3, 'three provision-flow messages keep the pending wording');
+  // pending wording (that path is genuinely correct), and each of the
+  // three outcomes appends the per-stage summary after it.
+  eq(html.split("No confirmed on-chain account yet — credential deployment pending.') + createWalletStageSummary(w));").length - 1, 3, 'three provision-flow messages keep the pending wording and append the stage summary');
 });
 
 test('27. x402 pre-check refuses on an unconfirmed account without claiming none exists', () => {
@@ -1640,6 +1647,7 @@ test('55. diagnostics live under Advanced / Security; audit events carry their l
   const detailSrc = extractFunctionSource('showAgentWalletDetail');
   ok(detailSrc.includes('auditEventsHtml(events, w.ownerWalletAddress)'), 'detail builds events through the labelled renderer, with the record owner so old events read as history');
   ok(detailSrc.includes('agentWalletCardHtml(w, panelPaymentGateFor(w.agentId), sendForm + detailNotes + detailControls, eventsHtml)'), 'events ride inside details, controls and send stay outside');
+});
 test('56. owner balance reads the session signer, not the switched extension account', () => {
   const OWNER = '4dWn8miA4PB7qE7mQpAPtG71JNWz5BBsNJPuq98znRF5evZg4d';
   const DELEGATE = '3o2gp4jwrDA7ctB2pwp4dqXVuxqboEYVPAuyn2RnQUuVi9y2Zf';

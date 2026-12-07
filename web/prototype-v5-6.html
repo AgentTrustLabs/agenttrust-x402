@@ -6950,6 +6950,13 @@
       return address.length > 16 ? address.slice(0, 8) + '…' + address.slice(-6) : address;
     }
 
+    function middleTruncate(value, head, tail) {
+      if (typeof value !== 'string' || !value) return value || '';
+      const h = head || 8;
+      const t = tail || 8;
+      return value.length > h + t + 1 ? value.slice(0, h) + '…' + value.slice(-t) : value;
+    }
+
     // Change signature for one wallet card: every rendered value
     // that can change — the record fields the card shows plus the
     // identity panel's payment gate for this agent. Two renders
@@ -7346,15 +7353,6 @@
     // record carries a positive stored balance. Either proves the
     // account exists on chain — a transfer to a nonexistent account
     // cannot land.
-    function fundedEvidence(w) {
-      if (!w || typeof w !== 'object') return false;
-      if (w.fundingStatus === 'funded') return true;
-      const b = w.balanceMicroCcd;
-      if (typeof b === 'number') return b > 0;
-      if (typeof b === 'string') return /[1-9]/.test(b);
-      return false;
-    }
-
     function confirmedAccountAddress(w) {
       if (!w || typeof w !== 'object') return null;
       const p = w.provisioning;
@@ -7376,19 +7374,6 @@
     // and a `submitted` / `failed` state leaves the outcome unknown.
     // Only this may justify "no confirmed account yet" / "funding is
     // not possible until the account exists".
-    function noAccountProven(w) {
-      if (!w || typeof w !== 'object') return false;
-      if (fundedEvidence(w)) return false;
-      const p = w.provisioning && typeof w.provisioning === 'object' ? w.provisioning : null;
-      if (p && typeof p.state === 'string' && p.state) {
-        return p.state === 'not_started' || p.state === 'prepared';
-      }
-      if (typeof w.deploymentStatus === 'string' && w.deploymentStatus) {
-        return w.deploymentStatus === 'not_deployed';
-      }
-      return false;
-    }
-
     // Provisioning state line for one agent wallet. The state comes
     // from GET /api/wallets[?owner] / GET /api/wallet (`provisioning`,
     // the `getProvisioningState` join): `not_started` / `prepared` /
@@ -7778,14 +7763,6 @@
     // on. Null when the panel has not resolved, or resolved another
     // agent: the card then reports its own verdict as not reported,
     // never as not ready.
-    function panelPaymentGateFor(agentId) {
-      if (!latestIdentityGates || !latestAgentIdentities) return null;
-      const panelAgent = latestAgentIdentities.tokenId;
-      if (typeof panelAgent !== 'string' || !panelAgent) return null;
-      if (panelAgent !== String(agentId ?? '')) return null;
-      return latestIdentityGates;
-    }
-
     // The role of the connected account under the resolved identities,
     // for honest status wording. Falls back to 'this account' when the
     // identities have not resolved yet.
@@ -11325,11 +11302,6 @@
        passes the record's current owner as the second argument, an event
        whose owner differs from it is marked 'historical owner at event
        time': the event is history, not a live authorization. */
-    function shortAccountAddress(address) {
-      if (typeof address !== 'string' || !address) return 'not available';
-      return address.length > 16 ? address.slice(0, 8) + '…' + address.slice(-6) : address;
-    }
-
     function auditEventsHtml(events, currentOwner) {
       const list = Array.isArray(events) ? events : [];
       if (!list.length) return '<div style="display:flex;align-items:center;gap:12px;font-size:12.5px;color:var(--text-secondary);">' + '<svg class="at-empty-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M22 12h-6l-2 3h-4l-2-3H2"/><path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"/></svg>' + '<span>No audit events recorded for this wallet.</span></div>';
@@ -12610,6 +12582,7 @@
       setMirror(locked ? 'LOCKED' : 'UNLOCKED', locked ? 'badge-pending' : 'badge-live', locked
         ? 'Vault is locked — provisioning and signing are unavailable until the operator unlocks it.'
         : 'Vault is unlocked — signing keys are available.');
+    }
 
     // Operator area (#/operator) — the vault unlock/lock controls are
     // shown only while a live owner session is active. This is a UI

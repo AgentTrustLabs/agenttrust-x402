@@ -180,7 +180,7 @@ test('01. grantor-keyed wallet and grantor config are both flagged; paid stays d
     pair: true,
   });
   try {
-    const r = await api(h.port, '/api/agent');
+    const r = await api(h.port, '/api/agent?agentId=1004');
     eq(r.status, 200, 'status');
     eq(r.json.ok, true, 'ok');
     eq(r.json.agentId, '1004', 'agent id');
@@ -222,7 +222,7 @@ test('01. grantor-keyed wallet and grantor config are both flagged; paid stays d
 test('02. registry lookup failure fails closed with 502 and serves no owner', async () => {
   const h = await buildServer({ resolveAgentOwner: registryFailed('registry record names no owner') });
   try {
-    const r = await api(h.port, '/api/agent');
+    const r = await api(h.port, '/api/agent?agentId=1004');
     eq(r.status, 502, 'status');
     eq(r.json.error, 'registry_unavailable', 'error');
     notOk(JSON.stringify(r.json).includes(OWNER), 'no owner served on failure');
@@ -231,7 +231,7 @@ test('02. registry lookup failure fails closed with 502 and serves no owner', as
   }
   const h2 = await buildServer({ resolveAgentOwner: registryThrows() });
   try {
-    const r = await api(h2.port, '/api/agent');
+    const r = await api(h2.port, '/api/agent?agentId=1004');
     eq(r.status, 502, 'throw status');
     eq(r.json.error, 'registry_unavailable', 'throw error');
   } finally {
@@ -242,7 +242,7 @@ test('02. registry lookup failure fails closed with 502 and serves no owner', as
 test('03. no resolver wired fails closed with 503', async () => {
   const h = await buildServer({ resolveAgentOwner: null });
   try {
-    const r = await api(h.port, '/api/agent');
+    const r = await api(h.port, '/api/agent?agentId=1004');
     eq(r.status, 503, 'status');
     eq(r.json.error, 'discovery_unavailable', 'error');
   } finally {
@@ -256,7 +256,7 @@ test('04. missing wallet is reported, never substituted', async () => {
     walletResult: { ok: false, reason: 'wallet_not_found' },
   });
   try {
-    const r = await api(h.port, '/api/agent');
+    const r = await api(h.port, '/api/agent?agentId=1004');
     eq(r.status, 200, 'status');
     eq(r.json.wallet, null, 'wallet null');
     eq(r.json.walletReason, 'wallet_not_found', 'reason');
@@ -274,7 +274,7 @@ test('05. ambiguous wallet is reported, never silently picked', async () => {
     walletResult: { ok: false, reason: 'ambiguous_wallet' },
   });
   try {
-    const r = await api(h.port, '/api/agent');
+    const r = await api(h.port, '/api/agent?agentId=1004');
     eq(r.status, 200, 'status');
     eq(r.json.wallet, null, 'wallet null');
     eq(r.json.walletReason, 'ambiguous_wallet', 'reason');
@@ -292,7 +292,7 @@ test('06. consistent state reports paidReady with no mismatches', async () => {
     ownerPrimaryAccount: OWNER,
   });
   try {
-    const r = await api(h.port, '/api/agent');
+    const r = await api(h.port, '/api/agent?agentId=1004');
     eq(r.status, 200, 'status');
     eq(r.json.walletForRegistryOwner, true, 'wallet keyed to the registry owner');
     eq(r.json.paidReady, true, 'paid ready');
@@ -309,7 +309,7 @@ test('07. x402 unwired reports payment null', async () => {
     x402: false,
   });
   try {
-    const r = await api(h.port, '/api/agent');
+    const r = await api(h.port, '/api/agent?agentId=1004');
     eq(r.status, 200, 'status');
     eq(r.json.payment, null, 'payment null');
     eq(r.json.paymentReason, 'x402_unavailable', 'reason');
@@ -327,7 +327,7 @@ test('08. a payTo that is not the agreed recipient is flagged', async () => {
     payTo: GRANTOR,
   });
   try {
-    const r = await api(h.port, '/api/agent');
+    const r = await api(h.port, '/api/agent?agentId=1004');
     eq(r.status, 200, 'status');
     eq(r.json.payment.payTo, GRANTOR, 'payTo as configured');
     eq(r.json.paidReady, false, 'paid not ready');
@@ -344,7 +344,7 @@ test('09. an unconfigured grantor is reported as null with a mismatch, never a f
     omitOwnerPrimaryAccount: true,
   });
   try {
-    const r = await api(h.port, '/api/agent');
+    const r = await api(h.port, '/api/agent?agentId=1004');
     eq(r.status, 200, 'status');
     eq(r.json.roles.operatorGrantor, null, 'no grantor invented');
     ok(

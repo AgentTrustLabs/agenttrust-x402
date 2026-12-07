@@ -180,7 +180,7 @@ async function startAgentServer(opts: {
 }
 
 async function getAgent(port: number) {
-  const res = await fetch(`http://127.0.0.1:${port}/api/agent`);
+  const res = await fetch(`http://127.0.0.1:${port}/api/agent?agentId=1004`);
   return { status: res.status, body: (await res.json()) as Record<string, any> };
 }
 

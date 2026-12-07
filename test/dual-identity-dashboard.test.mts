@@ -751,7 +751,7 @@ test('27. owner resolved from /api/agent authorizes the owner gate for 1004', as
 });
 
 test('28. page wires the new source: resolvePageIdentities reads /api/agent first', () => {
-  ok(html.includes("apiJsonTimeout('/api/agent'"), 'page fetches /api/agent for the registry owner');
+  ok(html.includes("apiJsonTimeout('/api/agent?agentId='"), 'page fetches /api/agent for the explicit token');
   const resolver = extractFrom(html, 'resolvePageIdentities');
   ok(resolver.includes('fetchRegistryOwner(targetAgentId)'), 'page resolution calls the owner helper');
   notOk(resolver.includes('fetchRegistryServices'), 'page resolution no longer reads the listing directly');
