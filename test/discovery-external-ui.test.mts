@@ -77,6 +77,7 @@ const agent1804 = {
 const cardSession = new CapabilityFreeSession({
   sources: [
     extractFunctionSource('escapeHtml'),
+    extractFunctionSource('middleTruncate'),
     extractFunctionSource('isLoopbackEndpoint'),
     extractFunctionSource('getServiceVerificationBadge'),
     extractFunctionSource('externalAgentToDiscoveryCard'),
@@ -84,7 +85,7 @@ const cardSession = new CapabilityFreeSession({
     "const LIVE_CATEGORY_LABELS = { data: 'Data', compute: 'Compute', content: 'Content', communication: 'Communication', utility: 'Utility', other: 'Other' };",
   ],
   exports: ['escapeHtml', 'isLoopbackEndpoint', 'getServiceVerificationBadge', 'externalAgentToDiscoveryCard', 'buildDiscoveryCardHTML'],
-  free: ['escapeHtml', 'isLoopbackEndpoint', 'getServiceVerificationBadge', 'LIVE_CATEGORY_LABELS'],
+  free: ['escapeHtml', 'middleTruncate', 'isLoopbackEndpoint', 'getServiceVerificationBadge', 'LIVE_CATEGORY_LABELS'],
 });
 
 const isLoopbackEndpoint = (endpoint: unknown) => cardSession.callSync('isLoopbackEndpoint', [endpoint]).value as boolean;
@@ -134,6 +135,7 @@ test('02. externalAgentToDiscoveryCard maps the #1804 record and keeps the origi
   eq(card.external, true, 'marked external');
   eq(card.tokenId, 1804, 'tokenId carried over');
   eq(card.ownerAccount, OWNER_1804, 'owner carried over');
+  eq(card.agentWallet, OWNER_1804, 'agent wallet carried over');
   eq(card.x402Support, true, 'x402Support carried over');
   eq(JSON.stringify(card.skills), JSON.stringify(['shop']), 'skills carried over');
   eq(JSON.stringify(card.card), JSON.stringify(agent1804), 'original record rides on card');
@@ -167,6 +169,9 @@ test('05. external card HTML reuses the discovery card: name, no rate, inspect l
   ok(rendered.includes('not available'), 'rate reads not available without registry pricing');
   ok(rendered.includes('#/discover/ext-1804'), 'inspect link targets the external id');
   ok(rendered.includes('VERIFIED · ON-CHAIN HASH MATCH'), 'hash-match badge rendered');
+  ok(rendered.includes('External agent wallet'), 'external wallet line rendered');
+  ok(rendered.includes('3zLzwFcY…GVFLVG'), 'external wallet truncated, full value in title');
+  ok(rendered.includes('not an AgentTrust wallet'), 'external wallet disclaimed');
 });
 
 test('06. registry badge is unchanged: verified service still gets VERIFIED · RECORDED', () => {

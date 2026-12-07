@@ -61,6 +61,7 @@ export const ROUTE_OWNERSHIP = [
   // Pairing server (src/pairing/server.ts).
   ['/api/config', 'pairing'],
   ['/api/discovery/agents', 'pairing'],
+  ['/api/agent', 'pairing'],
   ['/api/status', 'pairing'],
   ['/api/session', 'pairing'],
   ['/api/challenge', 'pairing'],
@@ -74,6 +75,7 @@ export const ROUTE_OWNERSHIP = [
   ['/api/activity', 'pairing'],
   ['/api/wallets', 'pairing'],
   ['/api/wallet', 'pairing'],
+  ['/api/vault', 'pairing'],
   ['/api/owner/', 'pairing'],
   ['/api/x402/', 'pairing'],
   ['/api/skills', 'pairing'],

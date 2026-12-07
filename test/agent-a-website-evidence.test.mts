@@ -149,6 +149,7 @@ const pageSession = new CapabilityFreeSession({
     extractFunctionSource('liveTxTableSignature'),
     extractFunctionSource('readinessStateLabel'),
     extractFunctionSource('readinessDetailHtml'),
+    extractFunctionSource('fundedEvidence'),
     extractFunctionSource('confirmedAccountAddress'),
     extractFunctionSource('fundedEvidence'),
     extractFunctionSource('noAccountProven'),
@@ -169,7 +170,7 @@ const pageSession = new CapabilityFreeSession({
     'walletReadinessHtml', 'escapeHtml', 'formatMicroCcd', 'ccdscanTxUrl',
   ],
   data: { TESTNET_NETWORK_LABELS, READINESS_MISSING_PLAIN },
-  free: ['apiJsonTimeout', 'liveTxDetailCache'],
+  free: ['apiJsonTimeout', 'liveTxDetailCache', 'fundedEvidence'],
   controls: ['__resetApiCounters'],
 });
 
@@ -408,7 +409,7 @@ test('04. recovery is shown as race-based best effort, never guaranteed', () => 
 // ── Wallet: owner vs agent ───────────────────────────────────────────────
 
 test('05. owner wallet is separated from agent wallets and never shown as signing agent payments', () => {
-  ok(html.includes('owner identity wallet'), 'owner identity wallet is named as such');
+  ok(html.includes('connected owner account'), 'owner identity wallet is named as such (connected owner account)');
   ok(html.split('never by this wallet').length - 1 >= 2, 'owner wallet does not sign agent payments — stated in the static note and the session note');
   ok(html.includes('Session Challenge Signing'), 'signing field names the session challenge, not x402');
   notOk(html.includes('x402 Signing Engine'), 'no x402 Signing Engine label remains');
@@ -758,8 +759,14 @@ test('18. dashboard metrics come from the live list only; empty and error states
   const src = extractFunctionSource('loadRealStats');
   ok(src.includes('fetchPaymentList()'), 'stats read the live payment list');
   ok(src.includes('No payment records yet — the facilitator has settled nothing.'), 'empty state is honest');
-  ok(src.includes('badge-inconclusive">EMPTY'), 'empty badge');
-  ok(src.includes('badge-failed">UNAVAILABLE'), 'error badge');
+  // Re-pin (operator-ordered icon fix): the badges used to read
+  // text-then-icon (EMPTY<svg, UNAVAILABLE<svg); they now read
+  // icon-then-text like every other status badge, so the pin moves
+  // with the order.
+  ok(src.includes('badge-inconclusive"><svg'), 'empty badge carries its status icon first');
+  ok(src.includes('</svg>EMPTY'), 'empty badge reads icon, then text');
+  ok(src.includes('badge-failed"><svg'), 'error badge carries its status icon first');
+  ok(src.includes('</svg>UNAVAILABLE'), 'error badge reads icon, then text');
   ok(src.includes("payments.filter(p => p.state === 'finalized')"), 'finalized counted from the list');
   ok(src.includes("payments.filter(p => p.state === 'outcome_unknown')"), 'outcome_unknown counted from the list');
   notOk(src.includes('data-target'), 'no hardcoded count-up targets in the stats loader');

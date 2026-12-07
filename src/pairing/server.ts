@@ -32,6 +32,10 @@ import { deriveAgentStatus, type AgentStatusView } from './agentStatus.js';
 import type { ExternalDiscovery } from '../discovery/externalAgents.js';
 import type { ScopedIdentityManager } from './scopedIdentity.js';
 import type { RegistryLookupService } from '../a2a/registryLookup.js';
+import { deriveProvisioningState, type ProvisioningStore } from './agentProvisioning.js';
+import { evaluateWalletLifecycle, type WalletLifecycleEvaluation } from './walletLifecycleStatus.js';
+import { createHash, randomBytes } from 'node:crypto';
+import { MAINNET, TESTNET } from '../core/types.js';
 import { microCcdToCcd } from '../payments/x402.js';
 import { agreedPayToProblem, isSameAccount } from '../core/walletRoles.js';
 import { WalletSkills } from './walletSkills.js';
@@ -147,6 +151,36 @@ export interface PairingServerDeps {
   identity?: ScopedIdentityManager;
   /** Authoritative CIS-8004 registry lookup (chain-backed in production). */
   registryLookup?: RegistryLookupService;
+  /**
+   * CIS-8004 Agent Card builder (the registry MCP `build_agent_card`
+   * tool). Optional: when absent, POST /api/agents/prepareRegister fails
+   * closed with `registry_mcp_unavailable` instead of building a local
+   * approximation of the canonical bytes. The launcher wires it from the
+   * registry MCP client. Prepare-only: never submits anything.
+   */
+  buildRegistryCard?: (args: {
+    name: string;
+    description: string;
+    agentUri: string;
+    ownerAccount: string;
+    skills: Array<{ id: string; name: string; description: string }>;
+  }) => Promise<{ agent_card_json: string; metadata_hash_hex: string; agent_uri: string }>;
+  /**
+   * CIS-8004 register payload builder (the registry MCP `build_register`
+   * tool). Optional: when absent, prepare fails closed. Prepare-only.
+   */
+  buildRegistryRegister?: (args: {
+    sender: string;
+    agentUri: string;
+    metadataHashHex: string;
+  }) => Promise<{
+    network: string;
+    contract_address: { index: number; subindex: number };
+    receive_name: string;
+    parameter_hex: string;
+    suggested_energy: number;
+    sender: string;
+  }>;
   /** Permission manager. Optional; when absent, permission routes fail closed. */
   permissions?: import('./permissions.js').PermissionManager;
   /**
@@ -165,6 +199,18 @@ export interface PairingServerDeps {
    * The launcher wires the registry client; tests inject a fixture.
    */
   externalDiscovery?: ExternalDiscovery;
+  /**
+   * Provisioning attempt store (SQLite, `provisioning.db` in the state
+   * dir). Optional; when absent, wallet serialisation reports
+   * `provisioning: null` ("not reported") and GET
+   * /api/wallet/provisioning fails closed with
+   * `provisioning_unavailable`. The launcher wires it from the same
+   * state directory as the pairing stores. The attempt's build JSON
+   * (which holds commitment randomness) is never serialised to the
+   * wire — only the derived state and a randomness-free attempt
+   * summary are served.
+   */
+  provisioning?: ProvisioningStore;
   /** Skills layer. Optional; when absent, skills routes fail closed. */
   skills?: WalletSkills;
   /**
@@ -252,6 +298,30 @@ export interface PairingServerDeps {
     isUnlocked(): boolean;
     unlock(passphrase: string): void;
     lock(): void;
+    /** Presence attestation for the lifecycle VAULT_STORED stage: true only when a sealed vault file exists for the wallet. Optional so lightweight test doubles keep working; without it the stage is reported unmet, never assumed. */
+    has?(walletId: string): boolean;
+  };
+  /**
+   * Transport for one proxied A2A JSON-RPC POST to an external agent.
+   * Optional; when absent the route uses the pinned transport
+   * (postJsonPinned) directly. Tests inject a stub or the real
+   * transport bound with test options. The endpoint is always
+   * resolved server-side from the registry — the client never
+   * supplies a URL.
+   */
+  postExternalMessage?: (
+    endpoint: string,
+    payloadText: string,
+  ) => Promise<{ ok: boolean; status: number; body: unknown; rawText: string | null; error: string | null; failure: 'none' | 'permanent' | 'transient' }>;
+  /**
+   * External-agent paid task runner (POST /api/a2a/external/pay).
+   * Optional; when absent the route fails closed with
+   * `external_payment_unavailable`. Structural type: the full
+   * ExternalPaidTaskRunner type lives in PR-09/PR-10
+   * (src/a2a/externalPayment.ts), not in this tree.
+   */
+  externalPaidTask?: {
+    run: (args: { tokenId: number; text: string; skillId?: string; expectedAmountMicroCcd?: string }) => Promise<{ ok: boolean; reason: string; [k: string]: unknown }>;
   };
   config: PairingServerConfig;
 }
@@ -586,7 +656,18 @@ function createApiHandler(deps: PairingServerDeps) {
     // record exists for the REGISTRY owner (not merely for the agent)
     // and the configured payTo is the agreed recipient.
     if (method === 'GET' && url === '/api/agent') {
-      const agentId = config.defaultAgentId;
+      // Explicit agent, always (PR2): a missing or malformed agentId is a
+      // 400 — never silently the configured default agent's facts.
+      const requestedAgentId = new URL(req.url ?? '/', 'http://x').searchParams.get('agentId');
+      if (requestedAgentId === null || requestedAgentId === '') {
+        json(res, 400, { ok: false, error: 'agentId_required' });
+        return;
+      }
+      if (!/^\d+$/.test(requestedAgentId)) {
+        json(res, 400, { ok: false, error: 'invalid_agentId' });
+        return;
+      }
+      const agentId = requestedAgentId;
       const network = config.network;
       const resolveOwner = deps.resolveAgentOwner;
       if (!resolveOwner) {
@@ -637,7 +718,7 @@ function createApiHandler(deps: PairingServerDeps) {
         agentId,
         network,
         sources: {
-          agentId: 'server config (AGENTTRUST_PAIRING_AGENT_ID, default 1004)',
+          agentId: 'explicit ?agentId= request parameter (no default agent)',
           registry: 'registry agent_of (CIS-8004) via resolveAgentOwner',
           wallet: 'wallets.db agent_wallets via walletManager.findByAgent',
           pairing: 'state DB pairings via store.findPaired',
@@ -772,6 +853,197 @@ function createApiHandler(deps: PairingServerDeps) {
         return;
       }
       json(res, 200, { ok: true, tokenId, agentUri: resolution.agentUri, rawText: fetched.rawText, card: checked.json });
+      return;
+    }
+
+    // ── External agent A2A proxy (write) ─────────────────────────────
+    // POST /api/a2a/external — send one A2A JSON-RPC message/send to
+    // an agent registered by ANOTHER operator. The endpoint is resolved
+    // server-side from the registry (agent_of → card URI → the card's
+    // first service URL), never taken from the client, so this is not
+    // an open proxy: the only reachable host is the one the registry
+    // names for that token, and the pinned transport refuses non-https,
+    // loopback, private, link-local, CGNAT, multicast, and
+    // IPv4-mapped-IPv6 destinations. Only method message/send is
+    // proxied. The upstream answer is returned verbatim (status +
+    // body): a 402 carries the x402 payment challenge the UI shows,
+    // with the payTo from the challenge — never from the local
+    // registry. Transport failures are 502; a bad request is 400;
+    // missing deps are 503.
+    if (method === 'POST' && url === '/api/a2a/external') {
+      const body = await readJson(req);
+      if (!body) {
+        json(res, 400, { ok: false, error: 'invalid_body' });
+        return;
+      }
+      const tokenIdRaw = body.tokenId;
+      const tokenId = typeof tokenIdRaw === 'number' || typeof tokenIdRaw === 'string' ? Number(tokenIdRaw) : NaN;
+      if (!Number.isSafeInteger(tokenId) || tokenId < 1 || tokenId > 0xffffffff) {
+        json(res, 400, { ok: false, error: 'invalid_token_id' });
+        return;
+      }
+      const payload = body.payload;
+      if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
+        json(res, 400, { ok: false, error: 'invalid_payload' });
+        return;
+      }
+      const p = payload as Record<string, unknown>;
+      if (p.method !== 'message/send') {
+        json(res, 400, { ok: false, error: 'unsupported_method' });
+        return;
+      }
+      if (p.jsonrpc !== '2.0' || (typeof p.id !== 'string' && typeof p.id !== 'number')) {
+        json(res, 400, { ok: false, error: 'invalid_payload' });
+        return;
+      }
+      const params = p.params;
+      if (!params || typeof params !== 'object' || Array.isArray(params)) {
+        json(res, 400, { ok: false, error: 'invalid_payload' });
+        return;
+      }
+      const message = (params as Record<string, unknown>).message;
+      if (!message || typeof message !== 'object' || Array.isArray(message)) {
+        json(res, 400, { ok: false, error: 'invalid_payload' });
+        return;
+      }
+      const resolveOwner = deps.resolveAgentOwner;
+      const fetchCard = deps.fetchRegisteredCard;
+      if (!resolveOwner || !fetchCard) {
+        json(res, 503, { ok: false, error: 'discovery_unavailable' });
+        return;
+      }
+      let resolution: Awaited<ReturnType<typeof resolveOwner>>;
+      try {
+        resolution = await resolveOwner(String(tokenId), config.network);
+      } catch (e) {
+        json(res, 502, { ok: false, error: 'registry_unavailable', reason: (e as Error)?.message ?? 'registry lookup failed' });
+        return;
+      }
+      if (!resolution.ok) {
+        json(res, 502, { ok: false, error: 'registry_unavailable', reason: resolution.reason });
+        return;
+      }
+      if (typeof resolution.agentUri !== 'string' || !resolution.agentUri) {
+        json(res, 502, { ok: false, error: 'card_unavailable', reason: 'registry record names no agent card URI' });
+        return;
+      }
+      let fetched: Awaited<ReturnType<typeof fetchCard>>;
+      try {
+        fetched = await fetchCard(resolution.agentUri);
+      } catch (e) {
+        json(res, 502, { ok: false, error: 'card_unavailable', reason: (e as Error)?.message ?? 'card fetch failed' });
+        return;
+      }
+      if (!fetched.ok) {
+        json(res, 502, { ok: false, error: 'card_unavailable', reason: fetched.reason });
+        return;
+      }
+      let card: Record<string, unknown>;
+      try {
+        const parsed: unknown = JSON.parse(fetched.rawText);
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('card is not an object');
+        card = parsed as Record<string, unknown>;
+      } catch {
+        json(res, 502, { ok: false, error: 'card_invalid', reason: 'served bytes are not a valid agent card' });
+        return;
+      }
+      const services = card.services;
+      // The A2A service is the one named 'a2a' (same lookup the
+      // discovery listing uses); its endpoint is the `endpoint` field.
+      const a2a = Array.isArray(services)
+        ? services.find((s: unknown) => !!s && typeof s === 'object' && !Array.isArray(s) && typeof (s as Record<string, unknown>).name === 'string' && ((s as Record<string, unknown>).name as string).toLowerCase() === 'a2a')
+        : undefined;
+      const endpoint = a2a && typeof (a2a as Record<string, unknown>).endpoint === 'string'
+        ? (a2a as Record<string, unknown>).endpoint as string
+        : null;
+      if (!endpoint) {
+        json(res, 502, { ok: false, error: 'endpoint_unavailable', reason: 'registered card names no A2A endpoint' });
+        return;
+      }
+      const post = deps.postExternalMessage;
+      if (!post) {
+        json(res, 503, { ok: false, error: 'transport_unavailable', reason: 'no external message transport wired' });
+        return;
+      }
+      let upstream: Awaited<ReturnType<typeof post>>;
+      try {
+        upstream = await post(endpoint, JSON.stringify(p));
+      } catch (e) {
+        json(res, 502, { ok: false, error: 'a2a_unavailable', reason: (e as Error)?.message ?? 'upstream request failed' });
+        return;
+      }
+      if (!upstream.ok) {
+        json(res, 502, { ok: false, error: 'a2a_unavailable', reason: upstream.error ?? 'upstream unreachable' });
+        return;
+      }
+      json(res, 200, { ok: true, tokenId, endpoint, status: upstream.status, body: upstream.body });
+      return;
+    }
+
+    // ── External agent x402 payment (write) ──────────────────────────
+    // POST /api/a2a/external/pay — run one paid A2A task against an
+    // agent registered by ANOTHER operator: send → payment demand →
+    // validate against the registry owner → facilitator mode gate →
+    // (real mode only) pay with the calling Agent Wallet through the
+    // facilitator → resubmit → receipts. The caller agent is always
+    // this server's configured default agent; the client supplies only
+    // the token, the text, and optionally the skill id / expected
+    // amount — never an identity, endpoint, or payTo. A mock (or
+    // unknown-mode) facilitator stops the flow with
+    // `settlement_unavailable` before any signing; the route answers
+    // 200 for every flow outcome (including that honest stop) and
+    // reserves 400 for a bad body, 502 for a registry/transport
+    // failure, 503 for a missing runner.
+    if (method === 'POST' && url === '/api/a2a/external/pay') {
+      const runner = deps.externalPaidTask;
+      if (!runner) {
+        json(res, 503, { ok: false, error: 'external_payment_unavailable' });
+        return;
+      }
+      const body = await readJson(req);
+      if (!body) {
+        json(res, 400, { ok: false, error: 'invalid_body' });
+        return;
+      }
+      const tokenIdRaw = body.tokenId;
+      const tokenId = typeof tokenIdRaw === 'number' || typeof tokenIdRaw === 'string' ? Number(tokenIdRaw) : NaN;
+      if (!Number.isSafeInteger(tokenId) || tokenId < 1 || tokenId > 0xffffffff) {
+        json(res, 400, { ok: false, error: 'invalid_token_id' });
+        return;
+      }
+      const text = body.text;
+      if (typeof text !== 'string' || text.trim().length === 0 || text.length > 2000) {
+        json(res, 400, { ok: false, error: 'invalid_text' });
+        return;
+      }
+      const skillId = body.skillId;
+      if (skillId !== undefined && (typeof skillId !== 'string' || skillId.length === 0)) {
+        json(res, 400, { ok: false, error: 'invalid_skill_id' });
+        return;
+      }
+      const expectedAmountMicroCcd = body.expectedAmountMicroCcd;
+      if (expectedAmountMicroCcd !== undefined && (typeof expectedAmountMicroCcd !== 'string' || !/^\d+$/.test(expectedAmountMicroCcd))) {
+        json(res, 400, { ok: false, error: 'invalid_expected_amount' });
+        return;
+      }
+      let outcome: Awaited<ReturnType<typeof runner.run>>;
+      try {
+        outcome = await runner.run({
+          tokenId,
+          text,
+          ...(skillId !== undefined ? { skillId } : {}),
+          ...(expectedAmountMicroCcd !== undefined ? { expectedAmountMicroCcd } : {}),
+        });
+      } catch (e) {
+        json(res, 502, { ok: false, error: 'external_payment_failed', reason: (e as Error)?.message ?? 'runner failed' });
+        return;
+      }
+      if (!outcome.ok) {
+        const error = outcome.reason.split(':')[0] ?? 'external_payment_failed';
+        json(res, 502, { ok: false, error, reason: outcome.reason });
+        return;
+      }
+      json(res, 200, outcome);
       return;
     }
 
@@ -1628,6 +1900,8 @@ function createApiHandler(deps: PairingServerDeps) {
     }
 
     if (method === 'GET' && url === '/api/approvals') {
+      const session = requireBearerSession(req, res);
+      if (!session) return;
       if (!perms) {
         json(res, 503, { ok: false, error: 'permission_store_unavailable' });
         return;
@@ -1637,6 +1911,14 @@ function createApiHandler(deps: PairingServerDeps) {
       const agent = q.get('agent');
       if (!wallet || !agent) {
         json(res, 400, { ok: false, error: 'wallet and agent query params required' });
+        return;
+      }
+      if (wallet !== session.walletAddress) {
+        json(res, 403, { ok: false, error: 'owner_mismatch' });
+        return;
+      }
+      if (agent !== session.agentId) {
+        json(res, 403, { ok: false, error: 'agent_mismatch' });
         return;
       }
       json(res, 200, { ok: true, approvals: perms.listApprovals(wallet, agent, config.network) });
@@ -1822,15 +2104,21 @@ function createApiHandler(deps: PairingServerDeps) {
     }
 
     if (method === 'GET' && url === '/api/activity') {
+      const session = requireBearerSession(req, res);
+      if (!session) return;
       if (!perms) {
         json(res, 503, { ok: false, error: 'permission_store_unavailable' });
         return;
       }
       const q = new URL(req.url ?? '/', 'http://x').searchParams;
       const wallet = q.get('wallet');
+      if (wallet !== null && wallet !== '' && wallet !== session.walletAddress) {
+        json(res, 403, { ok: false, error: 'owner_mismatch' });
+        return;
+      }
       const limit = Number(q.get('limit') ?? '50');
       const events = perms.activity(Number.isSafeInteger(limit) && limit > 0 && limit <= 200 ? limit : 50);
-      json(res, 200, { ok: true, events: wallet ? events.filter((e) => e.walletAddress === wallet) : events });
+      json(res, 200, { ok: true, events: events.filter((e) => e.walletAddress === session.walletAddress) });
       return;
     }
 
@@ -2061,20 +2349,24 @@ function createApiHandler(deps: PairingServerDeps) {
     }
 
     if (method === 'GET' && url === '/api/wallets') {
+      const session = ownerScoped(req, res);
+      if (!session) return;
       if (!wallets) {
         json(res, 503, { ok: false, error: 'wallet_store_unavailable' });
         return;
       }
       const owner = new URL(req.url ?? '/', 'http://x').searchParams.get('owner');
-      if (!owner) {
-        json(res, 400, { ok: false, error: 'owner query param required' });
+      if (!hintMatchesOwner(owner, session)) {
+        refuseForeignHint(res);
         return;
       }
-      json(res, 200, { ok: true, network: config.network, wallets: wallets.listByOwner(owner).map(serialiseWallet) });
+      json(res, 200, { ok: true, network: config.network, wallets: wallets.listByOwner(session.walletAddress).map((w) => serialiseWallet(w, deps.provisioning, deps.vault)) });
       return;
     }
 
     if (method === 'GET' && url === '/api/wallet') {
+      const session = ownerScoped(req, res);
+      if (!session) return;
       if (!wallets) {
         json(res, 503, { ok: false, error: 'wallet_store_unavailable' });
         return;
@@ -2084,12 +2376,62 @@ function createApiHandler(deps: PairingServerDeps) {
         json(res, 400, { ok: false, error: 'walletId query param required' });
         return;
       }
-      const w = wallets.get(walletId);
+      const w = walletForSession(walletId, session);
       if (!w) {
         json(res, 404, { ok: false, error: 'wallet_not_found' });
         return;
       }
-      json(res, 200, { ok: true, wallet: serialiseWallet(w), events: wallets.events(walletId, 50) });
+      json(res, 200, { ok: true, wallet: serialiseWallet(w, deps.provisioning, deps.vault), events: wallets.events(walletId, 50) });
+      return;
+    }
+
+    // Provisioning state for one wallet (read-only). The derived state
+    // is the same `deriveProvisioningState` the list serialisation
+    // carries: the address is non-null ONLY for `confirmed` or
+    // `payment_ready`. The attempt summary names no build bytes and no
+    // randomness — the stored build JSON stays in the provisioning DB
+    // and is never served.
+    if (method === 'GET' && url === '/api/wallet/provisioning') {
+      const session = ownerScoped(req, res);
+      if (!session) return;
+      if (!wallets) {
+        json(res, 503, { ok: false, error: 'wallet_store_unavailable' });
+        return;
+      }
+      const provisioning = deps.provisioning;
+      if (!provisioning) {
+        json(res, 503, { ok: false, error: 'provisioning_unavailable' });
+        return;
+      }
+      const walletId = new URL(req.url ?? '/', 'http://x').searchParams.get('walletId');
+      if (!walletId) {
+        json(res, 400, { ok: false, error: 'walletId query param required' });
+        return;
+      }
+      const w = walletForSession(walletId, session);
+      if (!w) {
+        json(res, 404, { ok: false, error: 'wallet_not_found' });
+        return;
+      }
+      const attempt = provisioning.getActiveAttempt(walletId) ?? provisioning.getConfirmedAttempt(walletId);
+      json(res, 200, {
+        ok: true,
+        walletId,
+        deploymentStatus: w.deploymentStatus,
+        provisioning: deriveProvisioningState(w, attempt),
+        attempt: attempt
+          ? {
+              attemptId: attempt.attemptId,
+              state: attempt.state,
+              identityCredentialIndex: attempt.identityCredentialIndex,
+              recoveryIdentityCredentialIndex: attempt.recoveryIdentityCredentialIndex,
+              txHash: attempt.txHash,
+              failureReason: attempt.failureReason,
+              createdAt: attempt.createdAt,
+              updatedAt: attempt.updatedAt,
+            }
+          : null,
+      });
       return;
     }
 
@@ -2102,6 +2444,8 @@ function createApiHandler(deps: PairingServerDeps) {
     // a wallet with no on-chain account yet is 200 with available:false.
     // No number is ever invented.
     if (method === 'GET' && url === '/api/wallet/balance') {
+      const session = ownerScoped(req, res);
+      if (!session) return;
       if (!wallets) {
         json(res, 503, { ok: false, error: 'wallet_store_unavailable' });
         return;
@@ -2112,7 +2456,7 @@ function createApiHandler(deps: PairingServerDeps) {
       let accountAddress: string | null = null;
       let resolvedWalletId: string | null = null;
       if (walletId) {
-        const w = wallets.get(walletId);
+        const w = walletForSession(walletId, session);
         if (!w) {
           json(res, 404, { ok: false, error: 'wallet_not_found' });
           return;
@@ -2122,6 +2466,13 @@ function createApiHandler(deps: PairingServerDeps) {
       } else if (address) {
         if (!validAddress(address)) {
           json(res, 400, { ok: false, error: 'invalid address' });
+          return;
+        }
+        // An address is a hint too: it must be the on-chain account of one of
+        // the session owner's wallets (never an arbitrary account read).
+        const owned = address === session.walletAddress || wallets.listByOwner(session.walletAddress).some((w) => w.accountAddress === address);
+        if (!owned) {
+          json(res, 404, { ok: false, error: 'wallet_not_found' });
           return;
         }
         accountAddress = address;
@@ -2217,7 +2568,7 @@ function createApiHandler(deps: PairingServerDeps) {
       // build it now (the registry also builds lazily on first use).
       const provisionedPairing = store.findPaired(agentId, config.network);
       if (provisionedPairing) deps.agentWallet?.onSessionWalletReady?.(provisionedPairing.id);
-      json(res, 200, { ok: true, created: result.created, wallet: serialiseWallet(result.wallet) });
+      json(res, 200, { ok: true, created: result.created, wallet: serialiseWallet(result.wallet, deps.provisioning, deps.vault) });
       return;
     }
 
@@ -2272,7 +2623,7 @@ function createApiHandler(deps: PairingServerDeps) {
         json(res, 400, { ok: false, error: 'unknown action' });
         return;
       }
-      json(res, r.ok ? 200 : 422, { ok: r.ok, error: r.ok ? undefined : r.reason, wallet: serialiseWallet(wallets.get(walletId)!) });
+      json(res, r.ok ? 200 : 422, { ok: r.ok, error: r.ok ? undefined : r.reason, wallet: serialiseWallet(wallets.get(walletId)!, deps.provisioning, deps.vault) });
       return;
     }
 
@@ -2483,11 +2834,238 @@ function createApiHandler(deps: PairingServerDeps) {
       json(res, 404, { ok: false, error: 'not_found' });
       return;
     }
+    // ── Agent creation prepare (prepare-only) ─────────────
+    // Modes are operations, not one button:
+    //   register_new  build a CIS-8004 register payload for owner review
+    //   connect       verify an already-registered token (registry + card)
+    //   external      verify a discovered card without claiming ownership
+    // Nothing here signs, broadcasts, provisions a wallet, or funds
+    // anything; every response says so. Owner identity comes from the
+    // bearer session, never from the body.
+    const agentPrepareStore = new Map<string, { operationId: string; mode: string; sessionKey: string; expiresAt: number; consumed: boolean; payload: Record<string, unknown> }>();
+    const agentPrepareKey = (session: SessionRecord): string =>
+      `${session.walletAddress}|${session.agentId}|${session.network}|${session.pairingId}`;
+    const pruneAgentPreparations = (): void => {
+      const nowSec = Math.floor(Date.now() / 1000);
+      for (const [k, v] of agentPrepareStore) if (v.expiresAt < nowSec) agentPrepareStore.delete(k);
+    };
+
+    if (method === 'POST' && url === '/api/agents/prepareRegister') {
+      const session = requireBearerSession(req, res);
+      if (!session) return;
+      const body = await readJson(req);
+      const mode = body?.['mode'];
+      if (mode !== 'register_new' && mode !== 'connect' && mode !== 'external') {
+        json(res, 400, { ok: false, error: 'invalid_mode', detail: 'mode must be register_new, connect, or external' });
+        return;
+      }
+      pruneAgentPreparations();
+
+      // ── connect / external: explicit token, verified evidence ──
+      if (mode === 'connect' || mode === 'external') {
+        const tokenIdRaw = body?.['tokenId'];
+        if (typeof tokenIdRaw !== 'string' || !/^[1-9]\d*$/.test(tokenIdRaw)) {
+          json(res, 400, { ok: false, error: 'invalid_token_id', detail: 'an explicit numeric tokenId is required' });
+          return;
+        }
+        const tokenId = Number(tokenIdRaw);
+        if (!Number.isSafeInteger(tokenId) || tokenId < 1 || tokenId > 0xffffffff) {
+          json(res, 400, { ok: false, error: 'invalid_token_id' });
+          return;
+        }
+        if (!deps.resolveAgentOwner) {
+          json(res, 503, { ok: false, error: 'discovery_unavailable' });
+          return;
+        }
+        let resolution: Awaited<ReturnType<NonNullable<PairingServerDeps['resolveAgentOwner']>>>;
+        try {
+          resolution = await deps.resolveAgentOwner(tokenIdRaw, config.network);
+        } catch (e) {
+          json(res, 502, { ok: false, error: 'registry_unavailable', reason: (e as Error)?.message ?? 'registry lookup failed' });
+          return;
+        }
+        if (!resolution.ok) {
+          json(res, 502, { ok: false, error: 'registry_unavailable', reason: resolution.reason });
+          return;
+        }
+        // Card bytes: fetched only when a fetcher is wired; the hash is
+        // checked against the registry metadata hash when both exist.
+        let cardCheck: { ok: boolean; errors: string[] } | null = null;
+        let cardHashMatches: boolean | null = null;
+        if (deps.fetchRegisteredCard && resolution.agentUri) {
+          const fetched = await deps.fetchRegisteredCard(resolution.agentUri);
+          if (!fetched.ok) {
+            cardCheck = { ok: false, errors: [`card fetch failed: ${fetched.reason}`] };
+          } else {
+            const bytes = new TextEncoder().encode(fetched.rawText);
+            const check = validateCard(bytes);
+            cardCheck = { ok: check.ok, errors: check.errors };
+            if (resolution.metadataHashHex) {
+              const digest = createHash('sha256').update(bytes).digest('hex');
+              cardHashMatches = digest.toLowerCase() === resolution.metadataHashHex.toLowerCase().replace(/^0x/, '');
+            }
+          }
+        } else if (resolution.agentUri) {
+          cardCheck = { ok: false, errors: ['card fetch not configured with this server'] };
+        }
+        const isOwner = resolution.ownerAccount === session.walletAddress;
+        const operationId = randomBytes(16).toString('hex');
+        const expiresAt = Math.floor(Date.now() / 1000) + 600;
+        const payload: Record<string, unknown> = {
+          ok: true,
+          mode,
+          stage: 'prepared',
+          signed: false,
+          broadcast: false,
+          tokenId: tokenIdRaw,
+          network: config.network,
+          registry: {
+            ownerAccount: resolution.ownerAccount,
+            agentWallet: resolution.agentWallet,
+            status: resolution.status,
+            metadataHashHex: resolution.metadataHashHex,
+            agentUri: resolution.agentUri,
+          },
+          card: cardCheck ? { valid: cardCheck.ok, errors: cardCheck.errors, hashMatches: cardHashMatches } : null,
+          ownership: mode === 'external' ? 'not_claimed' : isOwner ? 'session_owner' : 'not_session_owner',
+          nextStep: mode === 'external'
+            ? 'Discovery only. Pairing/ownership requires the external owner authorization flow; no AgentTrust wallet was created.'
+            : isOwner
+              ? 'This token belongs to the session owner. Connecting provisions/pairs through the existing signed flows; registration is already done on-chain.'
+              : 'This token belongs to another owner. Pairing requires that owner to authorize; discovery alone claims nothing.',
+          operationId,
+          expiresAt,
+          summary: `Token #${tokenIdRaw} on ${config.network}: registry owner ${resolution.ownerAccount}, status ${resolution.status ?? 'unknown'}.`,
+        };
+        agentPrepareStore.set(operationId, { operationId, mode, sessionKey: agentPrepareKey(session), expiresAt, consumed: false, payload });
+        json(res, 200, payload);
+        return;
+      }
+
+      // ── register_new: build the exact CIS-8004 payload ──
+      // Body supplies metadata only. Owner/sender/network come from the
+      // session + server config; any body-supplied owner or sender is ignored.
+      const name = body?.['name'];
+      const description = body?.['description'];
+      const agentUri = body?.['agentUri'];
+      const skillsRaw = body?.['skills'];
+      const networkHint = body?.['network'];
+      if (
+        typeof name !== 'string' || name.trim() === '' || name.length > 200 ||
+        typeof description !== 'string' || description.length > 2000 ||
+        typeof agentUri !== 'string' || agentUri.length === 0 || agentUri.length > 1024 ||
+        !Array.isArray(skillsRaw) || skillsRaw.length === 0 || skillsRaw.length > 50 ||
+        skillsRaw.some((sk) => !sk || typeof sk !== 'object' || typeof (sk as Record<string, unknown>)['id'] !== 'string' || typeof (sk as Record<string, unknown>)['name'] !== 'string')
+      ) {
+        json(res, 400, { ok: false, error: 'invalid_metadata', detail: 'name (1-200 chars), description, agentUri, and skills [{id,name}] are required' });
+        return;
+      }
+      let parsedUri: URL;
+      try {
+        parsedUri = new URL(agentUri);
+      } catch {
+        json(res, 400, { ok: false, error: 'invalid_metadata', detail: 'agentUri is not a valid URL' });
+        return;
+      }
+      if (parsedUri.protocol !== 'https:' && parsedUri.protocol !== 'http:') {
+        json(res, 400, { ok: false, error: 'invalid_metadata', detail: 'agentUri must be http(s)' });
+        return;
+      }
+      if (networkHint !== undefined && networkHint !== config.network) {
+        json(res, 400, { ok: false, error: 'network_mismatch', detail: `server network is ${config.network}` });
+        return;
+      }
+      const networkConst = config.network === MAINNET.caip2 ? MAINNET : config.network === TESTNET.caip2 ? TESTNET : null;
+      if (!networkConst) {
+        json(res, 400, { ok: false, error: 'network_mismatch', detail: `unsupported network ${config.network}` });
+        return;
+      }
+      if (!deps.buildRegistryCard || !deps.buildRegistryRegister) {
+        json(res, 503, { ok: false, error: 'registry_mcp_unavailable', detail: 'registry card/register builders are not wired on this server' });
+        return;
+      }
+      const skills = (skillsRaw as Array<Record<string, unknown>>).map((sk) => ({
+        id: String(sk['id']),
+        name: String(sk['name']),
+        description: typeof sk['description'] === 'string' ? sk['description'] : '',
+      }));
+      const ownerAccount = session.walletAddress;
+      let builtCard: { agent_card_json: string; metadata_hash_hex: string; agent_uri: string };
+      let registerPayload: { network: string; contract_address: { index: number; subindex: number }; receive_name: string; parameter_hex: string; suggested_energy: number; sender: string };
+      try {
+        builtCard = await deps.buildRegistryCard({ name: name.trim(), description, agentUri, ownerAccount, skills });
+        registerPayload = await deps.buildRegistryRegister({ sender: ownerAccount, agentUri: builtCard.agent_uri, metadataHashHex: builtCard.metadata_hash_hex });
+      } catch (e) {
+        json(res, 502, { ok: false, error: 'registry_mcp_unavailable', reason: (e as Error)?.message ?? 'registry builder failed' });
+        return;
+      }
+      // Contract/network assertions: the payload must name THIS network's
+      // CIS-8004 contract and entrypoint, from THIS owner. Anything else is
+      // a mismatch — never silently retargeted.
+      const expectedIndex = Number(networkConst.cis8004.index);
+      if (
+        registerPayload.contract_address?.index !== expectedIndex ||
+        registerPayload.contract_address?.subindex !== 0 ||
+        registerPayload.receive_name !== 'CIS-8004.register' ||
+        registerPayload.network !== config.network ||
+        registerPayload.sender !== ownerAccount
+      ) {
+        json(res, 502, {
+          ok: false,
+          error: 'network_mismatch',
+          detail: `registry payload does not match ${config.network} CIS-8004.register for the session owner`,
+        });
+        return;
+      }
+      const cardBytes = new TextEncoder().encode(builtCard.agent_card_json);
+      const metadataHashHex = createHash('sha256').update(cardBytes).digest('hex');
+      if (metadataHashHex !== builtCard.metadata_hash_hex.toLowerCase().replace(/^0x/, '')) {
+        json(res, 502, { ok: false, error: 'metadata_hash_mismatch', detail: 'built card bytes do not hash to the registry metadata hash' });
+        return;
+      }
+      const operationId = randomBytes(16).toString('hex');
+      const expiresAt = Math.floor(Date.now() / 1000) + 600;
+      const payload: Record<string, unknown> = {
+        ok: true,
+        mode: 'register_new',
+        stage: 'prepared',
+        signed: false,
+        broadcast: false,
+        network: config.network,
+        ownerAccount,
+        agentUri: builtCard.agent_uri,
+        metadataHashHex,
+        cardBytes: builtCard.agent_card_json,
+        contract: { index: registerPayload.contract_address.index, subindex: registerPayload.contract_address.subindex, entrypoint: registerPayload.receive_name },
+        parameterHex: registerPayload.parameter_hex,
+        suggestedEnergy: registerPayload.suggested_energy,
+        amountMicroCcd: '0',
+        operationId,
+        expiresAt,
+        authorization: {
+          required: true,
+          description: 'The owner must sign the CIS-8004 register transaction in the Concordium Browser Wallet. This preparation is UNSIGNED and UNBROADCAST; signing happens only in a later, separately approved step.',
+          sender: ownerAccount,
+        },
+        summary: `Prepared (unsigned) CIS-8004 register for ${config.network}: contract ${registerPayload.contract_address.index}.0 ${registerPayload.receive_name}, energy ${registerPayload.suggested_energy}, metadata ${metadataHashHex.slice(0, 12)}….`,
+      };
+      agentPrepareStore.set(operationId, { operationId, mode, sessionKey: agentPrepareKey(session), expiresAt, consumed: false, payload });
+      json(res, 200, payload);
+      return;
+    }
+
     if (method === 'POST' && url === '/api/x402/prepare') {
       if (!checkout) {
         json(res, 503, { ok: false, error: 'checkout_unavailable' });
         return;
       }
+      // PR2: preparing a payment is an owner-scoped operation. The body
+      // may name the agent/owner/network, but the bearer session must
+      // bind exactly that tuple — a caller cannot prepare a payment for
+      // another owner's agent, and the sender is always resolved from
+      // the selected agent's wallet record server-side (never the body).
+      const prepareSession = requireBearerSession(req, res);
+      if (!prepareSession) return;
       const body = await readJson(req);
       const agentId = body?.['agentId'];
       const ownerWalletAddress = body?.['ownerWalletAddress'];
@@ -2509,6 +3087,10 @@ function createApiHandler(deps: PairingServerDeps) {
         (resourceUrl !== undefined && typeof resourceUrl !== 'string')
       ) {
         json(res, 400, { ok: false, error: 'invalid payTo, amountMicroCcd, or resourceUrl' });
+        return;
+      }
+      if (ownerWalletAddress !== prepareSession.walletAddress || agentId !== prepareSession.agentId || network !== prepareSession.network) {
+        json(res, 403, { ok: false, error: 'owner_mismatch' });
         return;
       }
       const result = await checkout.prepare({
@@ -2868,8 +3450,51 @@ function serialiseOwnerAuthorization(r: OwnerAuthorizationRow) {
   };
 }
 
-/** Serialise a wallet record for the wire: BigInt → decimal string. */
-function serialiseWallet(w: import('./walletStore.js').WalletRecord) {
+/**
+ * Serialise a wallet record for the wire: BigInt → decimal string.
+ *
+ * `deploymentStatus` is the wallet record's own credential-deployment
+ * state. `provisioning` is the derived effective state
+ * (`deriveProvisioningState` over the wallet record + the active or
+ * confirmed attempt): its `accountAddress` is non-null ONLY for
+ * `confirmed` or `payment_ready` — a `prepared` attempt's expected
+ * address is never presented as an account. When no provisioning
+ * store is wired the field is null ("not reported"), never a guess.
+ *
+ * The stored `balanceMicroCcd` is deliberately NOT serialised: it is
+ * a funding observation recorded at funding time, not a chain read,
+ * and it goes stale the moment the account moves (the record held
+ * 18,131.04716 CCD while the chain read 18,119.091738). Serving it
+ * next to a live-looking balance invites exactly the misreading the
+ * audit found. A chain read per row on list would only move the
+ * staleness by seconds, slow the list, and fail it when the node is
+ * down — and the page already renders the absent field honestly as
+ * "funding observation not reported". The live balance stays on
+ * GET /api/wallet/balance (real `getAccountInfo` read).
+ */
+function serialiseWallet(w: import('./walletStore.js').WalletRecord, provisioning?: ProvisioningStore, vault?: { has?(walletId: string): boolean }) {
+  const provisioningState = provisioning
+    ? deriveProvisioningState(
+        w,
+        provisioning.getActiveAttempt(w.walletId) ?? provisioning.getConfirmedAttempt(w.walletId),
+      )
+    : null;
+  // The six creation stages, evaluated from the record only: a provisioned
+  // wallet is never presented as transaction-ready on the strength of the
+  // keypair / vault record alone. `vaultKeyPresent` is an attestation from
+  // the vault store's presence check (no key material is read); when no
+  // vault handle is wired the stage is reported unmet, never assumed.
+  const lifecycle: WalletLifecycleEvaluation = evaluateWalletLifecycle({
+    signingPublicKeyHex: w.signingPublicKeyHex,
+    accountAddress: w.accountAddress,
+    status: w.status,
+    fundingStatus: w.fundingStatus,
+    deploymentStatus: w.deploymentStatus,
+    recoveryCredentialStatus: w.recoveryCredentialStatus,
+    provisioningState: provisioningState?.state ?? null,
+    balanceMicroCcd: null,
+    vaultKeyPresent: vault?.has?.(w.walletId) === true,
+  });
   return {
     walletId: w.walletId,
     agentId: w.agentId,
@@ -2880,7 +3505,10 @@ function serialiseWallet(w: import('./walletStore.js').WalletRecord) {
     signingPublicKeyHex: w.signingPublicKeyHex,
     status: w.status,
     fundingStatus: w.fundingStatus,
-    balanceMicroCcd: w.balanceMicroCcd,
+    deploymentStatus: w.deploymentStatus,
+    recoveryCredentialStatus: w.recoveryCredentialStatus,
+    provisioning: provisioningState,
+    lifecycle: { stages: lifecycle.stages, ready: lifecycle.ready, firstUnmet: lifecycle.firstUnmet },
     createdAt: w.createdAt,
     updatedAt: w.updatedAt,
   };

@@ -1,8 +1,9 @@
 /**
- * Vault lock UI (#/operator): Lock and Unlock controls for the pairing
- * server's signing-key vault. The passphrase input and the unlock/lock
- * controls live ONLY in the Operator area; the Wallet page (#/wallet)
- * keeps a read-only lock-state mirror and never accepts a secret.
+ * Vault lock UI (Settings → Operator / Admin): Lock and Unlock
+ * controls for the pairing server's signing-key vault. The Wallet
+ * page shows only the read-only signing security status (LOCKED /
+ * UNLOCKED / UNAVAILABLE) — the operator passphrase is never
+ * entered there.
  *
  * Rules pinned here:
  *   - Lock posts to /api/vault/lock with no secret; Unlock posts the
@@ -15,13 +16,6 @@
  *     UNLOCKED / UNAVAILABLE), never from a guess;
  *   - an empty passphrase sends no request; a wrong passphrase reports
  *     the failure without ever showing the passphrase.
- *   - the passphrase field lives in the Operator area only — the Wallet
- *     page shows the lock state (LOCKED / UNLOCKED / UNAVAILABLE) and a
- *     link to the Operator area, never a password field;
- *   - the Operator controls are shown only while a live owner session
- *     is active; the server refuses /api/vault/unlock and /api/vault/lock
- *     without a live owner-paired bearer session, so the session — not
- *     this panel — is the access gate;
  *
  * Behaviour runs in a capability-free session with a stub DOM and a
  * stubbed apiJsonTimeout inside the VM. The passphrase used here is a
@@ -36,6 +30,7 @@ import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { eq, ok, notOk } from './helpers.mjs';
 import { CapabilityFreeSession } from './vm-sandbox.mts';
+import { routeOwnerFor, fetchJsonForPath, resolveApiConfig } from '../web/api-routing.mjs';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const html = readFileSync(join(root, 'web', 'prototype-v5-6.html'), 'utf8');
@@ -55,13 +50,6 @@ function extractFunctionSource(name: string): string {
     }
   }
   throw new Error(`unbalanced function ${name}`);
-}
-
-function sectionHtml(page: string): string {
-  const start = html.indexOf(`id="page-${page}"`);
-  ok(start >= 0, `page-${page} section exists`);
-  const next = html.indexOf('<section ', start + 1);
-  return next >= 0 ? html.slice(start, next) : html.slice(start);
 }
 
 // Test-only passphrase: never a real operator passphrase.
@@ -234,21 +222,24 @@ test('06. unlock failure reports the error without ever showing the passphrase',
   notOk(snap().statusHtml.includes(TEST_PHRASE), 'passphrase never in the failure HTML');
 });
 
-test('07. the passphrase field lives in the Operator area only; the Wallet page keeps a read-only mirror', () => {
+test('07. the passphrase field is a password input in Settings Operator/Admin — never on the Wallet page — and the code never logs it', () => {
   ok(html.includes('id="vault-passphrase-input" type="password"'), 'password input');
-  const wallet = sectionHtml('wallet');
-  notOk(wallet.includes('vault-passphrase-input'), 'no passphrase input on the Wallet page');
-  notOk(wallet.includes('type="password"'), 'no password field on the Wallet page');
-  notOk(wallet.includes('vault-unlock-btn'), 'no unlock button on the Wallet page');
-  notOk(wallet.includes('vault-lock-btn'), 'no lock button on the Wallet page');
-  ok(wallet.includes('id="wallet-vault-lock-badge"'), 'wallet keeps a lock badge');
-  ok(wallet.includes('id="wallet-vault-lock-status"'), 'wallet keeps a lock status line');
-  ok(wallet.includes('#/operator'), 'wallet mirror points at the Operator area');
-  const operator = sectionHtml('operator');
-  ok(operator.includes('id="vault-passphrase-input" type="password"'), 'passphrase input in the Operator area');
-  ok(operator.includes('id="vault-unlock-btn"'), 'unlock button in the Operator area');
-  ok(operator.includes('id="vault-lock-btn"'), 'lock button in the Operator area');
-  ok(operator.includes('id="vault-lock-badge"'), 'lock badge in the Operator area');
+  // The operator controls live in Settings → Operator / Admin, never
+  // on the public Wallet page: slice the page sections and check each.
+  const walletStart = html.indexOf('id="page-wallet"');
+  const walletEnd = html.indexOf('PAGE 6: #/permissions', walletStart);
+  const walletPage = html.slice(walletStart, walletEnd > walletStart ? walletEnd : walletStart + 8000);
+  for (const id of ['vault-passphrase-input', 'vault-unlock-btn', 'vault-lock-btn']) {
+    notOk(walletPage.includes('id="' + id + '"'), 'no ' + id + ' on the Wallet page');
+  }
+  ok(walletPage.includes('id="wallet-signing-status-badge"'), 'Wallet page shows the read-only signing status badge');
+  ok(walletPage.includes('id="wallet-signing-status-text"'), 'Wallet page shows the read-only signing status text');
+  const settingsStart = html.indexOf('id="page-settings"');
+  const settingsPage = html.slice(settingsStart);
+  for (const id of ['vault-passphrase-input', 'vault-unlock-btn', 'vault-lock-btn', 'vault-lock-badge']) {
+    ok(settingsPage.includes('id="' + id + '"'), id + ' lives in Settings');
+  }
+  ok(settingsPage.includes('id="settings-card-operator-admin"'), 'Settings carries the Operator / Admin card');
   const unlock = extractFunctionSource('unlockVault');
   ok(unlock.indexOf("input.value = ''") >= 0, 'field is cleared');
   ok(unlock.indexOf("input.value = ''") < unlock.indexOf("'/api/vault/unlock'"), 'field is cleared BEFORE the request');
@@ -258,22 +249,49 @@ test('07. the passphrase field lives in the Operator area only; the Wallet page 
   const lock = extractFunctionSource('lockVault');
   notOk(lock.includes('passphrase'), 'lock never mentions a passphrase');
   notOk(lock.includes('console.'), 'no console logging in lock');
+  ok(html.includes('id="vault-unlock-btn"'), 'unlock button exists');
+  ok(html.includes('id="vault-lock-btn"'), 'lock button exists');
+  ok(html.includes('id="vault-lock-badge"'), 'lock badge exists');
   const refresh = extractFunctionSource('refreshVaultLockStatus');
   ok(refresh.includes("'/api/vault/status'"), 'status comes from the status endpoint');
   const route = extractFunctionSource('handleRouteChange');
-  ok(route.includes('loadOperatorPage()'), 'operator route loads the Operator area');
-  ok(route.includes('refreshWalletVaultStatus()'), 'wallet route refreshes the read-only mirror');
-  const loadOperator = extractFunctionSource('loadOperatorPage');
-  ok(loadOperator.includes('refreshVaultLockStatus()'), 'operator route refreshes the vault state');
-  ok(loadOperator.includes("owner.state === 'session-active'"), 'operator controls gate on a live owner session');
+  ok(route.includes('refreshVaultLockStatus()'), 'wallet route refreshes the vault state');
 });
 
-test('08. the Operator controls hide without a live owner session', () => {
-  const loadOperator = extractFunctionSource('loadOperatorPage');
-  ok(loadOperator.includes('vault-operator-controls'), 'controls wrapper is gated');
-  ok(loadOperator.includes('operator-vault-gate-note'), 'gate note is shown without a session');
-  ok(loadOperator.includes('.hidden'), 'controls hide/show via hidden');
-  ok(loadOperator.includes('ownerIdentity()'), 'gate reads the live owner identity');
+test('08. /api/vault/* routes to pairing and reaches the server (no unknown_api_route)', async () => {
+  eq(routeOwnerFor('/api/vault/status'), 'pairing', 'status routes to pairing');
+  eq(routeOwnerFor('/api/vault/lock'), 'pairing', 'lock routes to pairing');
+  eq(routeOwnerFor('/api/vault/unlock'), 'pairing', 'unlock routes to pairing');
+  eq(routeOwnerFor('/api/vault/status?x=1'), 'pairing', 'a query string does not change the owner');
+  eq(routeOwnerFor('/api/vaultx'), null, 'a longer sibling path is not owned by the vault prefix');
+  const config = resolveApiConfig({ pairing: '', resource: '__UNSET__', a2a: '__UNSET__' });
+  const calls: string[] = [];
+  const mockFetch = async (url: string) => {
+    calls.push(url);
+    return { status: 200, json: async () => ({ ok: true, locked: true }) };
+  };
+  const res = await fetchJsonForPath(mockFetch, config, '/api/vault/status');
+  eq(res.status, 200, 'the status read succeeds');
+  eq(res.body && res.body.locked, true, 'the status body carries locked');
+  eq(calls.length, 1, 'one fetch');
+  eq(calls[0], '/api/vault/status', 'same-origin pairing path, unchanged');
+  // The status read the UI performs goes through this route now: a
+  // locked vault reports LOCKED from the live call, and UNAVAILABLE
+  // only when the fetch itself fails or the response is malformed —
+  // never because the route is unknown.
+  setup({ '/api/vault/status': { status: 200, body: { ok: true, locked: true } } });
+  await run('refreshVaultLockStatus');
+  eq(snap().badgeText, 'LOCKED', 'locked vault reports LOCKED through the routed call');
+});
+
+test('09. the Wallet page mirror follows the vault status without any controls', () => {
+  // The refresh writes the same LOCKED / UNLOCKED / UNAVAILABLE
+  // verdict into the Wallet-page read-only mirror as into the
+  // operator panel.
+  const refresh = extractFunctionSource('refreshVaultLockStatus');
+  ok(refresh.includes("getElementById('wallet-signing-status-badge')"), 'refresh updates the Wallet mirror badge');
+  ok(refresh.includes("getElementById('wallet-signing-status-text')"), 'refresh updates the Wallet mirror text');
+  notOk(refresh.includes('vault-passphrase-input'), 'refresh never touches the passphrase field');
 });
 
 test('10. lock and unlock refuse without a live owner session — no request sent', async () => {

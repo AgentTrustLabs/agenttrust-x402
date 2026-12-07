@@ -23,6 +23,7 @@ import { InMemoryWalletKeyStore } from '../src/pairing/walletSigner.js';
 import { WalletStore } from '../src/pairing/walletStore.js';
 import { PairingStore } from '../src/pairing/pairing.js';
 import { WalletSession } from '../src/pairing/walletSession.js';
+import { SessionManager } from '../src/pairing/sessions.js';
 import { PermissionManager } from '../src/pairing/permissions.js';
 import { createAgentWalletContextRegistry } from '../src/pairing/agentWalletContextRegistry.js';
 import { createCheckoutService } from '../src/pairing/checkout.js';
@@ -121,10 +122,17 @@ async function startServer(deps: Parameters<typeof createPairingHandler>[0]): Pr
   return { port, close: () => new Promise<void>((r) => server.close(() => r())) };
 }
 
-async function api(port: number, path: string, body?: unknown): Promise<{ status: number; json: any }> {
+// The pairing server now binds /api/x402/prepare to the bearer session
+// (PR2). buildStack records the owner session it minted; api() attaches
+// it unless the caller passes an explicit bearer (undefined = none).
+let harnessBearer: string | undefined;
+async function api(port: number, path: string, body?: unknown, bearer?: string): Promise<{ status: number; json: any }> {
+  const effectiveBearer = bearer === '' ? undefined : (bearer !== undefined ? bearer : harnessBearer);
+  const headers: Record<string, string> = body === undefined ? {} : { 'content-type': 'application/json' };
+  if (effectiveBearer !== undefined) headers['Authorization'] = `Bearer ${effectiveBearer}`;
   const res = await fetch(`http://127.0.0.1:${port}${path}`, {
     method: body === undefined ? 'GET' : 'POST',
-    headers: body === undefined ? undefined : { 'content-type': 'application/json' },
+    headers: Object.keys(headers).length === 0 ? undefined : headers,
     body: body === undefined ? undefined : JSON.stringify(body),
   });
   const text = await res.text();
@@ -279,9 +287,13 @@ async function buildStack(opts: StackOptions = {}) {
     if (micro === undefined) return null;
     return fakeAccountInfo(address, micro);
   };
+  const sessions = new SessionManager();
+  const ownerToken = sessions.createSession({ walletAddress: OWNER, agentId: 'agent-1', network: CAIP2, pairingId }).token;
+  harnessBearer = ownerToken;
   const server = await startServer({
     store: pairing,
     session: new WalletSession(),
+    sessions,
     config: { network: CAIP2, defaultAgentId: '1004', genesisHash: GENESIS },
     getAccountInfo: getAccountInfoFake as never,
     verifyAgentIdentity: async () => ({ trusted: true, verdict: 'TRUSTED' }),
@@ -311,6 +323,7 @@ async function buildStack(opts: StackOptions = {}) {
     verifyCalls,
     server,
     readiness,
+    ownerToken,
   };
 }
 
@@ -407,6 +420,22 @@ test('checkout prepare: unsigned tx, digest, energy, nonce, expiry', async () =>
     assert.equal(checkout.txJson.payload.amount, AMOUNT);
     assert.match(checkout.digest, /^[0-9a-f]{64}$/);
     assert.equal(pendingReservations(stack), 1, 'prepare must reserve capacity');
+    // PR2: a body suppling a sender/account cannot override the authoritative
+    // wallet identity (the sender is resolved from the agent's wallet record).
+    const spoofed = await api(stack.server.port, '/api/x402/prepare', prepareBody(stack, {
+      sender: FEE_PAYER, accountAddress: FEE_PAYER, senderAddress: FEE_PAYER,
+    }));
+    assert.equal(spoofed.status, 200, JSON.stringify(spoofed.json));
+    assert.equal(spoofed.json.checkout.sender, AGENT_ACCOUNT, 'sender stays the agent wallet account');
+    assert.equal(spoofed.json.checkout.sponsor, FEE_PAYER, 'sponsor is not taken from the body');
+    // PR2: the session binds agent/owner/network; any mismatch is refused.
+    const wrongOwner = await api(stack.server.port, '/api/x402/prepare', prepareBody(stack, { ownerWalletAddress: FEE_PAYER }));
+    assert.equal(wrongOwner.status, 403, JSON.stringify(wrongOwner.json));
+    assert.equal(wrongOwner.json.error, 'owner_mismatch');
+    const wrongNetwork = await api(stack.server.port, '/api/x402/prepare', prepareBody(stack, { network: 'ccd:00000000000000000000000000000000' }));
+    assert.equal(wrongNetwork.status, 403, 'network mismatch refused');
+    const noSession = await api(stack.server.port, '/api/x402/prepare', prepareBody(stack), '');
+    assert.equal(noSession.status, 401, 'prepare needs a bearer session');
   } finally {
     await stack.server.close();
   }
@@ -417,7 +446,7 @@ test('checkout prepare refuses unpaired agent, not-ready wallet, manual policy',
   try {
     const unpaired = await api(stack.server.port, '/api/x402/prepare', prepareBody(stack, { agentId: 'agent-2' }));
     assert.equal(unpaired.status, 403);
-    assert.match(String(unpaired.json.error), /agent_not_paired/);
+    assert.match(String(unpaired.json.error), /owner_mismatch/, 'session binds agent-1: naming agent-2 is refused before pairing state is consulted');
   } finally {
     await stack.server.close();
   }
@@ -1055,7 +1084,7 @@ test('agent-wallet routes work through the registry (session id == pairing id)',
 test('balance route is a live chain read, honest about failures', async () => {
   const stack = await buildStack();
   try {
-    const byWallet = await api(stack.server.port, '/api/wallet/balance?walletId=' + stack.wallet.walletId);
+    const byWallet = await api(stack.server.port, '/api/wallet/balance?walletId=' + stack.wallet.walletId, undefined, stack.ownerToken);
     assert.equal(byWallet.status, 200, JSON.stringify(byWallet.json));
     assert.equal(byWallet.json.ok, true);
     assert.equal(byWallet.json.available, true);
@@ -1063,22 +1092,26 @@ test('balance route is a live chain read, honest about failures', async () => {
     assert.equal(byWallet.json.balanceMicroCcd, '1234567');
     assert.equal(byWallet.json.balanceCcd, '1.234567');
     assert.equal(byWallet.json.accountAddress, AGENT_ACCOUNT);
-    const byAddress = await api(stack.server.port, '/api/wallet/balance?address=' + OWNER);
+    const byAddress = await api(stack.server.port, '/api/wallet/balance?address=' + OWNER, undefined, stack.ownerToken);
     assert.equal(byAddress.status, 200, JSON.stringify(byAddress.json));
     assert.equal(byAddress.json.balanceMicroCcd, '7000000');
-    const unknownWallet = await api(stack.server.port, '/api/wallet/balance?walletId=no-such-wallet');
+    const unknownWallet = await api(stack.server.port, '/api/wallet/balance?walletId=no-such-wallet', undefined, stack.ownerToken);
     assert.equal(unknownWallet.status, 404);
-    const unknownAddress = await api(stack.server.port, '/api/wallet/balance?address=' + FEE_PAYER);
-    assert.equal(unknownAddress.status, 422);
-    assert.match(String(unknownAddress.json.error), /account_not_found/);
-    const noParam = await api(stack.server.port, '/api/wallet/balance');
+    // PR1: an address the session owner does not own is refused before any
+    // chain read (404 wallet_not_found), never an existence oracle.
+    const unknownAddress = await api(stack.server.port, '/api/wallet/balance?address=' + FEE_PAYER, undefined, stack.ownerToken);
+    assert.equal(unknownAddress.status, 404);
+    assert.equal(unknownAddress.json.error, 'wallet_not_found');
+    const unauthenticated = await api(stack.server.port, '/api/wallet/balance?walletId=' + stack.wallet.walletId, undefined, '');
+    assert.equal(unauthenticated.status, 401);
+    const noParam = await api(stack.server.port, '/api/wallet/balance', undefined, stack.ownerToken);
     assert.equal(noParam.status, 400);
   } finally {
     await stack.server.close();
   }
   const unfunded = await buildStack({ funded: false });
   try {
-    const noAccount = await api(unfunded.server.port, '/api/wallet/balance?walletId=' + unfunded.wallet.walletId);
+    const noAccount = await api(unfunded.server.port, '/api/wallet/balance?walletId=' + unfunded.wallet.walletId, undefined, unfunded.ownerToken);
     assert.equal(noAccount.status, 200, JSON.stringify(noAccount.json));
     assert.equal(noAccount.json.available, false);
     assert.equal(noAccount.json.reason, 'account_not_found');
@@ -1087,7 +1120,7 @@ test('balance route is a live chain read, honest about failures', async () => {
   }
   const down = await buildStack({ nodeDown: true });
   try {
-    const downRes = await api(down.server.port, '/api/wallet/balance?address=' + OWNER);
+    const downRes = await api(down.server.port, '/api/wallet/balance?address=' + OWNER, undefined, down.ownerToken);
     assert.equal(downRes.status, 502);
     assert.match(String(downRes.json.error), /node_unavailable/);
   } finally {
@@ -1119,7 +1152,18 @@ test('dashboard wires the live balance and checkout paths (static checks)', asyn
   ]) {
     assert.ok(html.includes(needle), 'dashboard must contain ' + needle);
   }
-  assert.ok(!html.includes('w.balanceMicroCcd'), 'dashboard must not display a stored wallet balance');
+  // The stored record balance is never shown AS the balance: the
+  // hero / Assets spans start as 'Loading live balance…' and are
+  // written only by the live chain read (refreshLiveBalances). The
+  // record balance is read only for the funded-evidence check, the
+  // card change signature, and the labelled funding observation
+  // under the hero — never as a balance figure. (The previous
+  // blanket ban on the identifier was already false before this
+  // change: the funded-evidence check reads it.)
+  const storedBalanceReads = html.match(/w\.balanceMicroCcd/g) || [];
+  assert.equal(storedBalanceReads.length, 6, 'stored balance is read only in the allowed places, got ' + storedBalanceReads.length);
+  assert.ok(html.includes('funding observation from the wallet record, not a chain read'), 'record balance is labelled a funding observation, never a chain read');
+  assert.ok(html.includes('ccdSpans.forEach((s) => { s.textContent = ccdText; })'), 'hero spans are written only by the live balance refresh');
   assert.ok(!html.includes('No balance is fetched from the chain'), 'old hardcoded-balance comment must be gone');
   const context = await readFile(join(process.cwd(), 'signing-site/agent-wallet-context.js'), 'utf8');
   assert.ok(context.includes('https://wallet.sabokun.my.id'), 'approval page must allow the production dashboard origin');
@@ -1282,10 +1326,10 @@ test('unlink cancels a prepared checkout and invalidates the permission; a later
     assert.equal(refused.json.ok, false);
     assert.match(String(refused.json.error), /checkout_already_confirmed/);
     assert.equal(pendingReservations(stack), 0, 'refused confirm must hold no reservation');
-    // And no fresh checkout can be prepared for the unlinked agent.
+    // And no fresh checkout can be prepared for the unlinked agent: the
+    // unlink revoked the pairing's session, so the stale bearer is 401.
     const again = await api(stack.server.port, '/api/x402/prepare', prepareBody(stack));
-    assert.equal(again.status, 403, JSON.stringify(again.json));
-    assert.match(String(again.json.error), /agent_not_paired/);
+    assert.equal(again.status, 401, JSON.stringify(again.json));
   } finally {
     await stack.server.close();
   }

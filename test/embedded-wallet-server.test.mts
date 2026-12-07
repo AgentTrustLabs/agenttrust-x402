@@ -27,6 +27,8 @@ import { makeFakeAccountInfo } from '../services/facilitator/src/senderVerifier.
 import { PairingStore } from '../src/pairing/pairing.js';
 import { PermissionManager } from '../src/pairing/permissions.js';
 import { WalletStore } from '../src/pairing/walletStore.js';
+import { SessionManager } from '../src/pairing/sessions.js';
+import { deriveCredentialSigningKey } from '../src/pairing/hdDerivation.js';
 import { InMemoryWalletKeyStore } from '../src/pairing/walletSigner.js';
 import { VaultKeyStore } from '../src/pairing/embeddedVault.js';
 import { deriveCredentialSigningKey } from '../src/pairing/hdDerivation.js';
@@ -114,7 +116,7 @@ async function api(port: number, path: string, body?: unknown, extraHeaders?: Re
 function makeVaultSession() {
   const sessions = new SessionManager();
   const { token } = sessions.createSession({ walletAddress: OWNER, agentId: '1004', network: CAIP2, pairingId: 'vault-test' });
-  return { sessions, vaultAuth: { authorization: `Bearer ${token}` } };
+  return { sessions, token, vaultAuth: { authorization: `Bearer ${token}` } };
 }
 
 async function buildManager() {
@@ -238,7 +240,7 @@ async function buildVaultServer(extraDeps: Record<string, unknown> = {}) {
   });
   const session = new WalletSession();
   const store = new PairingStore({ now: () => NOW_MS });
-  const { sessions, vaultAuth } = makeVaultSession();
+  const { sessions, vaultAuth, token } = makeVaultSession();
   const h = await startServer({
     store,
     session,
@@ -247,10 +249,11 @@ async function buildVaultServer(extraDeps: Record<string, unknown> = {}) {
     getAccountInfo: async () => null,
     verifyAgentIdentity: async () => ({ trusted: true, verdict: 'TRUSTED' }),
     vault,
+    walletManager: mgr,
     ...extraDeps,
     agentWallet: { context: ctx },
   });
-  return { h, mgr, wallet, signingPublicKeyHex, vault, pass, root, vaultAuth };
+  return { h, mgr, wallet, signingPublicKeyHex, vault, pass, root, vaultAuth, ownerToken: token };
 }
 
 test('01. request → approve → signed transaction, verified against the wallet key', async () => {
@@ -778,6 +781,36 @@ test('14. vault gate: a session must be live, unrevoked, unexpired, and the conf
       vault.lock();
     }
   } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('15. wallet serialisation carries the six-stage lifecycle from record + vault attestation', async () => {
+  const { h, wallet, root, ownerToken } = await buildVaultServer();
+  const auth = { Authorization: `Bearer ${ownerToken}` };
+  try {
+    const list = await api(h.port, `/api/wallets?owner=${OWNER}`, undefined, auth);
+    eq(list.status, 200, 'list ok');
+    const w = (list.json.wallets as Array<Record<string, unknown>>).find((x) => x['walletId'] === wallet.walletId);
+    ok(w !== undefined, 'provisioned wallet listed');
+    const lc = w!['lifecycle'] as { stages: Array<{ id: string; met: boolean }>; ready: boolean; firstUnmet: string | null };
+    ok(lc !== undefined && Array.isArray(lc.stages), 'lifecycle present');
+    eq(JSON.stringify(lc.stages.map((s) => s.id)), JSON.stringify(['KEYPAIR_CREATED', 'VAULT_STORED', 'ACCOUNT_PROVISIONED', 'ON_CHAIN', 'FUNDED', 'TRANSACTION_READY']), 'six stages in order');
+    const met = Object.fromEntries(lc.stages.map((s) => [s.id, s.met]));
+    eq(met['KEYPAIR_CREATED'], true, 'signing key generated');
+    eq(met['VAULT_STORED'], true, 'sealed vault file attested by has()');
+    eq(met['ACCOUNT_PROVISIONED'], true, 'funding bound an account address');
+    eq(met['FUNDED'], true, 'record funding is funded');
+    eq(met['ON_CHAIN'], false, 'not deployed yet — never upgraded by the keypair alone');
+    eq(met['TRANSACTION_READY'], false, 'not transaction-ready');
+    eq(lc.ready, false, 'ready false');
+    eq(lc.firstUnmet, 'ON_CHAIN', 'first unmet stage named');
+    eq(w!['recoveryCredentialStatus'], 'not_installed', 'recovery status serialised');
+    const detail = await api(h.port, `/api/wallet?walletId=${wallet.walletId}`, undefined, auth);
+    const dw = detail.json.wallet as { lifecycle?: { ready: boolean } };
+    eq(dw.lifecycle?.ready, false, 'detail route carries the same lifecycle');
+  } finally {
+    await h.close();
     rmSync(root, { recursive: true, force: true });
   }
 });

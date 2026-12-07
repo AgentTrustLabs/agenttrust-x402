@@ -542,23 +542,31 @@ test('11. session failure does not bypass payment: prepare + skills invoke still
     const { pairingId } = await provisionAgent1004(stack);
     await grantAgent1004(stack, pairingId);
     const token = `${pair.session!.id}.${pair.session!.secret}`;
+    // Combined fixture: the wallet is provisioned under AUTHORIZER,
+    // which is the pairing signer, so both mismatches present
+    // GRANTOR (never the wallet owner, never the session owner).
     const prepareBody = { agentId: '1004', ownerWalletAddress: GRANTOR, network: CAIP2 };
     const skillBody = { agentId: '1004', ownerWalletAddress: GRANTOR, network: CAIP2, skill: 'wallet_get_status', args: {} };
-    const checkMismatch = async (label: string, headers?: Record<string, string>) => {
+    // PR2: prepare is owner-scoped. Without a usable session it is 401 and
+    // never reaches the presenter check; with a live session for the pairing
+    // signer, the wrong presenter is still 422 owner_mismatch. Skills keep
+    // the presenter gate without a bearer.
+    const checkMismatch = async (label: string, headers: Record<string, string> | undefined, expectedPrepare: number) => {
       const prep = await api(stack.port, '/api/x402/prepare', { body: prepareBody, ...(headers ? { headers } : {}) });
-      eq(prep.status, 422, `${label}: prepare status`);
-      eq(prep.json.error, 'owner_mismatch', `${label}: prepare still enforces owner_mismatch`);
+      eq(prep.status, expectedPrepare, `${label}: prepare status`);
+      if (expectedPrepare !== 401) eq(prep.json.error, 'owner_mismatch', `${label}: prepare still enforces owner_mismatch`);
       const skill = await api(stack.port, '/api/skills/invoke', { body: skillBody, ...(headers ? { headers } : {}) });
       eq(skill.status, 422, `${label}: skills status`);
       ok(JSON.stringify(skill.json).includes('owner_mismatch'), `${label}: skills still enforces owner_mismatch`);
     };
-    // No session at all.
-    await checkMismatch('no session');
-    // Live session presented — the payment gate does not consult it.
-    await checkMismatch('live session', bearer(token));
+    // No session at all: prepare refuses the unauthenticated call.
+    await checkMismatch('no session', undefined, 401);
+    // Live session presented: authenticated, but the body presenter does
+    // not match the session owner — refused 403 before the checkout gate.
+    await checkMismatch('live session', bearer(token), 403);
     // Expired session presented.
     stack.clock.ms += 3601_000;
-    await checkMismatch('expired session', bearer(token));
+    await checkMismatch('expired session', bearer(token), 401);
     // Revoked session presented: mint a fresh one (the pair session is
     // expired now) and revoke it through the endpoint.
     stack.clock.ms = NOW_MS;
@@ -567,11 +575,15 @@ test('11. session failure does not bypass payment: prepare + skills invoke still
     });
     const revoke = await api(stack.port, '/api/session/revoke', { body: {}, headers: bearer(fresh.token) });
     eq(revoke.json.revoked, true, 'fresh session revoked for the test');
-    await checkMismatch('revoked session', bearer(fresh.token));
-    // Positive control: the authorizer prepares and invokes with no
-    // session at all — the gate is the presenter check, not the bearer.
+    await checkMismatch('revoked session', bearer(fresh.token), 401);
+    // Positive control: the authorizer prepares and invokes with its own
+    // live session (PR2: prepare requires the bearer that binds the tuple).
+    const authorizerSession = stack.sessions.createSession({
+      walletAddress: AUTHORIZER, agentId: '1004', network: CAIP2, pairingId, supersede: true,
+    });
     const prepOk = await api(stack.port, '/api/x402/prepare', {
       body: { agentId: '1004', ownerWalletAddress: AUTHORIZER, network: CAIP2 },
+      headers: bearer(authorizerSession.token),
     });
     eq(prepOk.status, 200, 'authorizer prepare status');
     eq(prepOk.json.ok, true, 'authorizer prepare ok');

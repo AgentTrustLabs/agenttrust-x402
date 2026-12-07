@@ -130,7 +130,7 @@
 
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { existsSync, readFileSync } from 'node:fs';
-import { extname, join, normalize } from 'node:path';
+import { extname, dirname, join, normalize } from 'node:path';
 import { TESTNET } from '../src/core/types.js';
 import { createPersistentStores, resolveStateDbPath } from '../src/pairing/persistentStores.js';
 import { TESTNET_GENESIS_HASH, WalletSession } from '../src/pairing/walletSession.js';
@@ -163,6 +163,7 @@ import { credentials } from '@grpc/grpc-js';
 import { AgentRegistryMcp } from '../src/registry/mcpClient.js';
 import { fetchCardBytes } from '../src/verify/crossAgent.js';
 import { createExternalDiscovery } from '../src/discovery/externalAgents.js';
+import { ProvisioningStore, provisioningDbPath } from '../src/pairing/agentProvisioning.js';
 import { isLoopbackHost, isLoopbackPeerAddress } from '../services/facilitator/src/loopback.js';
 
 const HOST = process.env.AGENTTRUST_PAIRING_HOST ?? '127.0.0.1';
@@ -178,7 +179,14 @@ if (!isLoopbackHost(HOST)) {
 }
 const PORT = Number(process.env.AGENTTRUST_PAIRING_PORT ?? 4518);
 const NETWORK = process.env.AGENTTRUST_PAIRING_NETWORK ?? TESTNET.caip2;
-const DEFAULT_AGENT_ID = process.env.AGENTTRUST_PAIRING_AGENT_ID ?? '1004';
+// The local agent identity is REQUIRED configuration (PR2): there is no
+// built-in default agent. An unset value refuses startup instead of
+// silently becoming agent 1004 on a deployment that never chose it.
+const DEFAULT_AGENT_ID = (process.env.AGENTTRUST_PAIRING_AGENT_ID ?? '').trim();
+if (!DEFAULT_AGENT_ID) {
+  console.error('refusing to start: AGENTTRUST_PAIRING_AGENT_ID is required (no default agent)');
+  process.exit(1);
+}
 const NODE_HOST_RAW = process.env.AGENTTRUST_NODE_HOST ?? TESTNET.grpcHost;
 // `TESTNET.grpcHost` carries a scheme for URL display; the gRPC client wants a bare host.
 const NODE_HOST = NODE_HOST_RAW.replace(/^https?:\/\//, '');
@@ -265,6 +273,13 @@ async function main(): Promise<void> {
     ownerAuthorizationAllowedOwner: configuredOwnerAuth !== '' ? configuredOwnerAuth : (ownerAccountForAgent(DEFAULT_AGENT_ID) ?? undefined),
   });
   const store = stores.store;
+  // Provisioning attempt store (`provisioning.db` in the same state
+  // directory as the pairing state DB): the durable record of
+  // credential-deployment attempts the wallet serialisation derives
+  // its `provisioning` field from. Without it the wallet routes
+  // report `provisioning: null` ("not reported").
+  const provisioningStore = new ProvisioningStore({ path: provisioningDbPath(dirname(stateDbPath)) });
+  console.log(`  provisioning db: ${provisioningDbPath(dirname(stateDbPath))}`);
   // Durable A2A task store on the SAME state DB file the standalone A2A
   // server writes to (WAL + busy_timeout, mirroring the pairing stores):
   // the pairing server mounts the task read API on it, so a task written
@@ -553,6 +568,11 @@ async function main(): Promise<void> {
         if (!fetched.ok || !fetched.bytes) return { ok: false, reason: fetched.error ?? `card_http_${fetched.status}` };
         return { ok: true, rawText: new TextDecoder().decode(fetched.bytes) };
       },
+      // CIS-8004 prepare builders for POST /api/agents/prepareRegister
+      // (prepare-only): the registry MCP builds the canonical card
+      // and register payload; the route signs nothing and submits nothing.
+      buildRegistryCard: (args) => registry.buildAgentCard(args),
+      buildRegistryRegister: (args) => registry.buildRegister(args),
       // Per-agent authorizer resolution for GET /api/config?agentId=:
       // the authorizer for a token is its registry owner, resolved
       // live from the same `agent_of` record the discovery endpoint
@@ -569,6 +589,7 @@ async function main(): Promise<void> {
       a2aTasks,
       walletManager,
       externalDiscovery: createExternalDiscovery({ mcp: registry }),
+      provisioning: provisioningStore,
       vault,
       skills,
       identity,
@@ -599,7 +620,7 @@ async function main(): Promise<void> {
   await new Promise<void>((resolve) => server.listen(PORT, HOST, () => resolve()));
 
   console.log(`AgentTrust pairing server on http://${HOST}:${PORT}`);
-  console.log(`  network=${NETWORK}  default agent=${DEFAULT_AGENT_ID}`);
+  console.log(`  network=${NETWORK}  local agent=${DEFAULT_AGENT_ID}`);
   console.log(`  node=${NODE_HOST}:${NODE_PORT}  registry=${REGISTRY_URL}`);
   console.log(`  vault=${vault.isUnlocked() ? 'unlocked' : 'locked'} dir=${VAULT_DIR} idle_ttl=${VAULT_IDLE_TTL_SECONDS}s`);
   console.log('  Ctrl-C to stop.');
@@ -611,6 +632,7 @@ async function main(): Promise<void> {
     try { vault.lock(); } catch { /* best effort: the process is exiting */ }
     try { identity.close(); } catch { /* best effort */ }
     try { a2aTasks.close(); } catch { /* best effort */ }
+    try { provisioningStore.close(); } catch { /* best effort */ }
     try { stores.close(); } catch { /* best effort */ }
     server.close(() => process.exit(0));
   };

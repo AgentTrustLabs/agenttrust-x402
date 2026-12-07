@@ -138,6 +138,7 @@ const pageSession = new CapabilityFreeSession({
 const pairSession = new CapabilityFreeSession({
   sources: [
     extractFrom(pairHtml, 'normalizeAccount'),
+    extractFrom(pairHtml, 'originalAccount'),
     extractFrom(pairHtml, 'sameAccount'),
     extractFrom(pairHtml, 'resolveAgentIdentities'),
     extractFrom(pairHtml, 'identityRoleRows'),
@@ -149,11 +150,12 @@ const pairSession = new CapabilityFreeSession({
   exports: ['resolveAgentIdentities', 'identityRoleRows', 'evaluateIdentityGates', 'classifyAccountSwitch'],
   data: {},
   // Helpers defined in other source strings; allowlisted as free names.
-  free: ['normalizeAccount', 'sameAccount', 'isExpiredPair', 'evaluateAuthorizationPair'],
+  free: ['normalizeAccount', 'originalAccount', 'sameAccount', 'isExpiredPair', 'evaluateAuthorizationPair'],
 });
 
 const pageRolesHtml = (rows: unknown) => pageSession.callSync('identityRolesHtml', [rows]).value as string;
 const pageGatesHtml = (gates: unknown) => pageSession.callSync('identityGatesHtml', [gates]).value as string;
+const pageGatesHtmlFor = (gates: unknown, identities: unknown) => pageSession.callSync('identityGatesHtml', [gates, identities]).value as string;
 
 // ── A. Identity resolution ──────────────────────────────────────────────
 
@@ -542,14 +544,29 @@ test('18. wallet: session validation binds to the signer, and setAgentIdentities
 
 // ── F. Prototype page renderers ─────────────────────────────────────────
 
-test('19. prototype role renderer labels all four roles; unresolved reads "not resolved"', () => {
+test('19. prototype role renderer labels all four roles; Copy carries the case-original address, display stays lowercase', () => {
   const out = pageRolesHtml(identityRoleRows(identities1004()));
   for (const label of ['Pairing signer', 'Registry owner', 'Provisioning authorizer (delegate / operator)', 'Payment sender (agent wallet)']) {
     ok(out.includes(label), 'role label present: ' + label);
   }
-  ok(out.includes(OWNER_1004.toLowerCase()), 'signer/owner account rendered');
-  ok(out.includes(DELEGATE_1004.toLowerCase()), 'delegate account rendered');
-  ok(out.includes(SENDER_1004.toLowerCase()), 'sender account rendered');
+  // Display stays the canonical lowercase truncate, with the full
+  // lowercase address on the title.
+  ok(out.includes('4dwn8mia…evzg4d'), 'owner address truncates lowercase in the visible code');
+  ok(out.includes('title="' + OWNER_1004.toLowerCase() + '"'), 'full lowercase address rides on the title');
+  // Copy carries the case-original spelling from the verified source
+  // (registry owner from /api/agent, delegate from /api/config,
+  // signer from the session, sender from /api/wallets). The previous
+  // pin copied the normalized lowercase value; the operator ordered
+  // this change, so the pin moves with it.
+  ok(out.includes('data-copy="' + OWNER_1004 + '"'), 'copy carries the case-original owner address');
+  ok(out.includes('data-copy="' + SENDER_1004 + '"'), 'copy carries the case-original sender address');
+  notOk(out.includes('data-copy="' + OWNER_1004.toLowerCase() + '"'), 'copy never carries the lowercased owner address');
+  // The canonical value is still lowercase: comparison, signing and
+  // gate evaluation keep reading the normalized form.
+  const id = identities1004();
+  eq(id.owner, OWNER_1004.toLowerCase(), 'canonical owner stays lowercase');
+  eq(id.originals.owner, OWNER_1004, 'original owner keeps the source case');
+  eq(id.originals.sender, SENDER_1004, 'original sender keeps the source case');
   const unresolved = pageRolesHtml(identityRoleRows(resolveAgentIdentities({})));
   eq((unresolved.match(/not resolved/g) || []).length, 4, 'four unresolved roles read "not resolved"');
 });
@@ -741,6 +758,43 @@ test('28. page wires the new source: resolvePageIdentities reads /api/agent firs
   ok(html.includes('primarily\n    //     from GET /api/agent (registry.ownerAccount'), 'comment documents the primary source');
   const helper = extractFrom(html, 'fetchRegistryOwner');
   ok(helper.includes('String(body.agentId) === String(targetAgentId)'), 'helper accepts the response only for this token');
+});
+
+test('29. originals are trimmed case-original spellings, null when unresolved; the canonical values never change', () => {
+  const id = resolveAgentIdentities({
+    tokenId: '1004',
+    registryOwner: '  ' + OWNER_1004 + '  ',
+    pairingSigner: OWNER_1004,
+    configuredAuthorizer: DELEGATE_1004,
+    paymentSender: SENDER_1004,
+  });
+  eq(id.originals.owner, OWNER_1004, 'original owner is trimmed, case kept');
+  eq(id.owner, OWNER_1004.toLowerCase(), 'canonical owner is still the lowercase form');
+  const empty = resolveAgentIdentities({});
+  eq(empty.originals.owner, null, 'unresolved owner has no original');
+  eq(empty.originals.sender, null, 'unresolved sender has no original');
+  const rows = identityRoleRows(empty);
+  ok(rows.every((r) => r.copyAccount === null), 'unresolved rows carry a null copy value');
+  const full = identityRoleRows(id);
+  eq(full.find((r) => r.key === 'owner')?.copyAccount, OWNER_1004, 'owner row copies the case-original');
+  eq(full.find((r) => r.key === 'sender')?.copyAccount, SENDER_1004, 'sender row copies the case-original');
+  eq(full.find((r) => r.key === 'owner')?.account, OWNER_1004.toLowerCase(), 'owner row still displays the canonical form');
+});
+
+test('29. delegate-equals-owner sentence shows only when the resolved sources name one account', () => {
+  const gates1004 = evaluateIdentityGates(identities1004(), {
+    session: { active: true, walletAddress: OWNER_1004 },
+    ownerAuthorization: authRecord(OWNER_1004),
+    delegateAuthorization: authRecord(DELEGATE_1004),
+    permission: livePermission1004(),
+  }, NOW_1004);
+  const same = pageGatesHtmlFor(gates1004, identities1004());
+  ok(same.includes('Delegate and registry owner are the same account for Agent #1004.'), '1004 shows the same-account sentence under the delegate row');
+  ok(same.indexOf('Delegate and registry owner are the same account') > same.indexOf('DELEGATE AUTHORIZATION:'), 'sentence sits below the delegate row');
+  const split = pageGatesHtmlFor(gates1004, { ...identities1004(), ownerIsDelegate: false, tokenId: '1004' });
+  notOk(split.includes('Delegate and registry owner are the same account'), 'no sentence when delegate differs from owner');
+  const legacy = pageGatesHtml(gates1004);
+  notOk(legacy.includes('Delegate and registry owner are the same account'), 'one-arg call stays silent (backward compatible)');
 });
 
 // ── runner ──────────────────────────────────────────────────────────────
