@@ -1,0 +1,299 @@
+/**
+ * Independent agent runtime (PR5).
+ *
+ * A SEPARATE long-running process from the website/pairing server. It:
+ *   - registers its runtime identity once (operator enrolment proof), and
+ *   - sends authenticated heartbeats with a monotonically increasing
+ *     sequence, persisting its own runtime id + credential in a 0600 file
+ *     so a restart reconnects as the SAME runtime (never a duplicate),
+ *   - retries with bounded exponential backoff while the control plane is
+ *     unavailable, and honestly reports itself as NOT online meanwhile,
+ *   - stops heartbeating cleanly on SIGINT/SIGTERM.
+ *
+ * It does NOT execute tasks, touch wallets, or need the operator vault: it
+ * only reports runtime health. Execution is PR6.
+ *
+ * Configuration (env or flags, flags win):
+ *   AGENTTRUST_RUNTIME_CONTROL_URL   control plane base URL (default loopback dev port)
+ *   AGENTTRUST_RUNTIME_AGENT_ID      explicit agent id (REQUIRED, no default)
+ *   AGENTTRUST_RUNTIME_ENROLMENT    enrolment proof for the FIRST registration
+ *   AGENTTRUST_RUNTIME_STATE_FILE   runtime identity/credential file (0600)
+ *   AGENTTRUST_RUNTIME_INTERVAL_MS  heartbeat interval (bounded)
+ *   AGENTTRUST_RUNTIME_VERSION     runtime version string
+ *
+ * Run: npx tsx scripts/agent-runtime.mts --agent-id <id>
+ */
+import { chmodSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+
+export const RUNTIME_VERSION = '0.1.0';
+export const PROTOCOL_VERSION = '1';
+
+export interface RuntimeConfig {
+  controlUrl: string;
+  agentId: string;
+  enrolment: string;
+  stateFile: string;
+  intervalMs: number;
+  capabilities: string[];
+}
+
+export interface RuntimeIdentity {
+  runtimeId: string;
+  credential: string;
+  agentId: string;
+}
+
+const MIN_INTERVAL_MS = 1000;
+const MAX_INTERVAL_MS = 300_000;
+
+export function parseArgs(argv: string[]): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i]!;
+    if (!a.startsWith('--')) continue;
+    const key = a.slice(2);
+    const next = argv[i + 1];
+    if (next === undefined || next.startsWith('--')) out[key] = 'true';
+    else {
+      out[key] = next;
+      i++;
+    }
+  }
+  return out;
+}
+
+/**
+ * Validate configuration. Throws with a specific, secret-free message so a
+ * misconfigured runtime never starts half-alive.
+ */
+export function loadRuntimeConfig(
+  env: Record<string, string | undefined>,
+  args: Record<string, string> = {},
+  defaultControlUrl = 'http://127.0.0.1:4519',
+): RuntimeConfig {
+  const agentId = (args['agent-id'] ?? env['AGENTTRUST_RUNTIME_AGENT_ID'] ?? '').trim();
+  if (!/^\d+$/.test(agentId)) throw new Error('runtime: --agent-id <CIS-8004 token id> is required (no default agent)');
+  const controlUrl = (args['control-url'] ?? env['AGENTTRUST_RUNTIME_CONTROL_URL'] ?? defaultControlUrl).replace(/\/+$/, '');
+  let parsed: URL;
+  try {
+    parsed = new URL(controlUrl);
+  } catch {
+    throw new Error(`runtime: control URL is not a valid URL: ${controlUrl}`);
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') throw new Error('runtime: control URL must be http(s)');
+  const intervalRaw = Number(args['interval-ms'] ?? env['AGENTTRUST_RUNTIME_INTERVAL_MS'] ?? '10000');
+  if (!Number.isSafeInteger(intervalRaw) || intervalRaw < MIN_INTERVAL_MS || intervalRaw > MAX_INTERVAL_MS) {
+    throw new Error(`runtime: heartbeat interval must be an integer ${MIN_INTERVAL_MS}-${MAX_INTERVAL_MS} ms`);
+  }
+  const stateFile = resolve(args['state-file'] ?? env['AGENTTRUST_RUNTIME_STATE_FILE'] ?? '.agenttrust-runtime.json');
+  const capsRaw = (args['capabilities'] ?? env['AGENTTRUST_RUNTIME_CAPABILITIES'] ?? 'heartbeat').trim();
+  const capabilities = capsRaw.split(',').map((c) => c.trim()).filter((c) => c !== '');
+  if (capabilities.length === 0 || capabilities.length > 32) throw new Error('runtime: capabilities must be 1-32 entries');
+  return {
+    controlUrl,
+    agentId,
+    enrolment: args['enrolment'] ?? env['AGENTTRUST_RUNTIME_ENROLMENT'] ?? '',
+    stateFile,
+    intervalMs: intervalRaw,
+    capabilities,
+  };
+}
+
+/** Identity + credential file: 0600, never printed, never in argv. */
+export function readIdentity(path: string): RuntimeIdentity | null {
+  if (!existsSync(path)) return null;
+  const raw = readFileSync(path, 'utf8');
+  const parsed = JSON.parse(raw) as Partial<RuntimeIdentity>;
+  if (typeof parsed.runtimeId !== 'string' || typeof parsed.credential !== 'string' || typeof parsed.agentId !== 'string') return null;
+  return { runtimeId: parsed.runtimeId, credential: parsed.credential, agentId: parsed.agentId };
+}
+
+export function writeIdentity(path: string, identity: RuntimeIdentity): void {
+  writeFileSync(path, JSON.stringify({ runtimeId: identity.runtimeId, credential: identity.credential, agentId: identity.agentId }), { mode: 0o600 });
+  chmodSync(path, 0o600);
+}
+
+export interface HeartbeatSender {
+  /** POST one heartbeat; resolves to the control plane's answer. */
+  send(seq: number, health: 'ok' | 'degraded' | 'unhealthy', detail?: string): Promise<{ ok: boolean; status: number; error?: string }>;
+}
+
+/**
+ * The heartbeat loop, isolated from process concerns so it is testable:
+ * one attempt per tick, sequence increments ONLY on acceptance, and the
+ * backoff grows while the control plane is unreachable (capped at 8× the
+ * interval) and resets on success. Never claims online while failing.
+ */
+export class HeartbeatLoop {
+  private seq: number;
+  private backoffMs = 0;
+  private stopped = false;
+  constructor(
+    private readonly sender: HeartbeatSender,
+    startSeq = 0,
+    private readonly intervalMs = 10_000,
+    private readonly health: () => { health: 'ok' | 'degraded' | 'unhealthy'; detail?: string } = () => ({ health: 'ok' }),
+  ) {
+    this.seq = startSeq;
+  }
+
+  get sequence(): number {
+    return this.seq;
+  }
+
+  stop(): void {
+    this.stopped = true;
+  }
+
+  /** One attempt. Returns the delay to wait before the next attempt. */
+  async tick(): Promise<{ accepted: boolean; nextDelayMs: number }> {
+    if (this.stopped) return { accepted: false, nextDelayMs: 0 };
+    const { health, detail } = this.health();
+    const next = this.seq + 1;
+    let result: { ok: boolean; status: number; error?: string };
+    try {
+      result = await this.sender.send(next, health, detail);
+    } catch (e) {
+      result = { ok: false, status: 0, error: (e as Error)?.message ?? 'unreachable' };
+    }
+    if (result.ok) {
+      this.seq = next;
+      this.backoffMs = 0;
+      return { accepted: true, nextDelayMs: this.intervalMs };
+    }
+    this.backoffMs = this.backoffMs === 0 ? this.intervalMs : Math.min(this.backoffMs * 2, this.intervalMs * 8);
+    return { accepted: false, nextDelayMs: this.backoffMs };
+  }
+}
+
+/** Register (or reconnect) and return the identity to persist. */
+export async function fetchControlNetwork(controlUrl: string, fetchImpl: typeof fetch = fetch): Promise<string | null> {
+  try {
+    const res = await fetchImpl(`${controlUrl}/api/config`, { headers: { accept: 'application/json' } });
+    if (res.status !== 200) return null;
+    const body = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+    return typeof body['network'] === 'string' ? body['network'] : null;
+  } catch {
+    return null;
+  }
+}
+
+export async function registerRuntime(
+  config: RuntimeConfig,
+  existing: RuntimeIdentity | null,
+  fetchImpl: typeof fetch = fetch,
+): Promise<{ ok: true; identity: RuntimeIdentity; leaseSeconds: number; intervalSeconds: number; lastSequence: number } | { ok: false; status: number; error: string }> {
+  const network = await fetchControlNetwork(config.controlUrl, fetchImpl);
+  if (network === null) return { ok: false, status: 0, error: 'control_plane_unreachable' };
+  const res = await fetchImpl(`${config.controlUrl}/api/runtime/register`, {
+    method: 'POST',
+    headers: {
+      'content-type': 'application/json',
+      ...(config.enrolment !== '' ? { 'X-AgentTrust-Enrolment': config.enrolment } : {}),
+    },
+    body: JSON.stringify({
+      agentId: config.agentId,
+      ...(existing ? { runtimeId: existing.runtimeId } : {}),
+      runtimeVersion: RUNTIME_VERSION,
+      protocolVersion: PROTOCOL_VERSION,
+      network,
+      capabilities: config.capabilities,
+      startedAt: Math.floor(Date.now() / 1000),
+      instance: { process: 'agent-runtime', pidClass: 'runtime' },
+    }),
+  }).catch((e: Error) => ({ status: 0, json: async () => ({ ok: false, error: e.message }) }) as Response);
+  const body = (await (res as Response).json().catch(() => ({}))) as Record<string, unknown>;
+  if ((res as Response).status !== 200 || body['ok'] !== true) {
+    return { ok: false, status: (res as Response).status, error: String(body['error'] ?? 'register_failed') };
+  }
+  const runtimeId = String(body['runtimeId']);
+  const credential = body['credential'];
+  if (typeof credential !== 'string' || credential === '') {
+    // Reconnect of an existing id: server keeps the stored credential.
+    if (!existing) return { ok: false, status: 200, error: 'no_credential_returned' };
+    return { ok: true, identity: existing, leaseSeconds: Number(body['leaseSeconds'] ?? 30), intervalSeconds: Number(body['heartbeatIntervalSeconds'] ?? 10), lastSequence: Number(body['lastSequence'] ?? 0) };
+  }
+  return {
+    ok: true,
+    identity: { runtimeId, credential, agentId: config.agentId },
+    leaseSeconds: Number(body['leaseSeconds'] ?? 30),
+    intervalSeconds: Number(body['heartbeatIntervalSeconds'] ?? 10),
+    lastSequence: Number(body['lastSequence'] ?? 0),
+  };
+}
+
+export function makeHeartbeatSender(
+  controlUrl: string,
+  identity: RuntimeIdentity,
+  fetchImpl: typeof fetch = fetch,
+  network = '',
+): HeartbeatSender {
+  return {
+    async send(seq, health, detail) {
+      const res = await fetchImpl(`${controlUrl}/api/runtime/heartbeat`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', Authorization: `Bearer ${identity.credential}` },
+        body: JSON.stringify({
+          runtimeId: identity.runtimeId,
+          agentId: identity.agentId,
+          sequence: seq,
+          sentAt: Math.floor(Date.now() / 1000),
+          health,
+          network,
+          ...(detail !== undefined ? { diagnostics: detail.slice(0, 512) } : {}),
+        }),
+      });
+      const body = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+      return { ok: res.status === 200 && body['ok'] === true, status: res.status, ...(body['error'] !== undefined ? { error: String(body['error']) } : {}) };
+    },
+  };
+}
+
+async function main(): Promise<void> {
+  const args = parseArgs(process.argv.slice(2));
+  const config = loadRuntimeConfig(process.env as Record<string, string | undefined>, args);
+  const existing = readIdentity(config.stateFile);
+  if (existing && existing.agentId !== config.agentId) {
+    throw new Error(`runtime: state file belongs to agent ${existing.agentId}, not ${config.agentId} — refusing to reuse it`);
+  }
+  const reg = await registerRuntime(config, existing);
+  if (!reg.ok) throw new Error(`runtime: registration failed (${reg.status} ${reg.error})`);
+  writeIdentity(config.stateFile, reg.identity);
+  console.log(`runtime registered runtimeId=${reg.identity.runtimeId} agentId=${config.agentId} interval=${reg.intervalSeconds}s lease=${reg.leaseSeconds}s`);
+  const loop = new HeartbeatLoop(
+    makeHeartbeatSender(config.controlUrl, reg.identity),
+    reg.lastSequence,
+    Math.max(config.intervalMs, reg.intervalSeconds * 1000),
+  );
+  let stopping = false;
+  let wake: (() => void) | null = null;
+  const stop = (): void => {
+    stopping = true;
+    loop.stop();
+    console.log('runtime stopping: heartbeats stopped');
+    if (wake) wake();
+  };
+  process.on('SIGINT', stop);
+  process.on('SIGTERM', stop);
+  while (!stopping) {
+    // eslint-disable-next-line no-await-in-loop
+    const { accepted, nextDelayMs } = await loop.tick();
+    console.log(`heartbeat seq=${loop.sequence} ${accepted ? 'accepted' : 'not accepted (control plane unreachable or rejected) — NOT online'}`);
+    // Interruptible wait: a signal stops the loop immediately instead of
+    // after the (possibly backed-off) delay.
+    // eslint-disable-next-line no-await-in-loop
+    await new Promise<void>((r) => {
+      const t = setTimeout(() => { wake = null; r(); }, nextDelayMs);
+      wake = () => { clearTimeout(t); wake = null; r(); };
+    });
+  }
+}
+
+const isEntry = process.argv[1] !== undefined && /agent-runtime\.(mts|ts|js)$/.test(process.argv[1]);
+if (isEntry) {
+  main().catch((e: Error) => {
+    console.error(e.message);
+    process.exit(1);
+  });
+}

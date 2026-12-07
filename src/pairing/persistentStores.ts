@@ -35,6 +35,8 @@ import { SqlitePermissionBackend } from './permissionsSqlite.js';
 import { SessionManager, validateSessionTtl, MIN_SESSION_TTL_SECONDS, MAX_SESSION_TTL_SECONDS } from './sessions.js';
 import { SqliteSessionBackend } from './sessionsSqlite.js';
 import { OwnerAuthorizationStore } from './ownerAuthorization.js';
+import { RuntimeRegistry } from './runtimeRegistry.js';
+import { SqliteRuntimeBackend } from './runtimeSqlite.js';
 import type { WalletRecord } from './walletStore.js';
 
 /** Environment override for the state-database file. */
@@ -68,6 +70,8 @@ export interface PersistentStores {
   sessions: SessionManager;
   /** Owner authorization independent from provider pairing. */
   ownerAuthorizations: OwnerAuthorizationStore;
+  /** Runtime registry (PR5): persistent registration + heartbeat liveness. */
+  runtimes: RuntimeRegistry;
   /** The TTL the session manager issues sessions with (validated). */
   sessionTtlSeconds: number;
   /** Close all three stores (idempotent; closes each even if another throws). */
@@ -257,6 +261,17 @@ export function createPersistentStores(stateDir: string, opts: PersistentStoresO
     pairingBackend.close();
     throw e;
   }
+  let runtimeBackend: SqliteRuntimeBackend;
+  try {
+    runtimeBackend = new SqliteRuntimeBackend(stateDbPath);
+  } catch (e) {
+    ownerAuthorizations.close();
+    sessionBackend.close();
+    permissionBackend.close();
+    pairingBackend.close();
+    throw e;
+  }
+  const runtimes = new RuntimeRegistry(runtimeBackend);
   let closed = false;
   return {
     stateDbPath,
@@ -264,6 +279,7 @@ export function createPersistentStores(stateDir: string, opts: PersistentStoresO
     permissions,
     sessions,
     ownerAuthorizations,
+    runtimes,
     sessionTtlSeconds: sessions.getTtlSeconds(),
     close(): void {
       if (closed) return;
@@ -277,7 +293,11 @@ export function createPersistentStores(stateDir: string, opts: PersistentStoresO
           try {
             sessions.close();
           } finally {
-            ownerAuthorizations.close();
+            try {
+              ownerAuthorizations.close();
+            } finally {
+              runtimes.close();
+            }
           }
         }
       }

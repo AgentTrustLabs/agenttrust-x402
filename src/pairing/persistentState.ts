@@ -42,7 +42,7 @@
 import { DatabaseSync } from 'node:sqlite';
 
 /** Current schema version. Bump when a new migration is appended. */
-export const STATE_SCHEMA_VERSION = 2;
+export const STATE_SCHEMA_VERSION = 3;
 
 /** v1 schema, exported so the migration test can build a genuine v1 file. */
 export const MIGRATION_V1 = `
@@ -204,8 +204,61 @@ CREATE TABLE IF NOT EXISTS session_events (
 CREATE INDEX IF NOT EXISTS ix_session_events_session ON session_events (session_id);
 `;
 
+/**
+ * v3 (PR5): agent runtime registry.
+ *
+ * `agent_runtimes` is the PERSISTENT liveness record for independent
+ * runtimes: one row per runtime instance, keyed by the public runtime id.
+ * Only the SHA-256 hash of the runtime credential secret is stored — the
+ * raw secret never reaches the database (the runtime holds it; the
+ * control plane verifies by hash, constant-time). Rows are never deleted:
+ * offline/revoked runtimes remain as historical evidence.
+ *
+ * `runtime_events` is the append-only, secret-free lifecycle log
+ * (registered / heartbeat / rejected / revoked / deregistered / expired).
+ * Status fields (last heartbeat, lease expiry, last sequence) are written
+ * only by authenticated heartbeats; lease expiry is computed server-side.
+ */
+const MIGRATION_V3 = `
+CREATE TABLE IF NOT EXISTS agent_runtimes (
+  runtime_id            TEXT PRIMARY KEY,
+  agent_id              TEXT NOT NULL,
+  owner_wallet_address  TEXT NOT NULL,
+  network               TEXT NOT NULL,
+  runtime_version       TEXT NOT NULL,
+  protocol_version      TEXT NOT NULL,
+  capabilities          TEXT NOT NULL,
+  secret_hash           TEXT NOT NULL,
+  status                TEXT NOT NULL CHECK (status IN ('active', 'revoked')),
+  registered_at         INTEGER NOT NULL,
+  started_at            INTEGER NOT NULL,
+  last_heartbeat_at     INTEGER,
+  lease_expires_at      INTEGER,
+  last_sequence         INTEGER,
+  last_health           TEXT CHECK (last_health IN ('ok', 'degraded', 'unhealthy')),
+  last_detail           TEXT,
+  updated_at            INTEGER NOT NULL,
+  revoked_at            INTEGER
+);
+CREATE INDEX IF NOT EXISTS ix_runtimes_agent ON agent_runtimes (agent_id);
+CREATE INDEX IF NOT EXISTS ix_runtimes_owner ON agent_runtimes (owner_wallet_address);
+
+CREATE TABLE IF NOT EXISTS runtime_events (
+  seq                   INTEGER PRIMARY KEY AUTOINCREMENT,
+  at                    INTEGER NOT NULL,
+  runtime_id            TEXT NOT NULL,
+  agent_id              TEXT NOT NULL,
+  owner_wallet_address  TEXT NOT NULL,
+  network               TEXT NOT NULL,
+  action                TEXT NOT NULL CHECK (action IN ('registered', 'heartbeat', 'rejected', 'revoked', 'deregistered', 'expired')),
+  detail                TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS ix_runtime_events_owner ON runtime_events (owner_wallet_address);
+CREATE INDEX IF NOT EXISTS ix_runtime_events_runtime ON runtime_events (runtime_id);
+`;
+
 /** Migrations in version order. Index i applies version i + 1. */
-const MIGRATIONS: string[] = [MIGRATION_V1, MIGRATION_V2];
+const MIGRATIONS: string[] = [MIGRATION_V1, MIGRATION_V2, MIGRATION_V3];
 
 /**
  * Open (or create) the state database at `path` (`:memory:` is allowed for

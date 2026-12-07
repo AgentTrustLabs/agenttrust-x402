@@ -25,6 +25,13 @@ import { AccountAddress } from '@concordium/web-sdk';
 import { PairingStore, verifyOwnership, type AgentIdentityVerification } from './pairing.js';
 import type { SessionManager, SessionRecord } from './sessions.js';
 import { createWalletChallenge } from './agenticWallet.js';
+import type { RuntimeRegistry } from './runtimeRegistry.js';
+import {
+  RUNTIME_PROTOCOL_VERSION, MAX_CAPABILITIES, MAX_CAPABILITY_LENGTH, MAX_DIAGNOSTICS_LENGTH,
+  MAX_HEARTBEAT_BODY_BYTES, MAX_REGISTER_BODY_BYTES,
+} from './runtimeRegistry.js';
+import { CredentialFailureLimiter, mintRuntimeCredential, parseRuntimeBearer } from './runtimeAuth.js';
+import { createHash as nodeCreateHash, timingSafeEqual as nodeTimingSafeEqual } from 'node:crypto';
 import { microCcdToCcd } from '../payments/x402.js';
 import { OWNER_PRIMARY_WALLET } from '../core/walletRoles.js';
 import { WalletSkills } from './walletSkills.js';
@@ -74,6 +81,35 @@ export interface PairingServerDeps {
   getAccountInfo: (address: string) => Promise<AccountInfo | null>;
   /** CIS-8004 identity + Agent Card verification. */
   verifyAgentIdentity: (agentId: string, network: string) => Promise<AgentIdentityVerification>;
+  /**
+   * Registry owner resolution for one agent (the same `agent_of`
+   * record the identity verifier checks). Optional; when absent,
+   * GET /api/agent fails closed with `discovery_unavailable`. The
+   * launcher wires it from the registry client; tests inject a
+   * fixture. It never returns a guessed owner: an unreachable
+   * registry, a missing record, or a non-active record is
+   * `{ ok: false, reason }`.
+   */
+  resolveAgentOwner?: (
+    agentId: string,
+    network: string,
+  ) => Promise<
+    | { ok: true; ownerAccount: string; agentWallet: string | null; status: string | null; metadataHashHex: string | null; agentUri: string | null }
+    | { ok: false; reason: string }
+  >;
+  /**
+   * Runtime registry (PR5). Optional: when absent, runtime endpoints fail
+   * closed with 503 runtime_unavailable and /api/agents reports no runtime
+   * evidence. The launcher wires the SQLite-backed registry.
+   */
+  runtimeRegistry?: RuntimeRegistry;
+  /**
+   * Enrolment proof for first runtime registration (PR5): a shared
+   * operator-issued token presented in X-AgentTrust-Enrolment. Compared
+   * by hash, constant-time. Absent/empty = registration disabled (503).
+   * Heartbeats never use this token — they use per-runtime credentials.
+   */
+  runtimeEnrolmentToken?: string;
   /** Permission manager. Optional; when absent, permission routes fail closed. */
   permissions?: import('./permissions.js').PermissionManager;
   /** Agentic wallet manager. Optional; when absent, wallet routes fail closed. */
@@ -1019,6 +1055,9 @@ function createApiHandler(deps: PairingServerDeps) {
 
     // ── Agentic wallet routes ──────────────────────────────────
     const wallets = deps.walletManager;
+    // PR5: runtime registry (declared early: /api/activity/recent below also
+    // reads it). Absent = no runtime evidence anywhere (fail closed).
+    const runtimeRegistry = deps.runtimeRegistry;
 
     // Wallet reads stay unauthenticated query-param reads (documented
     // limitation — do not "fix" by gating without a separate decision):
@@ -1294,6 +1333,302 @@ function createApiHandler(deps: PairingServerDeps) {
     // Only a provider-confirmed finalized transaction is a success; every
     // other outcome is reported with its own status, never as success.
     const checkout = deps.checkout;
+
+    // ── Runtime registry (PR5) ────────────────────────────────
+    // The agent runtime is a SEPARATE process. It authenticates with its own
+    // credential (per-runtime bearer, or the operator enrolment proof for the
+    // first registration) — never with an owner browser session, and never
+    // with the Agent Wallet sender key. All liveness facts below are derived
+    // server-side from persisted evidence.
+    const runtimeLimiter = new CredentialFailureLimiter();
+    const enrolmentHash = deps.runtimeEnrolmentToken && deps.runtimeEnrolmentToken.trim() !== ''
+      ? nodeCreateHash('sha256').update(deps.runtimeEnrolmentToken.trim()).digest('hex')
+      : null;
+    const checkEnrolment = (req: IncomingMessage): boolean => {
+      if (enrolmentHash === null) return false;
+      const presented = req.headers['x-agenttrust-enrolment'];
+      if (typeof presented !== 'string' || presented === '') return false;
+      const h = nodeCreateHash('sha256').update(presented).digest('hex');
+      const a = Buffer.from(h, 'hex');
+      const b = Buffer.from(enrolmentHash, 'hex');
+      return a.length === b.length && nodeTimingSafeEqual(a, b);
+    };
+    /** Agent must exist in the registry, must not be revoked, owner must match the session/record. */
+    const resolveRuntimeAgent = async (
+      agentId: string,
+    ): Promise<{ ok: true; ownerAccount: string } | { ok: false; status: number; error: string; reason?: string }> => {
+      const resolveOwner = deps.resolveAgentOwner;
+      if (!resolveOwner) return { ok: false, status: 503, error: 'registry_unavailable' };
+      let r: Awaited<ReturnType<NonNullable<PairingServerDeps['resolveAgentOwner']>>>;
+      try {
+        r = await resolveOwner(agentId, config.network);
+      } catch (e) {
+        return { ok: false, status: 502, error: 'registry_unavailable', reason: (e as Error)?.message ?? 'registry lookup failed' };
+      }
+      if (!r.ok) return { ok: false, status: 404, error: 'agent_not_found', reason: r.reason };
+      if ((r.status ?? '').toLowerCase() === 'revoked') return { ok: false, status: 403, error: 'agent_revoked' };
+      if ((r.status ?? '').toLowerCase() !== 'active') return { ok: false, status: 404, error: 'agent_not_found', reason: 'registry status is not active' };
+      return { ok: true, ownerAccount: r.ownerAccount };
+    };
+    const runtimeJson = (res: ServerResponse, status: number, body: Record<string, unknown>): void => {
+      json(res, status, body);
+    };
+
+    if (method === 'POST' && url === '/api/runtime/register') {
+      if (!runtimeRegistry) {
+        runtimeJson(res, 503, { ok: false, error: 'runtime_unavailable' });
+        return;
+      }
+      if (!checkEnrolment(req)) {
+        runtimeLimiter.recordFailure('enrolment:' + String(req.socket.remoteAddress));
+        runtimeJson(res, 401, { ok: false, error: 'invalid_enrolment' });
+        return;
+      }
+      const raw = await readBody(req).catch(() => null);
+      if (raw === null || Buffer.byteLength(raw, 'utf8') > MAX_REGISTER_BODY_BYTES) {
+        runtimeJson(res, 413, { ok: false, error: 'payload_too_large' });
+        return;
+      }
+      let body: Record<string, unknown> | null = null;
+      try {
+        const parsed = JSON.parse(raw);
+        body = parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? (parsed as Record<string, unknown>) : null;
+      } catch {
+        body = null;
+      }
+      if (!body) {
+        runtimeJson(res, 400, { ok: false, error: 'malformed_payload' });
+        return;
+      }
+      const agentId = body['agentId'];
+      const runtimeVersion = body['runtimeVersion'];
+      const protocolVersion = body['protocolVersion'];
+      const network = body['network'];
+      const capabilities = body['capabilities'];
+      const startedAt = body['startedAt'];
+      const runtimeId = body['runtimeId'];
+      if (typeof agentId !== 'string' || !/^\d+$/.test(agentId)) {
+        runtimeJson(res, 400, { ok: false, error: 'agentId_required' });
+        return;
+      }
+      if (
+        typeof runtimeVersion !== 'string' || runtimeVersion.length < 1 || runtimeVersion.length > 64 ||
+        typeof protocolVersion !== 'string' || protocolVersion !== RUNTIME_PROTOCOL_VERSION ||
+        typeof network !== 'string' || network !== config.network ||
+        !Array.isArray(capabilities) || capabilities.length > MAX_CAPABILITIES ||
+        capabilities.some((c) => typeof c !== 'string' || c.length > MAX_CAPABILITY_LENGTH) ||
+        typeof startedAt !== 'number' || !Number.isSafeInteger(startedAt) || startedAt <= 0 ||
+        (runtimeId !== undefined && (typeof runtimeId !== 'string' || !/^[A-Za-z0-9_-]{8,64}$/.test(runtimeId)))
+      ) {
+        runtimeJson(res, 400, { ok: false, error: 'invalid_registration' });
+        return;
+      }
+      const agent = await resolveRuntimeAgent(agentId);
+      if (!agent.ok) {
+        runtimeJson(res, agent.status, { ok: false, error: agent.error, ...(agent.reason !== undefined ? { reason: agent.reason } : {}) });
+        return;
+      }
+      const result = runtimeRegistry.register(
+        {
+          agentId,
+          ownerWalletAddress: agent.ownerAccount,
+          network,
+          ...(runtimeId !== undefined ? { runtimeId } : {}),
+          runtimeVersion,
+          protocolVersion,
+          capabilities: capabilities.map((c) => String(c)),
+          startedAt,
+        },
+        mintRuntimeCredential,
+      );
+      if (!result.ok) {
+        const status = result.reason === 'runtime_id_conflict' ? 409 : result.reason === 'agent_revoked' ? 403 : 400;
+        runtimeJson(res, status, { ok: false, error: result.reason });
+        return;
+      }
+      console.log(`runtime registered runtimeId=${result.record.runtimeId} agentId=${result.record.agentId} version=${result.record.runtimeVersion}`);
+      // The raw secret is returned exactly once, here. Never logged.
+      runtimeJson(res, 200, {
+        ok: true,
+        runtimeId: result.record.runtimeId,
+        agentId: result.record.agentId,
+        ownerWalletAddress: result.record.ownerWalletAddress,
+        network: result.record.network,
+        protocolVersion: result.record.protocolVersion,
+        leaseSeconds: runtimeRegistry.leaseSeconds,
+        heartbeatIntervalSeconds: runtimeRegistry.heartbeatIntervalSeconds,
+        lastSequence: result.record.lastSequence ?? 0,
+        ...(result.secret !== '' ? { credential: `${result.record.runtimeId}.${result.secret}` } : { credential: null, note: 'existing runtime id: keep your stored credential' }),
+      });
+      return;
+    }
+
+    if (method === 'POST' && url === '/api/runtime/heartbeat') {
+      if (!runtimeRegistry) {
+        runtimeJson(res, 503, { ok: false, error: 'runtime_unavailable' });
+        return;
+      }
+      const raw = await readBody(req).catch(() => null);
+      if (raw === null || Buffer.byteLength(raw, 'utf8') > MAX_HEARTBEAT_BODY_BYTES) {
+        runtimeJson(res, 413, { ok: false, error: 'payload_too_large' });
+        return;
+      }
+      const parsedCred = parseRuntimeBearer(req.headers['authorization']);
+      const limiterKey = parsedCred ? 'rt:' + parsedCred.runtimeId : 'rt:anon';
+      if (runtimeLimiter.isLimited(limiterKey)) {
+        runtimeJson(res, 429, { ok: false, error: 'rate_limited' });
+        return;
+      }
+      let body: Record<string, unknown> | null = null;
+      try {
+        const parsed = JSON.parse(raw);
+        body = parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? (parsed as Record<string, unknown>) : null;
+      } catch {
+        body = null;
+      }
+      if (!body) {
+        runtimeJson(res, 400, { ok: false, error: 'malformed_payload' });
+        return;
+      }
+      const runtimeId = body['runtimeId'];
+      const agentId = body['agentId'];
+      const sequence = body['sequence'];
+      const sentAt = body['sentAt'];
+      const health = body['health'];
+      const capabilities = body['capabilities'];
+      const detail = body['diagnostics'];
+      if (
+        typeof runtimeId !== 'string' || typeof agentId !== 'string' ||
+        typeof sequence !== 'number' || !Number.isSafeInteger(sequence) || sequence < 1 ||
+        typeof sentAt !== 'number' || !Number.isSafeInteger(sentAt) ||
+        (health !== 'ok' && health !== 'degraded' && health !== 'unhealthy') ||
+        (capabilities !== undefined && (!Array.isArray(capabilities) || capabilities.length > MAX_CAPABILITIES || capabilities.some((c) => typeof c !== 'string' || c.length > MAX_CAPABILITY_LENGTH))) ||
+        (detail !== undefined && (typeof detail !== 'string' || detail.length > MAX_DIAGNOSTICS_LENGTH))
+      ) {
+        runtimeJson(res, 400, { ok: false, error: 'invalid_heartbeat' });
+        return;
+      }
+      if (parsedCred !== null && parsedCred.runtimeId !== runtimeId) {
+        runtimeJson(res, 403, { ok: false, error: 'runtime_mismatch' });
+        return;
+      }
+      const result = runtimeRegistry.heartbeat(
+        { runtimeId, agentId, sequence, sentAt, health, ...(capabilities !== undefined ? { capabilities: capabilities as string[] } : {}), ...(detail !== undefined ? { detail: detail as string } : {}) },
+        parsedCred ? parsedCred.secret : null,
+      );
+      if (!result.ok) {
+        runtimeLimiter.recordFailure(limiterKey);
+        const status =
+          result.reason === 'malformed_credential' || result.reason === 'unknown_runtime' || result.reason === 'credential_mismatch'
+            ? 401
+            : result.reason === 'agent_mismatch' || result.reason === 'runtime_revoked'
+              ? 403
+              : result.reason === 'stale_sequence' || result.reason === 'stale_timestamp' || result.reason === 'future_timestamp'
+                ? 409
+                : 400;
+        console.log(`runtime heartbeat rejected runtimeId=${runtimeId} agentId=${agentId} reason=${result.reason}`);
+        runtimeJson(res, status, { ok: false, error: result.reason });
+        return;
+      }
+      runtimeLimiter.reset(limiterKey);
+      runtimeJson(res, 200, {
+        ok: true,
+        runtimeId,
+        agentId,
+        sequence,
+        leaseExpiresAt: result.leaseExpiresAt,
+        status: result.status,
+      });
+      return;
+    }
+
+    if (method === 'GET' && url === '/api/runtime/status') {
+      const session = requireBearerSession(req, res);
+      if (!session) return;
+      if (!runtimeRegistry) {
+        runtimeJson(res, 200, { ok: true, agentId: session.agentId, status: 'UNKNOWN', instances: [], lastHeartbeatAt: null });
+        return;
+      }
+      const q = new URL(req.url ?? '/', 'http://x').searchParams;
+      const hint = q.get('agentId');
+      if (hint !== null && hint !== '' && hint !== session.agentId) {
+        runtimeJson(res, 403, { ok: false, error: 'agent_mismatch' });
+        return;
+      }
+      const agg = runtimeRegistry.agentRuntimeStatus(session.agentId);
+      runtimeJson(res, 200, { ok: true, agentId: session.agentId, ...agg });
+      return;
+    }
+
+    if (method === 'GET' && url === '/api/runtime/instances') {
+      const session = requireBearerSession(req, res);
+      if (!session) return;
+      if (!runtimeRegistry) {
+        runtimeJson(res, 200, { ok: true, instances: [] });
+        return;
+      }
+      const q = new URL(req.url ?? '/', 'http://x').searchParams;
+      const owner = q.get('owner');
+      if (owner !== null && owner !== '' && owner !== session.walletAddress) {
+        runtimeJson(res, 403, { ok: false, error: 'owner_mismatch' });
+        return;
+      }
+      const agentHint = q.get('agentId');
+      if (agentHint !== null && agentHint !== '' && agentHint !== session.agentId) {
+        runtimeJson(res, 403, { ok: false, error: 'agent_mismatch' });
+        return;
+      }
+      const nowSec = runtimeRegistry.nowSeconds();
+      const rows = runtimeRegistry.listForOwner(session.walletAddress, session.agentId);
+      runtimeJson(res, 200, {
+        ok: true,
+        agentId: session.agentId,
+        instances: rows.map((r) => ({
+          runtimeId: r.runtimeId,
+          runtimeVersion: r.runtimeVersion,
+          protocolVersion: r.protocolVersion,
+          capabilities: r.capabilities,
+          status: runtimeRegistry.instanceStatus(r, nowSec),
+          registeredAt: r.registeredAt,
+          startedAt: r.startedAt,
+          lastHeartbeatAt: r.lastHeartbeatAt,
+          leaseExpiresAt: r.leaseExpiresAt,
+          lastSequence: r.lastSequence,
+          lastHealth: r.lastHealth,
+          lastDetail: r.lastDetail,
+          revokedAt: r.revokedAt,
+        })),
+      });
+      return;
+    }
+
+    if (method === 'POST' && url === '/api/runtime/revoke') {
+      const session = requireBearerSession(req, res);
+      if (!session) return;
+      if (!runtimeRegistry) {
+        runtimeJson(res, 503, { ok: false, error: 'runtime_unavailable' });
+        return;
+      }
+      const body = await readJson(req);
+      const runtimeId = body?.['runtimeId'];
+      if (typeof runtimeId !== 'string' || runtimeId === '') {
+        runtimeJson(res, 400, { ok: false, error: 'runtimeId_required' });
+        return;
+      }
+      const rec = runtimeRegistry.get(runtimeId);
+      // Owner-scoped: another owner's runtime is indistinguishable from unknown.
+      if (!rec || rec.ownerWalletAddress !== session.walletAddress) {
+        runtimeJson(res, 404, { ok: false, error: 'runtime_not_found' });
+        return;
+      }
+      const result = runtimeRegistry.revoke(runtimeId);
+      if (!result.ok) {
+        runtimeJson(res, 404, { ok: false, error: 'runtime_not_found' });
+        return;
+      }
+      runtimeJson(res, 200, { ok: true, runtimeId, status: 'revoked' });
+      return;
+    }
 
     if (method === 'POST' && url === '/api/x402/prepare') {
       if (!checkout) {

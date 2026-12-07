@@ -1,0 +1,93 @@
+/**
+ * Runtime service credentials (PR5).
+ *
+ * A runtime proves it may act for one agent with a bearer credential:
+ *
+ *     Authorization: Bearer <runtimeId>.<secret>
+ *
+ * - `runtimeId` is a public identifier (never a secret).
+ * - `secret` is 32 random bytes, hex. Only its SHA-256 hash is ever stored;
+ *   the raw secret is returned once at registration and is unrecoverable
+ *   from the database afterwards (same rule as pairing sessions).
+ * - Verification is constant-time against the stored hash, and the
+ *   credential is bound to (runtimeId, agentId): a valid credential for
+ *   runtime A can never be presented for agent B.
+ *
+ * This is host-agnostic: the credential travels in an HTTP header, so the
+ * same contract works over loopback today and over TLS between hosts later.
+ */
+import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
+
+/** Parse `<runtimeId>.<secret>` from an Authorization header value. */
+export function parseRuntimeBearer(header: string | undefined): { runtimeId: string; secret: string } | null {
+  if (typeof header !== 'string') return null;
+  const m = /^Bearer\s+([A-Za-z0-9_-]{8,64})\.([0-9a-f]{64})$/.exec(header.trim());
+  if (!m) return null;
+  return { runtimeId: m[1]!, secret: m[2]! };
+}
+
+export function hashRuntimeSecret(secretHex: string): string {
+  return createHash('sha256').update(Buffer.from(secretHex, 'hex')).digest('hex');
+}
+
+/** Constant-time comparison of a presented secret against the stored hash. */
+export function runtimeSecretMatches(secretHex: string, storedHashHex: string): boolean {
+  const presented = Buffer.from(hashRuntimeSecret(secretHex), 'hex');
+  let stored: Buffer;
+  try {
+    stored = Buffer.from(storedHashHex, 'hex');
+  } catch {
+    return false;
+  }
+  if (presented.length !== stored.length) return false;
+  return timingSafeEqual(presented, stored);
+}
+
+/** Mint a runtime credential. Returns the raw secret ONCE plus the id and stored hash. */
+export function mintRuntimeCredential(): { runtimeId: string; secret: string; secretHash: string } {
+  const runtimeId = 'rt_' + randomBytes(8).toString('hex');
+  const secret = randomBytes(32).toString('hex');
+  return { runtimeId, secret, secretHash: hashRuntimeSecret(secret) };
+}
+
+export type RuntimeCredentialFailure = 'malformed_credential' | 'unknown_runtime' | 'credential_mismatch' | 'runtime_revoked';
+
+/**
+ * Per-credential failure limiter: after `maxFailures` failed attempts inside
+ * `windowMs`, further attempts are refused with `rate_limited` until the
+ * window passes. In-process state is fine here: it only throttles guesses;
+ * authorization never depends on it.
+ */
+export class CredentialFailureLimiter {
+  private readonly failures = new Map<string, { count: number; firstAt: number }>();
+  constructor(
+    private readonly maxFailures = 10,
+    private readonly windowMs = 60_000,
+    private readonly now: () => number = () => Date.now(),
+  ) {}
+
+  /** True when this key is currently throttled. */
+  isLimited(key: string): boolean {
+    const entry = this.failures.get(key);
+    if (!entry) return false;
+    if (this.now() - entry.firstAt > this.windowMs) {
+      this.failures.delete(key);
+      return false;
+    }
+    return entry.count >= this.maxFailures;
+  }
+
+  recordFailure(key: string): void {
+    const entry = this.failures.get(key);
+    const now = this.now();
+    if (!entry || now - entry.firstAt > this.windowMs) {
+      this.failures.set(key, { count: 1, firstAt: now });
+      return;
+    }
+    entry.count += 1;
+  }
+
+  reset(key: string): void {
+    this.failures.delete(key);
+  }
+}
