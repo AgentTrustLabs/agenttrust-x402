@@ -402,7 +402,7 @@ test('04. recovery is shown as race-based best effort, never guaranteed', () => 
 // ── Wallet: owner vs agent ───────────────────────────────────────────────
 
 test('05. owner wallet is separated from agent wallets and never shown as signing agent payments', () => {
-  ok(html.includes('owner identity wallet'), 'owner identity wallet is named as such');
+  ok(html.includes('connected owner account'), 'owner identity wallet is named as such (connected owner account)');
   ok(html.split('never by this wallet').length - 1 >= 2, 'owner wallet does not sign agent payments — stated in the static note and the session note');
   ok(html.includes('Session Challenge Signing'), 'signing field names the session challenge, not x402');
   notOk(html.includes('x402 Signing Engine'), 'no x402 Signing Engine label remains');
