@@ -37,6 +37,8 @@ import { SqliteSessionBackend } from './sessionsSqlite.js';
 import { OwnerAuthorizationStore } from './ownerAuthorization.js';
 import { RuntimeRegistry } from './runtimeRegistry.js';
 import { SqliteRuntimeBackend } from './runtimeSqlite.js';
+import { SkillRegistry } from './skillRegistry.js';
+import { SqliteSkillRegistryBackend } from './skillSqlite.js';
 import type { WalletRecord } from './walletStore.js';
 
 /** Environment override for the state-database file. */
@@ -72,6 +74,8 @@ export interface PersistentStores {
   ownerAuthorizations: OwnerAuthorizationStore;
   /** Runtime registry (PR5): persistent registration + heartbeat liveness. */
   runtimes: RuntimeRegistry;
+  /** Skills registry: versioned manifests, lifecycle and per-agent grants. */
+  skills: SkillRegistry;
   /** The TTL the session manager issues sessions with (validated). */
   sessionTtlSeconds: number;
   /** Close all three stores (idempotent; closes each even if another throws). */
@@ -272,6 +276,18 @@ export function createPersistentStores(stateDir: string, opts: PersistentStoresO
     throw e;
   }
   const runtimes = new RuntimeRegistry(runtimeBackend);
+  let skillBackend: SqliteSkillRegistryBackend;
+  try {
+    skillBackend = new SqliteSkillRegistryBackend(stateDbPath);
+  } catch (e) {
+    runtimes.close();
+    ownerAuthorizations.close();
+    sessionBackend.close();
+    permissionBackend.close();
+    pairingBackend.close();
+    throw e;
+  }
+  const skills = new SkillRegistry(skillBackend);
   let closed = false;
   return {
     stateDbPath,
@@ -280,6 +296,7 @@ export function createPersistentStores(stateDir: string, opts: PersistentStoresO
     sessions,
     ownerAuthorizations,
     runtimes,
+    skills,
     sessionTtlSeconds: sessions.getTtlSeconds(),
     close(): void {
       if (closed) return;
@@ -296,7 +313,11 @@ export function createPersistentStores(stateDir: string, opts: PersistentStoresO
             try {
               ownerAuthorizations.close();
             } finally {
-              runtimes.close();
+              try {
+                runtimes.close();
+              } finally {
+                skills.close();
+              }
             }
           }
         }

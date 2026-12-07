@@ -114,6 +114,12 @@ test('01. runtime process executes a free task end to end; other agent untouched
   const dir = mkdtempSync(join(tmpdir(), 'runtime-exec-proc-'));
   const cp = await buildControlPlane(dir);
   const taskDb = join(dir, 'state.db');
+  const { SkillRegistry } = await import('../src/pairing/skillRegistry.js');
+  const { SqliteSkillRegistryBackend } = await import('../src/pairing/skillSqlite.js');
+  const skills = new SkillRegistry(new SqliteSkillRegistryBackend(taskDb));
+  ok(skills.register({ skillId: 'echo', name: 'Echo', description: 'echo', version: '1.0.0', compatibility: '>=1.0.0 <2.0.0', inputSchema: { kind: 'text' }, outputSchema: { kind: 'text-json' }, requiredCapabilities: [], requiredPermissions: [], executionConstraints: { network: false, writeFilesystem: false, stateDbAccess: false }, resourceLimits: { timeoutMs: 5000, maxOutputBytes: 65536, maxConcurrency: 2, maxMemoryKb: 65536 }, risk: 'low', publisher: OWNER, status: 'active' }).ok, 'echo registered');
+  ok(skills.grant({ agentId: AGENT_A, skillId: 'echo', version: '1.0.0', grantedBy: OWNER }).ok, 'echo granted to agent A');
+  skills.close();
   const tasks = new A2ATaskStore({ path: taskDb });
   tasks.create({ task: freeTask('ta', 'hello from A'), callerAgentId: '2002', providerAgentId: AGENT_A, skillId: 'echo', paymentStatus: 'not_required' });
   tasks.create({ task: freeTask('tb', 'hello from B'), callerAgentId: '2003', providerAgentId: AGENT_B, skillId: 'echo', paymentStatus: 'not_required' });

@@ -26,6 +26,7 @@ import { PairingStore, verifyOwnership, type AgentIdentityVerification } from '.
 import type { SessionManager, SessionRecord } from './sessions.js';
 import { createWalletChallenge } from './agenticWallet.js';
 import type { RuntimeRegistry } from './runtimeRegistry.js';
+import type { SkillRegistry } from './skillRegistry.js';
 import {
   RUNTIME_PROTOCOL_VERSION, MAX_CAPABILITIES, MAX_CAPABILITY_LENGTH, MAX_DIAGNOSTICS_LENGTH,
   MAX_HEARTBEAT_BODY_BYTES, MAX_REGISTER_BODY_BYTES,
@@ -110,6 +111,12 @@ export interface PairingServerDeps {
    * Heartbeats never use this token — they use per-runtime credentials.
    */
   runtimeEnrolmentToken?: string;
+  /**
+   * Skills registry. Optional: when absent, skill routes fail closed with
+   * 503 skills_unavailable and runtime execution uses the legacy in-process
+   * path. The launcher wires the SQLite-backed registry.
+   */
+  skillsRegistry?: SkillRegistry;
   /**
    * Authenticated signing boundary for runtime signing requests. When
    * wired (production: the agent wallet manager), the control plane is the
@@ -1392,6 +1399,141 @@ function createApiHandler(deps: PairingServerDeps) {
     const runtimeJson = (res: ServerResponse, status: number, body: Record<string, unknown>): void => {
       json(res, status, body);
     };
+
+    // ── Skills registry ───────────────────────────────────────
+    // Discovery is metadata only. Execution authorization is separate: a
+    // per-agent grant checked by the runtime at execution time. Lifecycle
+    // changes are restricted to the manifest publisher or the configured
+    // control-plane owner.
+    const skillLifecycleAllowed = (session: SessionRecord, publisher: string): boolean =>
+      session.walletAddress === publisher || session.walletAddress === config.ownerPrimaryAccount;
+
+    if (method === 'GET' && url === '/api/skills') {
+      if (!deps.skillsRegistry) {
+        runtimeJson(res, 503, { ok: false, error: 'skills_unavailable' });
+        return;
+      }
+      const session = requireBearerSession(req, res);
+      if (!session) return;
+      const q = new URL(req.url ?? '/', 'http://x').searchParams;
+      const status = q.get('status');
+      runtimeJson(res, 200, {
+        ok: true,
+        skills: deps.skillsRegistry.discover({
+          ...(q.get('capability') !== null ? { capability: q.get('capability')! } : {}),
+          ...(q.get('permission') !== null ? { permission: q.get('permission')! } : {}),
+          ...(q.get('version') !== null ? { version: q.get('version')! } : {}),
+          ...(status !== null ? { status: status as never } : {}),
+        }),
+      });
+      return;
+    }
+
+    if (method === 'POST' && url === '/api/skills/register') {
+      const session = requireBearerSession(req, res);
+      if (!session) return;
+      if (!deps.skillsRegistry) {
+        runtimeJson(res, 503, { ok: false, error: 'skills_unavailable' });
+        return;
+      }
+      const body = await readJson(req);
+      const manifest = body?.['manifest'];
+      if (!manifest || typeof manifest !== 'object') {
+        runtimeJson(res, 400, { ok: false, error: 'invalid_manifest', errors: ['manifest is required'] });
+        return;
+      }
+      // Publisher is stamped from the session; a body-supplied publisher is
+      // never trusted. Registration lands in `validated` (schema passed).
+      const stamped = { ...(manifest as Record<string, unknown>), publisher: session.walletAddress, status: 'validated' };
+      const r = deps.skillsRegistry.register(stamped);
+      if (!r.ok) {
+        runtimeJson(res, r.reason === 'conflict' ? 409 : 400, { ok: false, error: r.reason, ...(r.reason === 'invalid_manifest' ? { errors: r.errors } : { detail: r.detail }) });
+        return;
+      }
+      runtimeJson(res, 200, { ok: true, skillId: r.stored.manifest.skillId, version: r.stored.manifest.version, integrityHash: r.stored.integrityHash, status: r.stored.status });
+      return;
+    }
+
+    const skillLifecycle = async (target: 'active' | 'disabled' | 'revoked'): Promise<void> => {
+      const session = requireBearerSession(req, res);
+      if (session === null) return;
+      if (!deps.skillsRegistry) {
+        runtimeJson(res, 503, { ok: false, error: 'skills_unavailable' });
+        return;
+      }
+      const body = await readJson(req);
+      const skillId = body?.['skillId'];
+      const version = body?.['version'];
+      if (typeof skillId !== 'string' || typeof version !== 'string') {
+        runtimeJson(res, 400, { ok: false, error: 'skillId_and_version_required' });
+        return;
+      }
+      const loaded = deps.skillsRegistry.get(skillId, version);
+      if (!loaded.stored) {
+        runtimeJson(res, 404, { ok: false, error: 'skill_not_found' });
+        return;
+      }
+      if (!skillLifecycleAllowed(session, loaded.stored.publisher)) {
+        runtimeJson(res, 403, { ok: false, error: 'not_authorized_for_skill' });
+        return;
+      }
+      const r = deps.skillsRegistry.setStatus(skillId, version, target);
+      if (!r.ok) {
+        runtimeJson(res, 400, { ok: false, error: r.reason ?? 'invalid_transition' });
+        return;
+      }
+      runtimeJson(res, 200, { ok: true, skillId, version, status: target });
+    };
+    if (method === 'POST' && url === '/api/skills/activate') { await skillLifecycle('active'); return; }
+    if (method === 'POST' && url === '/api/skills/disable') { await skillLifecycle('disabled'); return; }
+    if (method === 'POST' && url === '/api/skills/revoke') { await skillLifecycle('revoked'); return; }
+
+    if (method === 'POST' && url === '/api/skills/grant') {
+      const session = requireBearerSession(req, res);
+      if (!session) return;
+      if (!deps.skillsRegistry) {
+        runtimeJson(res, 503, { ok: false, error: 'skills_unavailable' });
+        return;
+      }
+      const body = await readJson(req);
+      const skillId = body?.['skillId'];
+      const version = body?.['version'];
+      const agentIdHint = body?.['agentId'];
+      if (typeof skillId !== 'string' || typeof version !== 'string' || (agentIdHint !== undefined && agentIdHint !== session.agentId)) {
+        runtimeJson(res, agentIdHint !== undefined && agentIdHint !== session.agentId ? 403 : 400, { ok: false, error: agentIdHint !== undefined && agentIdHint !== session.agentId ? 'agent_mismatch' : 'skillId_and_version_required' });
+        return;
+      }
+      const r = deps.skillsRegistry.grant({ agentId: session.agentId, skillId, version, grantedBy: session.walletAddress });
+      if (!r.ok) {
+        runtimeJson(res, 404, { ok: false, error: 'skill_not_found', reason: r.reason });
+        return;
+      }
+      runtimeJson(res, 200, { ok: true, agentId: session.agentId, skillId, version });
+      return;
+    }
+
+    if (method === 'POST' && url === '/api/skills/grant/revoke') {
+      const session = requireBearerSession(req, res);
+      if (!session) return;
+      if (!deps.skillsRegistry) {
+        runtimeJson(res, 503, { ok: false, error: 'skills_unavailable' });
+        return;
+      }
+      const body = await readJson(req);
+      const skillId = body?.['skillId'];
+      const version = body?.['version'];
+      if (typeof skillId !== 'string' || typeof version !== 'string') {
+        runtimeJson(res, 400, { ok: false, error: 'skillId_and_version_required' });
+        return;
+      }
+      const r = deps.skillsRegistry.revokeGrant({ agentId: session.agentId, skillId, version });
+      if (!r.ok) {
+        runtimeJson(res, 404, { ok: false, error: 'grant_not_found' });
+        return;
+      }
+      runtimeJson(res, 200, { ok: true, agentId: session.agentId, skillId, version, status: 'revoked' });
+      return;
+    }
 
     if (method === 'POST' && url === '/api/runtime/register') {
       if (!runtimeRegistry) {

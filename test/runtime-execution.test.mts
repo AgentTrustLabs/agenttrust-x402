@@ -162,7 +162,7 @@ test('01. runtime executes a free A2A task end to end without a browser', async 
   try {
     s.tasks.create({ task: a2aTask('t1', 'hello runtime'), callerAgentId: '2002', providerAgentId: AGENT_A, skillId: 'echo', paymentStatus: 'not_required' });
     const worker = new RuntimeWorker({ agentId: AGENT_A, runtimeId: 'rt_test_a', tasks: s.tasks });
-    const done = worker.runOnce();
+    const done = await worker.runOnce();
     eq(done.length, 1, 'one task considered');
     eq(done[0].outcome, 'completed', 'completed: ' + JSON.stringify(done));
     const rec = s.tasks.get('t1')!;
@@ -181,8 +181,8 @@ test('02. two agents run isolated: each worker sees only its own tasks', async (
     s.tasks.create({ task: a2aTask('tb', 'for B'), callerAgentId: '2003', providerAgentId: AGENT_B, skillId: 'echo', paymentStatus: 'not_required' });
     const workerA = new RuntimeWorker({ agentId: AGENT_A, runtimeId: 'rt_a', tasks: s.tasks });
     const workerB = new RuntimeWorker({ agentId: AGENT_B, runtimeId: 'rt_b', tasks: s.tasks });
-    const doneA = workerA.runOnce();
-    const doneB = workerB.runOnce();
+    const doneA = await workerA.runOnce();
+    const doneB = await workerB.runOnce();
     eq(doneA.map((d) => d.taskId).join(','), 'ta', 'A executed only its task');
     eq(doneB.map((d) => d.taskId).join(','), 'tb', 'B executed only its task');
     ok(!JSON.stringify(s.tasks.get('tb')).includes('rt_a'), 'no A runtime identity on B task');
@@ -195,8 +195,8 @@ test('03. one task is executed at most once across two executors', async () => {
     s.tasks.create({ task: a2aTask('t1', 'race'), callerAgentId: '2002', providerAgentId: AGENT_A, skillId: 'echo', paymentStatus: 'not_required' });
     const w1 = new RuntimeWorker({ agentId: AGENT_A, runtimeId: 'rt_1', tasks: s.tasks });
     const w2 = new RuntimeWorker({ agentId: AGENT_A, runtimeId: 'rt_2', tasks: s.tasks });
-    const first = w1.runOnce();
-    const second = w2.runOnce();
+    const first = await w1.runOnce();
+    const second = await w2.runOnce();
     eq(first[0].outcome, 'completed', 'first executor completes');
     eq(second.length, 0, 'second executor sees no pending task (claim is atomic)');
     const events = s.tasks.events('t1');
@@ -209,7 +209,7 @@ test('04. paid tasks are never executed or settled by the runtime', async () => 
   try {
     s.tasks.create({ task: a2aTask('tp', 'paid'), callerAgentId: '2002', providerAgentId: AGENT_A, skillId: 'echo', paymentStatus: 'required' });
     const worker = new RuntimeWorker({ agentId: AGENT_A, runtimeId: 'rt_a', tasks: s.tasks });
-    const done = worker.runOnce();
+    const done = await worker.runOnce();
     eq(done[0].outcome, 'skipped', 'paid task skipped');
     eq(done[0].reason, 'payment_required_task_left_to_payment_path', 'reason names the boundary');
     const rec = s.tasks.get('tp')!;
@@ -225,7 +225,7 @@ test('05. restart recovery: a task claimed but not completed is not re-executed 
     // Simulate a crash after claim: the row is WORKING with no completion.
     s.tasks.updateIf('t1', { taskState: 'TASK_STATE_WORKING', detail: 'claimed by runtime rt_crashed' }, { taskState: 'TASK_STATE_SUBMITTED' });
     const worker = new RuntimeWorker({ agentId: AGENT_A, runtimeId: 'rt_new', tasks: s.tasks });
-    const done = worker.runOnce();
+    const done = await worker.runOnce();
     eq(done.length, 0, 'a WORKING task is not picked up again (no double execution)');
     eq(s.tasks.get('t1')!.taskState, 'TASK_STATE_WORKING', 'state preserved for reconciliation');
   } finally { await s.close(); }

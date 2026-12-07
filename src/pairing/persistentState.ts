@@ -42,7 +42,7 @@
 import { DatabaseSync } from 'node:sqlite';
 
 /** Current schema version. Bump when a new migration is appended. */
-export const STATE_SCHEMA_VERSION = 3;
+export const STATE_SCHEMA_VERSION = 4;
 
 /** v1 schema, exported so the migration test can build a genuine v1 file. */
 export const MIGRATION_V1 = `
@@ -257,8 +257,46 @@ CREATE INDEX IF NOT EXISTS ix_runtime_events_owner ON runtime_events (owner_wall
 CREATE INDEX IF NOT EXISTS ix_runtime_events_runtime ON runtime_events (runtime_id);
 `;
 
+/**
+ * v4: skills registry.
+ *
+ * `skill_manifests` holds one row per (skill_id, version): the canonical
+ * manifest JSON, its SHA-256 integrity hash, lifecycle status, and the
+ * publisher account. `skill_grants` binds an agent to an exact skill
+ * version: runtime execution checks a live grant immediately before every
+ * run, so revocation takes effect on the next execution. Neither table is
+ * ever deleted from; lifecycle/grant changes are status flips.
+ */
+const MIGRATION_V4 = `
+CREATE TABLE IF NOT EXISTS skill_manifests (
+  skill_id        TEXT NOT NULL,
+  version         TEXT NOT NULL,
+  manifest_json   TEXT NOT NULL,
+  integrity_hash  TEXT NOT NULL,
+  status          TEXT NOT NULL CHECK (status IN ('draft', 'validated', 'active', 'disabled', 'revoked')),
+  publisher       TEXT NOT NULL,
+  created_at      INTEGER NOT NULL,
+  updated_at      INTEGER NOT NULL,
+  PRIMARY KEY (skill_id, version)
+);
+CREATE INDEX IF NOT EXISTS ix_skill_manifests_status ON skill_manifests (status);
+
+CREATE TABLE IF NOT EXISTS skill_grants (
+  agent_id        TEXT NOT NULL,
+  skill_id        TEXT NOT NULL,
+  version         TEXT NOT NULL,
+  granted_by      TEXT NOT NULL,
+  status          TEXT NOT NULL CHECK (status IN ('active', 'revoked')),
+  created_at      INTEGER NOT NULL,
+  updated_at      INTEGER NOT NULL,
+  revoked_at      INTEGER,
+  PRIMARY KEY (agent_id, skill_id, version)
+);
+CREATE INDEX IF NOT EXISTS ix_skill_grants_agent ON skill_grants (agent_id);
+`;
+
 /** Migrations in version order. Index i applies version i + 1. */
-const MIGRATIONS: string[] = [MIGRATION_V1, MIGRATION_V2, MIGRATION_V3];
+const MIGRATIONS: string[] = [MIGRATION_V1, MIGRATION_V2, MIGRATION_V3, MIGRATION_V4];
 
 /**
  * Open (or create) the state database at `path` (`:memory:` is allowed for

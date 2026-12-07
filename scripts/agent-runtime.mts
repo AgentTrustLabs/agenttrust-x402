@@ -27,6 +27,9 @@ import { chmodSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { A2ATaskStore } from '../src/a2a/taskStore.js';
 import { RuntimeWorker } from '../src/pairing/runtimeWorker.js';
+import { SkillRegistry } from '../src/pairing/skillRegistry.js';
+import { SqliteSkillRegistryBackend } from '../src/pairing/skillSqlite.js';
+import { SkillSandbox } from '../src/pairing/skillSandbox.js';
 
 export const RUNTIME_VERSION = '0.1.0';
 export const PROTOCOL_VERSION = '1';
@@ -324,13 +327,21 @@ async function main(): Promise<void> {
   // from the durable store. The heartbeat below is independent of it.
   const taskStore = config.taskDbPath !== null ? new A2ATaskStore({ path: config.taskDbPath }) : null;
   const worker = taskStore !== null
-    ? new RuntimeWorker({ agentId: config.agentId, runtimeId: reg.identity.runtimeId, tasks: taskStore })
+    ? new RuntimeWorker({
+        agentId: config.agentId,
+        runtimeId: reg.identity.runtimeId,
+        tasks: taskStore,
+        // The skills registry lives in the same state DB: manifests and the
+        // agent's grants are read fresh on every execution.
+        skills: new SkillRegistry(new SqliteSkillRegistryBackend(config.taskDbPath!)),
+        sandbox: new SkillSandbox(),
+      })
     : null;
   if (worker !== null) console.log(`runtime executing free A2A tasks for agent ${config.agentId} from ${config.taskDbPath}`);
   while (!stopping) {
     if (worker !== null && !stopping) {
       try {
-        for (const done of worker.runOnce()) {
+        for (const done of await worker.runOnce()) {
           console.log(`task ${done.taskId} skill=${done.skillId} outcome=${done.outcome}${done.reason ? ' reason=' + done.reason : ''}`);
         }
       } catch (e) {

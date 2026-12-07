@@ -399,6 +399,24 @@ async function main(): Promise<void> {
       return { agents: [record] };
     },
   });
+  // The configured owner for the default agent: the operator-supplied
+  // env value, or nothing — never a static default. An empty value
+  // reports null in /api/config (fail closed) instead of naming
+  // another account as the owner.
+  const configuredOwner = (process.env.AGENTTRUST_OWNER_PRIMARY_ACCOUNT ?? '').trim();
+
+// Skills registry seeding (idempotent): built-in manifests are registered once,
+  // and the deployment's local agent is granted the built-ins it may execute.
+  // This is a bootstrap of the local deployment, not an authorization shortcut:
+  // execution still re-checks the live grant on every run.
+  {
+    const { ensureBuiltinSkills, BUILTIN_SKILL_MANIFESTS } = await import('../src/pairing/skillRegistry.js');
+    ensureBuiltinSkills(stores.skills);
+    for (const m of BUILTIN_SKILL_MANIFESTS) {
+      stores.skills.setStatus(m.skillId, m.version, 'active');
+      stores.skills.grant({ agentId: DEFAULT_AGENT_ID, skillId: m.skillId, version: m.version, grantedBy: configuredOwner || 'deployment-bootstrap' });
+    }
+  }
 
   const handler = createPairingHandler(
     {
@@ -413,6 +431,7 @@ async function main(): Promise<void> {
       // first runtime registration. The proof is env-only (never argv) and
       // is compared by hash; heartbeats use per-runtime credentials.
       runtimeRegistry: stores.runtimes,
+      skillsRegistry: stores.skills,
       // The authenticated signing boundary: the control plane's wallet
       // manager is the only holder of signing keys (vault-gated). The
       // runtime credential above authorizes the request; the manager
