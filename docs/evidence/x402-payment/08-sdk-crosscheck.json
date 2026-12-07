@@ -10,7 +10,7 @@
   },
   "parsePrice": {
     "sdkAsset": "CCD",
-    "sdkAmount": "250000"
+    "sdkAmount": "1"
   },
   "agrees": true
 }

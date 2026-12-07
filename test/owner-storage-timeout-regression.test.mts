@@ -87,6 +87,16 @@ const ppidOf = (pid: number): number => {
   }
 };
 
+// Orphans on this host reparent to PID 1 OR to the user-session systemd
+// subreaper (user@1001's manager), depending on session ancestry. Both are
+// external reapers outside the test tree; accepting either does not weaken
+// the alive / not-in-tree / not-signalled checks that consume the predicate.
+const commOf = (pid: number): string => {
+  try { return readFileSync(`/proc/${pid}/comm`, 'utf8').trim(); } catch { return ''; }
+};
+const isExternalReaper = (ppid: number): boolean => ppid === 1 || commOf(ppid) === 'systemd';
+
+
 /** PGID of a PID from /proc/<pid>/stat (read-only observation). */
 const pgidOf = (pid: number): number => {
   try {
@@ -478,7 +488,7 @@ const probeTimeoutStop = async (proc: ReturnType<typeof spawn>, marker: string):
     await sleep(800); // intermediate bash exits; decoy reparents to init
     const decoyPid = scanPidByCmdlinePrefix(`${MARKER}-DECOY-${marker}`);
     const snapBefore = snapshotTree(chainPid);
-    check('04a. same-group decoy exists, reparented to init (PPID 1)', decoyPid > 0 && ppidOf(decoyPid) === 1 && isAlive(decoyPid), `decoy pid=${decoyPid} ppid=${decoyPid > 0 ? ppidOf(decoyPid) : -1}`);
+    check('04a. same-group decoy exists, reparented to an external reaper (PPID 1 or user systemd subreaper)', decoyPid > 0 && isExternalReaper(ppidOf(decoyPid)) && isAlive(decoyPid), `decoy pid=${decoyPid} ppid=${decoyPid > 0 ? ppidOf(decoyPid) : -1}`);
     check('04b. decoy shares the chain process group (PGID == chain PGID)', decoyPid > 0 && pgidOf(decoyPid) === pgidOf(chainPid), `decoy pgid=${decoyPid > 0 ? pgidOf(decoyPid) : -1} chain pgid=${pgidOf(chainPid)}`);
     check('04c. decoy is NOT a snapshot descendant (not in the helper tree)', decoyPid > 0 && !snapBefore.has(decoyPid), `decoy pid=${decoyPid} snapshot-size=${snapBefore.size}`);
     check('04d. leaf alive before stop', leafPid > 0 && isAlive(leafPid), `leaf pid=${leafPid}`);
@@ -611,7 +621,7 @@ const probeTimeoutStop = async (proc: ReturnType<typeof spawn>, marker: string):
     await sleep(1500);
     check('08c. CONTROL: handle dies on wrapper-only SIGTERM (the misleading old verdict)', chain.exitCode !== null || chain.signalCode !== null, `exitCode=${chain.exitCode} signalCode=${chain.signalCode}`);
     check('08d. CONTROL: leaf is STILL ALIVE after wrapper-only SIGTERM (the old leak)', leafPid > 0 && isAlive(leafPid), `leaf pid=${leafPid} — this is the bug the fix removes`);
-    check('08e. CONTROL: leaf still holds its identity (same cmdline, reparented to the surviving tsx or init)', leafPid > 0 && (ppidOf(leafPid) === 1 || snapBefore.has(ppidOf(leafPid))) && cmdlineOf(leafPid).includes(marker), `leaf ppid=${leafPid > 0 ? ppidOf(leafPid) : -1} (tsx survives too, so the leaf reparents to it, not to 1)`);
+    check('08e. CONTROL: leaf still holds its identity (same cmdline, reparented to the surviving tsx or init)', leafPid > 0 && (isExternalReaper(ppidOf(leafPid)) || snapBefore.has(ppidOf(leafPid))) && cmdlineOf(leafPid).includes(marker), `leaf ppid=${leafPid > 0 ? ppidOf(leafPid) : -1} (tsx survives too, so the leaf reparents to it, not to 1)`);
     // Cleanup: exact PIDs recorded pre-kill, deepest first.
     await killExact([...snapBefore.keys()]);
     check('08f. control chain cleaned up by its own exact PIDs', [...snapBefore.keys()].every((p) => !isAlive(p)), `pids=${[...snapBefore.keys()].join(',')}`);
