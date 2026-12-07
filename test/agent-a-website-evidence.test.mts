@@ -149,6 +149,7 @@ const pageSession = new CapabilityFreeSession({
     extractFunctionSource('liveTxTableSignature'),
     extractFunctionSource('readinessStateLabel'),
     extractFunctionSource('readinessDetailHtml'),
+    extractFunctionSource('fundedEvidence'),
     extractFunctionSource('confirmedAccountAddress'),
     extractFunctionSource('provisioningHtml'),
     extractFunctionSource('recoveryGuaranteeHtml'),
@@ -167,7 +168,7 @@ const pageSession = new CapabilityFreeSession({
     'walletReadinessHtml', 'escapeHtml', 'formatMicroCcd', 'ccdscanTxUrl',
   ],
   data: { TESTNET_NETWORK_LABELS, READINESS_MISSING_PLAIN },
-  free: ['apiJsonTimeout', 'liveTxDetailCache'],
+  free: ['apiJsonTimeout', 'liveTxDetailCache', 'fundedEvidence'],
   controls: ['__resetApiCounters'],
 });
 
