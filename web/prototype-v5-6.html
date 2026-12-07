@@ -6502,17 +6502,33 @@
     }
 
     // GET /api/wallets?owner=<owner address> — the owner's agent wallets.
-    // Authenticated: the session bearer credential is sent by
-    // walletApiJson, but the server does not gate this route on the
-    // session (it answers unauthenticated reads too); a non-200 here
-    // is a server-side refusal, not proof a session expired.
+    // Session-free: the server does not gate this route on the session
+    // (it answers unauthenticated reads too); a non-200 here is a
+    // server-side refusal, not proof a session expired.
+    // GET /api/agents (PR3) — the ONE owner-scoped agent view. Identity
+    // (agent id), status channels and the selected agent come from the
+    // server aggregation; this page never derives its own ACTIVE flag.
+    // The wallet records are joined client-side from the owner-scoped
+    // wallet list so the existing card renderer keeps its full record.
+    let lastAgentAggregation = null;
     async function fetchOwnerWallets() {
       const owner = ownerIdentity();
       if (!owner) throw new Error('wallet_not_connected');
+      const agg = await walletApiJson('/api/agents', undefined, 15000);
+      if (agg.status !== 200) throw new Error('agents_http_' + agg.status + (agg.body && agg.body.error ? ': ' + agg.body.error : ''));
+      if (!agg.body || agg.body.ok !== true || !Array.isArray(agg.body.agents)) throw new Error('agents_malformed');
+      lastAgentAggregation = agg.body;
       const { status, body } = await walletApiJson('/api/wallets?owner=' + encodeURIComponent(owner.account), undefined, 10000);
       if (status !== 200) throw new Error('wallets_http_' + status + (body && body.error ? ': ' + body.error : ''));
       if (!body || body.ok !== true || !Array.isArray(body.wallets)) throw new Error('wallets_malformed');
-      return body.wallets;
+      // Join the unified status onto each wallet record (by agent id). A
+      // wallet whose agent has no aggregation row keeps status undefined
+      // → the renderer shows an explicit unknown, never ACTIVE.
+      const byAgent = new Map((agg.body.agents || []).map(a => [String(a.agentId), a]));
+      return body.wallets.map(w => {
+        const a = byAgent.get(String(w.agentId));
+        return a ? Object.assign({}, w, { unifiedStatus: a.status }) : Object.assign({}, w, { unifiedStatus: null });
+      });
     }
 
     // GET /api/config — network + default agent id. Cached for the session.
@@ -8863,7 +8879,7 @@
         if (!services.length) {
           /* State 2: AVAILABLE — EMPTY (HTTP 200 with 0 services) */
           if (panelEl) panelEl.setAttribute('data-registry-state', 'empty');
-          if (badgeSlotEl) badgeSlotEl.innerHTML = '<span class="badge-inconclusive">API ONLINE · 0 RESULTS</span>';
+          if (badgeSlotEl) badgeSlotEl.innerHTML = '<span class="badge-inconclusive"><svg class="at-status-ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M22 12h-6l-2 3h-4l-2-3H2"/><path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"/></svg>API RESPONDED · 0 RESULTS</span>';
           if (discoverBadgeEl) { discoverBadgeEl.textContent = 'EMPTY'; discoverBadgeEl.className = 'badge-inconclusive'; }
           if (providersH1BadgeEl) { providersH1BadgeEl.textContent = 'EMPTY'; providersH1BadgeEl.className = 'badge-inconclusive'; }
           listEl.innerHTML = `
