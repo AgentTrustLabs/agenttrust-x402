@@ -28,6 +28,8 @@ import { createWalletChallenge } from './agenticWallet.js';
 import { deriveProvisioningState, type ProvisioningStore } from './agentProvisioning.js';
 import { evaluateWalletLifecycle, type WalletLifecycleEvaluation } from './walletLifecycleStatus.js';
 import { validateCard } from '../verify/crossAgent.js';
+import { createHash, randomBytes } from 'node:crypto';
+import { MAINNET, TESTNET } from '../core/types.js';
 import { microCcdToCcd } from '../payments/x402.js';
 import { OWNER_PRIMARY_WALLET, agreedPayToProblem, isSameAccount } from '../core/walletRoles.js';
 import { WalletSkills } from './walletSkills.js';
@@ -55,6 +57,12 @@ export interface PairingServerConfig {
    * authorization always uses the pairing record's wallet address.
    */
   ownerPrimaryAccount?: string;
+  /**
+   * Provisioning authorizer (registry owner) for the configured
+   * agent. The wiring layer supplies it; when absent the value is
+   * unresolved (null in /api/config) rather than a static default.
+   */
+  provisioningAuthorizer?: string;
 }
 
 /** Provisioning challenges issued by the wallet routes (short-lived, single-use). */
@@ -78,6 +86,44 @@ export interface PairingServerDeps {
   getAccountInfo: (address: string) => Promise<AccountInfo | null>;
   /** CIS-8004 identity + Agent Card verification. */
   verifyAgentIdentity: (agentId: string, network: string) => Promise<AgentIdentityVerification>;
+  /**
+   * Resolve the provisioning authorizer (registry owner) for one
+   * agent token id. The production launcher wires the registry
+   * resolver; when absent, GET /api/config answers a non-default
+   * `agentId` with a null authorizer (fail closed) instead of
+   * reporting the default agent's authorizer for another token.
+   */
+  resolveProvisioningAuthorizer?: (agentId: string) => Promise<string | null>;
+  /**
+   * CIS-8004 Agent Card builder (the registry MCP `build_agent_card`
+   * tool). Optional: when absent, POST /api/agents/prepareRegister fails
+   * closed with `registry_mcp_unavailable` instead of building a local
+   * approximation of the canonical bytes. The launcher wires it from the
+   * registry MCP client. Prepare-only: never submits anything.
+   */
+  buildRegistryCard?: (args: {
+    name: string;
+    description: string;
+    agentUri: string;
+    ownerAccount: string;
+    skills: Array<{ id: string; name: string; description: string }>;
+  }) => Promise<{ agent_card_json: string; metadata_hash_hex: string; agent_uri: string }>;
+  /**
+   * CIS-8004 register payload builder (the registry MCP `build_register`
+   * tool). Optional: when absent, prepare fails closed. Prepare-only.
+   */
+  buildRegistryRegister?: (args: {
+    sender: string;
+    agentUri: string;
+    metadataHashHex: string;
+  }) => Promise<{
+    network: string;
+    contract_address: { index: number; subindex: number };
+    receive_name: string;
+    parameter_hex: string;
+    suggested_energy: number;
+    sender: string;
+  }>;
   /** Permission manager. Optional; when absent, permission routes fail closed. */
   permissions?: import('./permissions.js').PermissionManager;
   /** Agentic wallet manager. Optional; when absent, wallet routes fail closed. */
@@ -460,11 +506,28 @@ function createApiHandler(deps: PairingServerDeps) {
     const method = req.method ?? 'GET';
 
     if (method === 'GET' && url === '/api/config') {
+      // Per-agent resolution: a caller asking for another token gets
+      // that token's registry owner as the authorizer (and owner),
+      // never the default agent's. Without a resolver, or when the
+      // resolution fails, the answer is null for that agent — fail
+      // closed, never the wrong agent's authorizer.
+      const query = new URL(req.url ?? '/', 'http://x').searchParams;
+      const requestedAgent = query.get('agentId');
+      let ownerPrimaryAccount = config.ownerPrimaryAccount ?? null;
+      let provisioningAuthorizer = config.provisioningAuthorizer ?? null;
+      if (requestedAgent !== null && requestedAgent !== config.defaultAgentId) {
+        const resolved = deps.resolveProvisioningAuthorizer
+          ? await deps.resolveProvisioningAuthorizer(requestedAgent).catch(() => null)
+          : null;
+        ownerPrimaryAccount = resolved;
+        provisioningAuthorizer = resolved;
+      }
       json(res, 200, {
         ok: true,
         network: config.network,
         defaultAgentId: config.defaultAgentId,
-        ownerPrimaryAccount: config.ownerPrimaryAccount ?? OWNER_PRIMARY_WALLET,
+        ownerPrimaryAccount,
+        provisioningAuthorizer,
         nodeConfigured: true,
         registryConfigured: true,
       });
@@ -1907,6 +1970,226 @@ function createApiHandler(deps: PairingServerDeps) {
     // Only a provider-confirmed finalized transaction is a success; every
     // other outcome is reported with its own status, never as success.
     const checkout = deps.checkout;
+
+    // ── Agent creation prepare (PR4, prepare-only) ─────────────
+    // Modes are operations, not one button:
+    //   register_new  build a CIS-8004 register payload for owner review
+    //   connect       verify an already-registered token (registry + card)
+    //   external      verify a discovered card without claiming ownership
+    // Nothing here signs, broadcasts, provisions a wallet, or funds
+    // anything; every response says so. Owner identity comes from the
+    // bearer session, never from the body.
+    const agentPrepareStore = new Map<string, { operationId: string; mode: string; sessionKey: string; expiresAt: number; consumed: boolean; payload: Record<string, unknown> }>();
+    const agentPrepareKey = (session: SessionRecord): string =>
+      `${session.walletAddress}|${session.agentId}|${session.network}|${session.pairingId}`;
+    const pruneAgentPreparations = (): void => {
+      const nowSec = Math.floor(Date.now() / 1000);
+      for (const [k, v] of agentPrepareStore) if (v.expiresAt < nowSec) agentPrepareStore.delete(k);
+    };
+
+    if (method === 'POST' && url === '/api/agents/prepareRegister') {
+      const session = requireBearerSession(req, res);
+      if (!session) return;
+      const body = await readJson(req);
+      const mode = body?.['mode'];
+      if (mode !== 'register_new' && mode !== 'connect' && mode !== 'external') {
+        json(res, 400, { ok: false, error: 'invalid_mode', detail: 'mode must be register_new, connect, or external' });
+        return;
+      }
+      pruneAgentPreparations();
+
+      // ── connect / external: explicit token, verified evidence ──
+      if (mode === 'connect' || mode === 'external') {
+        const tokenIdRaw = body?.['tokenId'];
+        if (typeof tokenIdRaw !== 'string' || !/^[1-9]\d*$/.test(tokenIdRaw)) {
+          json(res, 400, { ok: false, error: 'invalid_token_id', detail: 'an explicit numeric tokenId is required' });
+          return;
+        }
+        const tokenId = Number(tokenIdRaw);
+        if (!Number.isSafeInteger(tokenId) || tokenId < 1 || tokenId > 0xffffffff) {
+          json(res, 400, { ok: false, error: 'invalid_token_id' });
+          return;
+        }
+        if (!deps.resolveAgentOwner) {
+          json(res, 503, { ok: false, error: 'discovery_unavailable' });
+          return;
+        }
+        let resolution: Awaited<ReturnType<NonNullable<PairingServerDeps['resolveAgentOwner']>>>;
+        try {
+          resolution = await deps.resolveAgentOwner(tokenIdRaw, config.network);
+        } catch (e) {
+          json(res, 502, { ok: false, error: 'registry_unavailable', reason: (e as Error)?.message ?? 'registry lookup failed' });
+          return;
+        }
+        if (!resolution.ok) {
+          json(res, 502, { ok: false, error: 'registry_unavailable', reason: resolution.reason });
+          return;
+        }
+        // Card bytes: fetched only when a fetcher is wired; the hash is
+        // checked against the registry metadata hash when both exist.
+        let cardCheck: { ok: boolean; errors: string[] } | null = null;
+        let cardHashMatches: boolean | null = null;
+        if (deps.fetchRegisteredCard && resolution.agentUri) {
+          const fetched = await deps.fetchRegisteredCard(resolution.agentUri);
+          if (!fetched.ok) {
+            cardCheck = { ok: false, errors: [`card fetch failed: ${fetched.reason}`] };
+          } else {
+            const bytes = new TextEncoder().encode(fetched.rawText);
+            const check = validateCard(bytes);
+            cardCheck = { ok: check.ok, errors: check.errors };
+            if (resolution.metadataHashHex) {
+              const digest = createHash('sha256').update(bytes).digest('hex');
+              cardHashMatches = digest.toLowerCase() === resolution.metadataHashHex.toLowerCase().replace(/^0x/, '');
+            }
+          }
+        } else if (resolution.agentUri) {
+          cardCheck = { ok: false, errors: ['card fetch not configured with this server'] };
+        }
+        const isOwner = resolution.ownerAccount === session.walletAddress;
+        const operationId = randomBytes(16).toString('hex');
+        const expiresAt = Math.floor(Date.now() / 1000) + 600;
+        const payload: Record<string, unknown> = {
+          ok: true,
+          mode,
+          stage: 'prepared',
+          signed: false,
+          broadcast: false,
+          tokenId: tokenIdRaw,
+          network: config.network,
+          registry: {
+            ownerAccount: resolution.ownerAccount,
+            agentWallet: resolution.agentWallet,
+            status: resolution.status,
+            metadataHashHex: resolution.metadataHashHex,
+            agentUri: resolution.agentUri,
+          },
+          card: cardCheck ? { valid: cardCheck.ok, errors: cardCheck.errors, hashMatches: cardHashMatches } : null,
+          ownership: mode === 'external' ? 'not_claimed' : isOwner ? 'session_owner' : 'not_session_owner',
+          nextStep: mode === 'external'
+            ? 'Discovery only. Pairing/ownership requires the external owner authorization flow; no AgentTrust wallet was created.'
+            : isOwner
+              ? 'This token belongs to the session owner. Connecting provisions/pairs through the existing signed flows; registration is already done on-chain.'
+              : 'This token belongs to another owner. Pairing requires that owner to authorize; discovery alone claims nothing.',
+          operationId,
+          expiresAt,
+          summary: `Token #${tokenIdRaw} on ${config.network}: registry owner ${resolution.ownerAccount}, status ${resolution.status ?? 'unknown'}.`,
+        };
+        agentPrepareStore.set(operationId, { operationId, mode, sessionKey: agentPrepareKey(session), expiresAt, consumed: false, payload });
+        json(res, 200, payload);
+        return;
+      }
+
+      // ── register_new: build the exact CIS-8004 payload ──
+      // Body supplies metadata only. Owner/sender/network come from the
+      // session + server config; any body-supplied owner or sender is ignored.
+      const name = body?.['name'];
+      const description = body?.['description'];
+      const agentUri = body?.['agentUri'];
+      const skillsRaw = body?.['skills'];
+      const networkHint = body?.['network'];
+      if (
+        typeof name !== 'string' || name.trim() === '' || name.length > 200 ||
+        typeof description !== 'string' || description.length > 2000 ||
+        typeof agentUri !== 'string' || agentUri.length === 0 || agentUri.length > 1024 ||
+        !Array.isArray(skillsRaw) || skillsRaw.length === 0 || skillsRaw.length > 50 ||
+        skillsRaw.some((sk) => !sk || typeof sk !== 'object' || typeof (sk as Record<string, unknown>)['id'] !== 'string' || typeof (sk as Record<string, unknown>)['name'] !== 'string')
+      ) {
+        json(res, 400, { ok: false, error: 'invalid_metadata', detail: 'name (1-200 chars), description, agentUri, and skills [{id,name}] are required' });
+        return;
+      }
+      let parsedUri: URL;
+      try {
+        parsedUri = new URL(agentUri);
+      } catch {
+        json(res, 400, { ok: false, error: 'invalid_metadata', detail: 'agentUri is not a valid URL' });
+        return;
+      }
+      if (parsedUri.protocol !== 'https:' && parsedUri.protocol !== 'http:') {
+        json(res, 400, { ok: false, error: 'invalid_metadata', detail: 'agentUri must be http(s)' });
+        return;
+      }
+      if (networkHint !== undefined && networkHint !== config.network) {
+        json(res, 400, { ok: false, error: 'network_mismatch', detail: `server network is ${config.network}` });
+        return;
+      }
+      const networkConst = config.network === MAINNET.caip2 ? MAINNET : config.network === TESTNET.caip2 ? TESTNET : null;
+      if (!networkConst) {
+        json(res, 400, { ok: false, error: 'network_mismatch', detail: `unsupported network ${config.network}` });
+        return;
+      }
+      if (!deps.buildRegistryCard || !deps.buildRegistryRegister) {
+        json(res, 503, { ok: false, error: 'registry_mcp_unavailable', detail: 'registry card/register builders are not wired on this server' });
+        return;
+      }
+      const skills = (skillsRaw as Array<Record<string, unknown>>).map((sk) => ({
+        id: String(sk['id']),
+        name: String(sk['name']),
+        description: typeof sk['description'] === 'string' ? sk['description'] : '',
+      }));
+      const ownerAccount = session.walletAddress;
+      let builtCard: { agent_card_json: string; metadata_hash_hex: string; agent_uri: string };
+      let registerPayload: { network: string; contract_address: { index: number; subindex: number }; receive_name: string; parameter_hex: string; suggested_energy: number; sender: string };
+      try {
+        builtCard = await deps.buildRegistryCard({ name: name.trim(), description, agentUri, ownerAccount, skills });
+        registerPayload = await deps.buildRegistryRegister({ sender: ownerAccount, agentUri: builtCard.agent_uri, metadataHashHex: builtCard.metadata_hash_hex });
+      } catch (e) {
+        json(res, 502, { ok: false, error: 'registry_mcp_unavailable', reason: (e as Error)?.message ?? 'registry builder failed' });
+        return;
+      }
+      // Contract/network assertions: the payload must name THIS network's
+      // CIS-8004 contract and entrypoint, from THIS owner. Anything else is
+      // a mismatch — never silently retargeted.
+      const expectedIndex = Number(networkConst.cis8004.index);
+      if (
+        registerPayload.contract_address?.index !== expectedIndex ||
+        registerPayload.contract_address?.subindex !== 0 ||
+        registerPayload.receive_name !== 'CIS-8004.register' ||
+        registerPayload.network !== config.network ||
+        registerPayload.sender !== ownerAccount
+      ) {
+        json(res, 502, {
+          ok: false,
+          error: 'network_mismatch',
+          detail: `registry payload does not match ${config.network} CIS-8004.register for the session owner`,
+        });
+        return;
+      }
+      const cardBytes = new TextEncoder().encode(builtCard.agent_card_json);
+      const metadataHashHex = createHash('sha256').update(cardBytes).digest('hex');
+      if (metadataHashHex !== builtCard.metadata_hash_hex.toLowerCase().replace(/^0x/, '')) {
+        json(res, 502, { ok: false, error: 'metadata_hash_mismatch', detail: 'built card bytes do not hash to the registry metadata hash' });
+        return;
+      }
+      const operationId = randomBytes(16).toString('hex');
+      const expiresAt = Math.floor(Date.now() / 1000) + 600;
+      const payload: Record<string, unknown> = {
+        ok: true,
+        mode: 'register_new',
+        stage: 'prepared',
+        signed: false,
+        broadcast: false,
+        network: config.network,
+        ownerAccount,
+        agentUri: builtCard.agent_uri,
+        metadataHashHex,
+        cardBytes: builtCard.agent_card_json,
+        contract: { index: registerPayload.contract_address.index, subindex: registerPayload.contract_address.subindex, entrypoint: registerPayload.receive_name },
+        parameterHex: registerPayload.parameter_hex,
+        suggestedEnergy: registerPayload.suggested_energy,
+        amountMicroCcd: '0',
+        operationId,
+        expiresAt,
+        authorization: {
+          required: true,
+          description: 'The owner must sign the CIS-8004 register transaction in the Concordium Browser Wallet. This preparation is UNSIGNED and UNBROADCAST; signing happens only in a later, separately approved step.',
+          sender: ownerAccount,
+        },
+        summary: `Prepared (unsigned) CIS-8004 register for ${config.network}: contract ${registerPayload.contract_address.index}.0 ${registerPayload.receive_name}, energy ${registerPayload.suggested_energy}, metadata ${metadataHashHex.slice(0, 12)}….`,
+      };
+      agentPrepareStore.set(operationId, { operationId, mode, sessionKey: agentPrepareKey(session), expiresAt, consumed: false, payload });
+      json(res, 200, payload);
+      return;
+    }
 
     if (method === 'POST' && url === '/api/x402/prepare') {
       if (!checkout) {

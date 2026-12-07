@@ -114,7 +114,8 @@ import { extname, dirname, join, normalize } from 'node:path';
 import { TESTNET } from '../src/core/types.js';
 import { createPersistentStores, resolveStateDbPath } from '../src/pairing/persistentStores.js';
 import { TESTNET_GENESIS_HASH, WalletSession } from '../src/pairing/walletSession.js';
-import { createAgentIdentityVerifier } from '../src/pairing/agentTrust.js';
+import { createAgentIdentityVerifier, resolveRegistryOwner } from '../src/pairing/agentTrust.js';
+import { fetchCardBytes } from '../src/verify/crossAgent.js';
 import { AgenticWalletManager } from '../src/pairing/agenticWallet.js';
 import { WalletStore } from '../src/pairing/walletStore.js';
 import { VaultKeyStore } from '../src/pairing/embeddedVault.js';
@@ -421,6 +422,32 @@ async function main(): Promise<void> {
       config: { network: NETWORK, defaultAgentId: DEFAULT_AGENT_ID, host: HOST, port: PORT, genesisHash: TESTNET_GENESIS_HASH, ownerPrimaryAccount: (process.env.AGENTTRUST_OWNER_PRIMARY_ACCOUNT ?? '').trim() || OWNER_PRIMARY_WALLET },
       getAccountInfo: (address) => accountProvider.getAccountInfo(address, NETWORK),
       verifyAgentIdentity,
+      resolveAgentOwner: (agentId, network) => resolveRegistryOwner(discoverAgent, agentId, network),
+      // Registered card fetch for GET /api/agent/card: the pinned
+      // transport only (no loopback/private hosts, size-capped,
+      // timed out). The route only ever passes the URI the registry
+      // names for the token, never a client-supplied URL.
+      fetchRegisteredCard: async (agentUri) => {
+        const fetched = await fetchCardBytes(agentUri, undefined, {});
+        if (!fetched.ok || !fetched.bytes) return { ok: false, reason: fetched.error ?? `card_http_${fetched.status}` };
+        return { ok: true, rawText: new TextDecoder().decode(fetched.bytes) };
+      },
+      // CIS-8004 prepare builders for POST /api/agents/prepareRegister
+      // (PR4, prepare-only): the registry MCP builds the canonical card
+      // and register payload; the route signs nothing and submits nothing.
+      buildRegistryCard: (args) => registry.buildAgentCard(args),
+      buildRegistryRegister: (args) => registry.buildRegister(args),
+      // Per-agent authorizer resolution for GET /api/config?agentId=:
+      // the authorizer for a token is its registry owner, resolved
+      // live from the same `agent_of` record the discovery endpoint
+      // reads. The default agent answers from the configured owner;
+      // any other token resolves here, fail-closed (null) when the
+      // registry cannot name an owner for it.
+      resolveProvisioningAuthorizer: async (agentId) => {
+        if (agentId === DEFAULT_AGENT_ID) return configuredOwner || null;
+        const resolved = await resolveRegistryOwner(discoverAgent, agentId, NETWORK);
+        return resolved.ok ? resolved.ownerAccount : null;
+      },
       permissions,
       a2aTasks,
       walletManager,

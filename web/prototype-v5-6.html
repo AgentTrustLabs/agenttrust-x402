@@ -5405,11 +5405,35 @@
             </p>
             <div class="form-grid">
               <div class="form-field" style="grid-column: 1 / -1;">
-                <label for="create-agent-id-input">Agent ID (CIS-8004 token)</label>
+                <label for="create-agent-operation">Operation</label>
+                <select id="create-agent-operation" class="form-input">
+                  <option value="register_new">Register a new CIS-8004 agent (prepare only)</option>
+                  <option value="connect">Connect an existing registered agent</option>
+                  <option value="external">Inspect an external agent (no ownership claim)</option>
+                  <option value="provision">Provision the Agent Wallet for a selected agent</option>
+                </select>
+                <div style="font-size:11.5px;color:var(--text-secondary);margin-top:4px;">These are separate operations. Preparing a registration does not register, mint, provision, or fund anything.</div>
+              </div>
+              <div class="form-field" id="create-agent-register-fields" style="grid-column: 1 / -1;">
+                <label for="create-agent-name-input">Agent name</label>
+                <input id="create-agent-name-input" class="form-input" type="text" maxlength="200" placeholder="e.g. Sabo Research Agent" />
+                <label for="create-agent-desc-input" style="margin-top:8px;display:block;">Description</label>
+                <input id="create-agent-desc-input" class="form-input" type="text" maxlength="2000" placeholder="What the agent does" />
+                <label for="create-agent-uri-input" style="margin-top:8px;display:block;">Agent Card / agent URI (https)</label>
+                <input id="create-agent-uri-input" class="form-input" type="text" maxlength="1024" placeholder="https://example.org/.well-known/agent-card.json" />
+                <label for="create-agent-skills-input" style="margin-top:8px;display:block;">Skills (JSON array of {id, name, description})</label>
+                <input id="create-agent-skills-input" class="form-input" type="text" placeholder='[{"id":"research","name":"Research","description":"Reads sources"}]' />
+              </div>
+              <div class="form-field" style="grid-column: 1 / -1;">
+                <label for="create-agent-id-input">Agent ID (CIS-8004 token) — for connect / external / provision</label>
                 <input id="create-agent-id-input" class="form-input" type="text" maxlength="64" />
-                <div style="font-size:11.5px;color:var(--text-secondary);margin-top:4px;">Default is the server-configured agent (from /api/config). Any other ID must exist in the CIS-8004 registry or pairing is rejected by the server.</div>
+                <div style="font-size:11.5px;color:var(--text-secondary);margin-top:4px;">Explicit only. Registration prepare does not take an ID (the contract assigns it). Connect and external require the existing token id.</div>
               </div>
             </div>
+            <div style="display:flex;gap:6px;flex-wrap:wrap;padding:2px 0 6px;">
+              <button type="button" class="btn-sm-ghost" id="create-agent-prepare-btn">Prepare operation (unsigned)</button>
+            </div>
+            <div id="create-agent-prepare-panel" hidden style="font-size:12.5px;padding:8px 0;"></div>
             <div id="create-agent-status" role="status" aria-live="polite" style="font-size:12.5px;color:var(--text-secondary);padding:8px 0;"></div>
             <div id="create-agent-lifecycle" style="font-size:12.5px;padding:2px 0 8px;" aria-live="polite"></div>
             <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:12px;padding-top:6px;">
@@ -11835,6 +11859,110 @@
       void loadAgentsPage();
     }
 
+    // PR4: prepare-only Create Agent flow. Calls the backend preparation
+    // endpoint and renders the review; it never signs, broadcasts,
+    // registers, provisions, or funds. The wallet-provisioning button below
+    // stays a separate, explicitly signed operation.
+    const CREATE_STAGE_LABEL = {
+      draft: 'DRAFT',
+      prepared: 'PREPARED (UNSIGNED)',
+      awaiting_authorization: 'AWAITING OWNER AUTHORIZATION',
+      registered: 'REGISTERED',
+      connected: 'CONNECTED',
+      verification_failed: 'VERIFICATION FAILED',
+    };
+    function createPrepareStageBadge(stage) {
+      const label = CREATE_STAGE_LABEL[stage] || String(stage || 'UNKNOWN');
+      const cls = stage === 'registered' || stage === 'connected' ? 'badge-live'
+        : stage === 'verification_failed' ? 'badge-failed'
+        : stage === 'prepared' || stage === 'awaiting_authorization' ? 'badge-inconclusive'
+        : 'badge-demo';
+      return '<span class="' + cls + '">' + escapeHtml(label) + '</span>';
+    }
+    async function prepareAgentOperation() {
+      const panel = document.getElementById('create-agent-prepare-panel');
+      const statusEl = document.getElementById('create-agent-status');
+      const mode = (document.getElementById('create-agent-operation') || {}).value || 'register_new';
+      const say = (html) => { if (statusEl) statusEl.innerHTML = html; };
+      const owner = ownerIdentity();
+      if (!owner) { say('Connect your Concordium Wallet from the header first — preparation is owner-scoped.'); return; }
+      if (mode === 'provision') {
+        // Provisioning has its own signed flow; preparation never provisions.
+        say('Provisioning is the separate signed flow below (“Create Agent &amp; Provision Wallet”). This prepare does not provision a wallet.');
+        if (panel) panel.hidden = true;
+        return;
+      }
+      let body;
+      if (mode === 'register_new') {
+        const name = ((document.getElementById('create-agent-name-input') || {}).value || '').trim();
+        const description = ((document.getElementById('create-agent-desc-input') || {}).value || '').trim();
+        const agentUri = ((document.getElementById('create-agent-uri-input') || {}).value || '').trim();
+        const skillsRaw = ((document.getElementById('create-agent-skills-input') || {}).value || '').trim();
+        if (!name) { say('Agent name is required.'); return; }
+        if (!/^https?:\/\//.test(agentUri)) { say('Agent URI must be an http(s) URL.'); return; }
+        let skills;
+        try { skills = JSON.parse(skillsRaw); } catch { say('Skills must be valid JSON: [{"id":"…","name":"…"}]'); return; }
+        if (!Array.isArray(skills) || skills.length === 0) { say('At least one skill is required.'); return; }
+        body = { mode, name, description, agentUri, skills };
+      } else {
+        const tokenId = formAgentId();
+        if (!tokenId) { say('Enter the numeric Agent ID (CIS-8004 token) to ' + (mode === 'connect' ? 'connect' : 'inspect') + '.'); return; }
+        body = { mode, tokenId };
+      }
+      if (panel) panel.hidden = false;
+      if (panel) panel.innerHTML = createPrepareStageBadge('draft') + ' <span style="color:var(--text-secondary)">Sending prepare request…</span>';
+      let res;
+      try {
+        res = await walletApiJson('/api/agents/prepareRegister', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify(body),
+        }, 20000);
+      } catch (err) {
+        if (panel) panel.innerHTML = createPrepareStageBadge('verification_failed') + ' ' + escapeHtml(errText(err));
+        return;
+      }
+      const j = res.body || null;
+      if (res.status !== 200 || !j || j.ok !== true) {
+        if (panel) panel.innerHTML = createPrepareStageBadge('verification_failed') + ' ' + escapeHtml(j && j.error ? String(j.error) : 'HTTP ' + res.status) + (j && j.detail ? ' — ' + escapeHtml(String(j.detail)) : '');
+        return;
+      }
+      const rows = [];
+      rows.push(['Mode', j.mode]);
+      rows.push(['Network', j.network]);
+      if (j.mode === 'register_new') {
+        rows.push(['Owner (authoritative)', j.ownerAccount]);
+        rows.push(['Agent URI', j.agentUri]);
+        rows.push(['Metadata hash (sha256)', j.metadataHashHex]);
+        rows.push(['Contract / entrypoint', j.contract.index + '.' + j.contract.subindex + ' · ' + j.contract.entrypoint]);
+        rows.push(['Parameter', String(j.parameterHex).slice(0, 24) + '… (' + String(j.parameterHex).length / 2 + ' bytes)']);
+        rows.push(['Energy', j.suggestedEnergy]);
+        rows.push(['Amount', j.amountMicroCcd + ' µCCD']);
+        rows.push(['Signed', j.signed ? 'yes' : 'NO']);
+        rows.push(['Broadcast', j.broadcast ? 'yes' : 'NO']);
+      } else {
+        rows.push(['Token', '#' + j.tokenId]);
+        rows.push(['Registry owner', j.registry.ownerAccount]);
+        rows.push(['Registry status', j.registry.status]);
+        rows.push(['Registry metadata hash', j.registry.metadataHashHex]);
+        rows.push(['Agent URI', j.registry.agentUri]);
+        rows.push(['Card', j.card ? (j.card.valid ? 'valid' : 'INVALID: ' + j.card.errors.join('; ')) + ' · hash match: ' + String(j.card.hashMatches) : 'not fetched']);
+        rows.push(['Ownership', j.ownership]);
+      }
+      rows.push(['Operation ID', j.operationId]);
+      rows.push(['Expires', new Date(j.expiresAt * 1000).toISOString()]);
+      const table = rows.map(([k, v]) => '<div><span style="color:var(--text-muted)">' + escapeHtml(k) + ':</span> ' + escapeHtml(String(v === null || v === undefined ? 'unknown' : v)) + '</div>').join('');
+      const authLine = j.authorization
+        ? '<div style="margin-top:6px;">' + createPrepareStageBadge('awaiting_authorization') + ' ' + escapeHtml(j.authorization.description) + ' Sender to authorize: <code>' + escapeHtml(j.authorization.sender) + '</code></div>'
+        : '<div style="margin-top:6px;">' + escapeHtml(j.nextStep || '') + '</div>';
+      if (panel) panel.innerHTML = createPrepareStageBadge('prepared') + '<div style="margin-top:6px;">' + table + '</div>' + authLine + '<div style="margin-top:6px;color:var(--text-secondary)">' + escapeHtml(j.summary || '') + '</div>';
+    }
+    document.getElementById('create-agent-prepare-btn').addEventListener('click', () => { void prepareAgentOperation(); });
+    document.getElementById('create-agent-operation').addEventListener('change', () => {
+      const mode = (document.getElementById('create-agent-operation') || {}).value;
+      const registerFields = document.getElementById('create-agent-register-fields');
+      if (registerFields) registerFields.hidden = mode !== 'register_new';
+    });
     document.getElementById('create-agent-btn').addEventListener('click', () => {
       createAgentAndProvision(formAgentId());
     });
