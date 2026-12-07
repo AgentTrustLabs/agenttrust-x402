@@ -330,19 +330,33 @@ async function main(): Promise<void> {
   // Task execution (optional): the runtime claims free tasks for its agent
   // from the durable store. The heartbeat below is independent of it.
   const taskStore = config.taskDbPath !== null ? new A2ATaskStore({ path: config.taskDbPath }) : null;
-  // Unified policy boundary for the runtime process. Wired only when the
-  // deployment supplies the owner scope; without it the worker refuses to
-  // claim registered skills execute for real (fail-closed is the zone:
-  // a runtime without policy context must not execute silently).
-  const policyOwner = process.env.AGENTTRUST_RUNTIME_OWNER_ADDRESS ?? '';
+  // Unified policy boundary for the runtime process — FAIL CLOSED.
+  // Execution requires (a) a valid owner identity for policy scoping and
+  // (b) a successfully initialized policy store. If either is unavailable
+  // the process runs HEARTBEAT-ONLY: it never claims a task, never executes
+  // a skill, and never calls the signing service. There is no legacy
+  // fallback path in this process.
+  const policyOwnerRaw = process.env.AGENTTRUST_RUNTIME_OWNER_ADDRESS ?? '';
+  const policyOwnerValid = /^[1-9A-HJ-NP-Za-km-z]{40,60}$/.test(policyOwnerRaw);
   const policyNetwork = process.env.AGENTTRUST_RUNTIME_NETWORK ?? 'ccd:testnet';
-  const policyEngine = taskStore !== null && policyOwner !== ''
-    ? new PolicyEngine({ backend: new SqlitePolicyBackend(config.taskDbPath!) })
-    : null;
-  if (policyEngine === null && taskStore !== null) {
-    console.log('warning: AGENTTRUST_RUNTIME_OWNER_ADDRESS unset — policy boundary NOT wired for this runtime; registered-skill execution will be refused by the control plane boundary, and this process logs the gap');
+  let policyEngine: PolicyEngine | null = null;
+  let policyInitError: string | null = null;
+  if (taskStore !== null && policyOwnerValid) {
+    try {
+      policyEngine = new PolicyEngine({ backend: new SqlitePolicyBackend(config.taskDbPath!) });
+    } catch (e) {
+      policyInitError = (e as Error)?.message ?? String(e);
+    }
   }
-  const worker = taskStore !== null
+  const policyReady = taskStore === null || (policyOwnerValid && policyEngine !== null);
+  if (taskStore !== null && !policyReady) {
+    const reason = !policyOwnerValid
+      ? 'AGENTTRUST_RUNTIME_OWNER_ADDRESS missing or invalid'
+      : `policy store initialization failed (${policyInitError})`;
+    console.log(`task execution DISABLED: ${reason} — heartbeat-only mode (no task claims, no skill execution, no signing calls)`);
+  }
+  const policyOwner = policyOwnerValid ? policyOwnerRaw : '';
+  const worker = taskStore !== null && policyReady
     ? new RuntimeWorker({
         agentId: config.agentId,
         runtimeId: reg.identity.runtimeId,
@@ -351,15 +365,18 @@ async function main(): Promise<void> {
         // agent's grants are read fresh on every execution.
         skills: new SkillRegistry(new SqliteSkillRegistryBackend(config.taskDbPath!)),
         sandbox: new SkillSandbox(),
-        ...(policyEngine !== null ? { policy: policyEngine, policyOwner, network: policyNetwork } : {}),
+        policy: policyEngine!,
+        policyOwner,
+        network: policyNetwork,
+        requirePolicy: true,
       })
     : null;
   if (worker !== null) console.log(`runtime executing free A2A tasks for agent ${config.agentId} from ${config.taskDbPath}`);
   // Workflow coordination (optional, same DB): advance instances this agent
   // coordinates so dependents are dispatched and outcomes adopted without the
   // website being open.
-  const workflows = taskStore !== null
-    ? new WorkflowEngine({ backend: new SqliteWorkflowBackend(config.taskDbPath!), tasks: taskStore, skills: new SkillRegistry(new SqliteSkillRegistryBackend(config.taskDbPath!)), ...(policyEngine !== null ? { policy: policyEngine } : {}) })
+  const workflows = taskStore !== null && policyReady
+    ? new WorkflowEngine({ backend: new SqliteWorkflowBackend(config.taskDbPath!), tasks: taskStore, skills: new SkillRegistry(new SqliteSkillRegistryBackend(config.taskDbPath!)), policy: policyEngine! })
     : null;
   while (!stopping) {
     if (worker !== null && !stopping) {

@@ -39,6 +39,15 @@ export type PolicyAction =
   | 'payment.authorize'
   | 'payment.settle';
 
+/**
+ * Action vocabulary. 'payment.settle' is deliberately NOT an enforcement
+ * entry point: settlement itself is proven only by facilitator settlement
+ * plus independent chain verification. Enforcement lives at
+ * 'payment.authorize' (evaluated BEFORE settlement) and at the
+ * post-verification re-evaluation of execution permission. Evaluating
+ * 'payment.settle' as if it could authorize funds movement would create a
+ * second, weaker decision path next to the mandatory verification gates.
+ */
 export const POLICY_ACTIONS: readonly PolicyAction[] = [
   'runtime.task.execute', 'skill.invoke', 'workflow.step.execute', 'workflow.delegate',
   'a2a.task.accept', 'wallet.sign', 'payment.authorize', 'payment.settle',
@@ -168,7 +177,7 @@ export function validatePolicy(raw: unknown): PolicyValidation {
   const owner = p['owner'];
   if (typeof owner !== 'string' || !ADDRESS.test(owner)) errors.push('owner must be a Concordium account address');
   const agentId = p['agentId'];
-  if (typeof agentId !== 'string' || !/^\d+$/.test(agentId)) errors.push('agentId must be numeric');
+  if (typeof agentId !== 'string' || !/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/.test(agentId)) errors.push('agentId must be an agent identifier');
   const action = p['action'];
   if (typeof action !== 'string' || !POLICY_ACTIONS.includes(action as PolicyAction)) errors.push(`unsupported action: ${String(action)}`);
   const resource = p['resource'];
@@ -407,7 +416,7 @@ export class PolicyEngine {
     };
     try {
       if (!this.available) return finish('DENY', 'policy_unavailable');
-      if (typeof req.agentId !== 'string' || !/^\d+$/.test(req.agentId)) return finish('DENY', 'agent_identity_invalid');
+      if (typeof req.agentId !== 'string' || !/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/.test(req.agentId)) return finish('DENY', 'agent_identity_invalid');
       if (typeof req.owner !== 'string' || !ADDRESS.test(req.owner)) return finish('DENY', 'owner_identity_invalid');
       if (!POLICY_ACTIONS.includes(req.action)) return finish('DENY', 'unsupported_action');
       const rows = this.opts.backend.findPolicy(req.owner, req.agentId, req.action, req.resource);

@@ -94,7 +94,7 @@ test('01. valid policy accepted with integrity hash', () => {
 test('02. invalid policy rejected (malformed fields)', () => {
   for (const [label, bad] of [
     ['bad owner', policyDoc({ owner: 'nope' })],
-    ['bad agent', policyDoc({ agentId: 'abc' })],
+    ['bad agent', policyDoc({ agentId: 'agent with spaces!' })],
     ['bad action', policyDoc({ action: 'rm -rf' })],
     ['bad network', policyDoc({ network: 'testnet' })],
     ['bad approval', policyDoc({ approval: 'maybe' })],
@@ -185,7 +185,7 @@ test('09. policy service unavailable fails closed', () => {
 test('10. unknown agent fails closed', () => {
   const e = seeded();
   eq(decide(e, { agentId: '424242' }).result, 'DENY', 'unknown agent denied');
-  eq(decide(e, { agentId: 'abc' }).reasonCode, 'agent_identity_invalid', 'malformed identity denied');
+  eq(decide(e, { agentId: 'bad agent!' }).reasonCode, 'agent_identity_invalid', 'malformed identity denied');
 });
 
 test('11. invalid identity fails closed', () => {

@@ -146,7 +146,16 @@ export function senderOfEnvelope(payload: PaymentPayload): string | null {
  * is constructed inside `pay()` so the per-call identity is the one bound.
  */
 export function createAgentTrustPaymentExecutor(
-  opts: AgentTrustPaymentExecutorOptions,
+  opts: AgentTrustPaymentExecutorOptions & {
+    /**
+     * Pre-settlement policy hook: evaluated before any signing or facilitator
+     * contact. A refusal means the payment is never submitted.
+     */
+    authorize?: (args: {
+      agentId: string; ownerWalletAddress: string; network: string;
+      payTo: string; amountMicroCcd: string; resourceUrl: string;
+    }) => { ok: true } | { ok: false; reason: string };
+  },
 ): A2APaymentExecutor {
   return {
     async pay(args): Promise<A2APaymentResult> {
@@ -168,6 +177,7 @@ export function createAgentTrustPaymentExecutor(
         facilitator: opts.facilitator,
         createPaymentPayload: buildPayload,
         ...(opts.nowSeconds ? { nowSeconds: opts.nowSeconds } : {}),
+        ...(opts.authorize ? { authorize: opts.authorize } : {}),
       });
       const result = await executor.execute({
         ctx: {

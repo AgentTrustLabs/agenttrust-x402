@@ -872,6 +872,51 @@ export class A2AServer {
       return { ...failed, ambiguous: false };
     }
 
+    // PRE-SETTLEMENT policy gate: authorization is decided BEFORE any
+    // facilitator verification, signing, or settlement may occur. A DENY
+    // here means nothing is verified, signed, settled, or broadcast for
+    // this payment. REQUIRE_APPROVAL holds the task in INPUT_REQUIRED
+    // (resubmittable) without any settlement. The gate is skipped only when
+    // the payment was ALREADY settled on chain in a previous attempt —
+    // that settlement is a historical fact; execution is still re-authorized
+    // by the post-chain re-evaluation before executeSkill.
+    if (this.policy && record?.paymentStatus !== 'settled') {
+      const decision = this.policy.decide({
+        agentId: this.agentId,
+        owner: this.policyOwner ?? '',
+        action: 'payment.authorize',
+        resource: record?.skillId ?? 'paid_task',
+        network: requirements.network,
+        amountMicroCcd: requirements.amount ?? null,
+        recipient: requirements.payTo ?? this.payTo,
+      });
+      if (decision.result === 'DENY') {
+        const failed = this.failTask(task, `payment policy denied: ${decision.reasonCode}`, `policy deny before settlement: ${decision.reasonCode} (decision ${decision.decisionId})`, 'failed');
+        return { ...failed, ambiguous: false };
+      }
+      if (decision.result === 'REQUIRE_APPROVAL') {
+        const waiting: Task = {
+          ...task,
+          status: {
+            state: 'TASK_STATE_INPUT_REQUIRED',
+            message: this.newMessage('ROLE_AGENT', `Payment authorization requires approval (${decision.reasonCode}). No settlement has occurred. Resubmit after the required approval is in place.`),
+            timestamp: a2aTimestamp(this.now()),
+          },
+        };
+        const written = this.taskStore.updateIf(
+          task.id,
+          { task: waiting, taskState: 'TASK_STATE_INPUT_REQUIRED', detail: `policy require approval before settlement: ${decision.reasonCode} (decision ${decision.decisionId})` },
+          { taskState: 'TASK_STATE_INPUT_REQUIRED' },
+        );
+        if (written === null) {
+          const stored = this.taskStore.get(task.id);
+          const storedTask = stored ? this.taskStore.taskOf(stored) : null;
+          return { task: storedTask ?? task, events: [{ task: storedTask ?? task }], ambiguous: false };
+        }
+        return { task: waiting, events: [{ task: waiting }], ambiguous: true };
+      }
+    }
+
     let verify: Awaited<ReturnType<ConsumerFacilitator['verify']>>;
     try {
       verify = await this.facilitator.verify(payload, requirements);
@@ -1239,11 +1284,16 @@ export class A2AServer {
           recipient: this.payTo,
         });
         if (decision.result !== 'ALLOW') {
+          // Post-settlement refusal: keep every settlement receipt
+          // (paymentStatus stays settled, tx hash and digest are
+          // preserved) and hold the task INPUT_REQUIRED with the
+          // refusal recorded. No second settlement is attempted, and
+          // no refund is claimed (none exists).
           const held: Task = {
             ...task,
             status: {
               state: 'TASK_STATE_INPUT_REQUIRED',
-              message: this.newMessage('ROLE_AGENT', `Payment authorized on chain but policy refused execution (${decision.reasonCode}). The payment will not settle a second time.`),
+              message: this.newMessage('ROLE_AGENT', `Payment settled on chain, but execution policy refused it (${decision.reasonCode}). Settlement evidence is preserved; the payment will not settle a second time.`),
               timestamp: a2aTimestamp(this.now()),
             },
           };

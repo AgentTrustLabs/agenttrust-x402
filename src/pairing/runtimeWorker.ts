@@ -71,6 +71,12 @@ export interface RuntimeWorkerOptions {
    * authorization becomes the decision's domain check).
    */
   policy?: PolicyEngine;
+  /**
+   * Fail-closed composition switch: when true, registered-skill execution
+   * without a wired policy engine is refused (never legacy in-process).
+   * The runtime process always sets this; unit compositions may leave it off.
+   */
+  requirePolicy?: boolean;
   /** Owner account the policy decisions are scoped to (required with policy). */
   policyOwner?: string;
   /** CAIP-2 network id the decisions are evaluated against. */
@@ -139,6 +145,9 @@ export class RuntimeWorker {
     // Registry + authorization BEFORE claiming, so an unauthorized task is
     // refused without touching its state. With no registry wired, the
     // legacy in-process path applies (A2A server only).
+    if (this.opts.requirePolicy && !this.opts.policy) {
+      return { taskId: record.taskId, skillId: record.skillId, outcome: 'failed', reason: 'policy_required' };
+    }
     const registry = this.opts.skills;
     const sandbox = this.opts.sandbox;
     let version: string | undefined;

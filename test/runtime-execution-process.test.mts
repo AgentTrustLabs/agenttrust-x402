@@ -123,9 +123,15 @@ test('01. runtime process executes a free task end to end; other agent untouched
   const tasks = new A2ATaskStore({ path: taskDb });
   tasks.create({ task: freeTask('ta', 'hello from A'), callerAgentId: '2002', providerAgentId: AGENT_A, skillId: 'echo', paymentStatus: 'not_required' });
   tasks.create({ task: freeTask('tb', 'hello from B'), callerAgentId: '2003', providerAgentId: AGENT_B, skillId: 'echo', paymentStatus: 'not_required' });
+  const { PolicyEngine } = await import('../src/pairing/policyEngine.js');
+  const { SqlitePolicyBackend } = await import('../src/pairing/policySqlite.js');
+  const policy1 = new PolicyEngine({ backend: new SqlitePolicyBackend(taskDb) });
+  ok(policy1.define({ schema: 'agenttrust.policy/1', policyId: 'pol.echo.a', version: '1.0.0', owner: OWNER, agentId: AGENT_A, action: 'skill.invoke', resource: 'echo', requiredCapabilities: [], requiredPermissions: [], network: CAIP2, spending: null, approval: 'never', validFrom: null, validUntil: null, status: 'active', effect: 'allow', createdAt: 1_700_000_000, updatedAt: 1_700_000_000, audit: { createdBy: OWNER, reason: 'process test' } }, { owner: OWNER }).ok, 'policy seeded');
   const rt = spawnRuntime({
     AGENTTRUST_RUNTIME_CONTROL_URL: `http://127.0.0.1:${cp.port}`,
     AGENTTRUST_RUNTIME_TASK_DB: taskDb,
+    AGENTTRUST_RUNTIME_OWNER_ADDRESS: OWNER,
+    AGENTTRUST_RUNTIME_NETWORK: CAIP2,
   }, join(dir, 'runtime.json'));
   try {
     ok(await waitFor(() => tasks.get('ta')?.taskState === 'TASK_STATE_COMPLETED'), 'A task completed by the process: ' + rt.out());
@@ -136,6 +142,7 @@ test('01. runtime process executes a free task end to end; other agent untouched
     ok(await waitFor(() => cp.registry.listForAgent(AGENT_A)[0]?.lastHeartbeatAt !== null), 'heartbeat active');
   } finally {
     await rt.stop();
+    policy1.close();
     tasks.close();
     await cp.close();
     rmSync(dir, { recursive: true, force: true });
@@ -202,6 +209,135 @@ test('03. REAL PROCESS: policy boundary decides execution in the spawned runtime
     await cp.close();
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('04. FAIL-CLOSED: runtime without owner identity executes nothing (heartbeat-only)', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'runtime-nopolicy-'));
+  const cp = await buildControlPlane(dir);
+  const taskDb = join(dir, 'state.db');
+  const { SkillRegistry } = await import('../src/pairing/skillRegistry.js');
+  const { SqliteSkillRegistryBackend } = await import('../src/pairing/skillSqlite.js');
+  const skills = new SkillRegistry(new SqliteSkillRegistryBackend(taskDb));
+  ok(skills.register({ skillId: 'echo', name: 'Echo', description: 'echo', version: '1.0.0', compatibility: '>=1.0.0 <2.0.0', inputSchema: { kind: 'text' }, outputSchema: { kind: 'text-json' }, requiredCapabilities: [], requiredPermissions: [], executionConstraints: { network: false, writeFilesystem: false, stateDbAccess: false }, resourceLimits: { timeoutMs: 5000, maxOutputBytes: 65536, maxConcurrency: 2, maxMemoryKb: 65536 }, risk: 'low', publisher: OWNER, status: 'active' }).ok, 'echo registered');
+  ok(skills.grant({ agentId: AGENT_A, skillId: 'echo', version: '1.0.0', grantedBy: OWNER }).ok, 'granted');
+  skills.close();
+  const tasks = new A2ATaskStore({ path: taskDb });
+  tasks.create({ task: freeTask('tn1', 'must not run'), callerAgentId: '2002', providerAgentId: AGENT_A, skillId: 'echo', paymentStatus: 'not_required' });
+  const rt = spawnRuntime({
+    AGENTTRUST_RUNTIME_CONTROL_URL: `http://127.0.0.1:${cp.port}`,
+    AGENTTRUST_RUNTIME_TASK_DB: taskDb,
+    // no AGENTTRUST_RUNTIME_OWNER_ADDRESS
+  }, join(dir, 'runtime.json'));
+  try {
+    ok(await waitFor(() => rt.out().includes('task execution DISABLED')), 'startup says execution is disabled: ' + rt.out());
+    ok(rt.out().includes('heartbeat-only mode'), 'names the heartbeat-only mode');
+    // Give it several ticks: the task must stay untouched.
+    await new Promise((r) => setTimeout(r, 3000));
+    eq(tasks.get('tn1')!.taskState, 'TASK_STATE_SUBMITTED', 'task never claimed');
+    ok(!rt.out().includes('outcome='), 'no execution logged');
+    ok(await waitFor(() => cp.registry.listForAgent(AGENT_A)[0]?.lastHeartbeatAt !== null), 'heartbeat still flows in heartbeat-only mode');
+  } finally {
+    await rt.stop();
+    tasks.close();
+    await cp.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('05. FAIL-CLOSED: policy initialization failure means no task claim', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'runtime-badpolicy-'));
+  const cp = await buildControlPlane(dir);
+  // A task DB path that opens for the runtime registry, but whose policy init fails:
+  // simulate by pointing the policy store at an unwritable/corrupt DB is hard to do
+  // without touching the shared file; instead assert the launcher's guard directly.
+  const { loadRuntimeConfig } = await import('../scripts/agent-runtime.mts');
+  const cfg = loadRuntimeConfig({ AGENTTRUST_RUNTIME_OWNER_ADDRESS: 'not-an-address' } as Record<string, string>, { 'agent-id': AGENT_A, 'control-url': `http://127.0.0.1:${cp.port}` });
+  eq(cfg.agentId, AGENT_A, 'launcher accepts the config; the policy guard decides execution');
+  // Real process with an INVALID owner address: heartbeat-only, no execution.
+  const taskDb = join(dir, 'state.db');
+  const tasks = new A2ATaskStore({ path: taskDb });
+  tasks.create({ task: freeTask('tp1', 'x'), callerAgentId: '2002', providerAgentId: AGENT_A, skillId: 'echo', paymentStatus: 'not_required' });
+  const rt = spawnRuntime({
+    AGENTTRUST_RUNTIME_CONTROL_URL: `http://127.0.0.1:${cp.port}`,
+    AGENTTRUST_RUNTIME_TASK_DB: taskDb,
+    AGENTTRUST_RUNTIME_OWNER_ADDRESS: 'not-an-address',
+  }, join(dir, 'runtime.json'));
+  try {
+    ok(await waitFor(() => rt.out().includes('AGENTTRUST_RUNTIME_OWNER_ADDRESS missing or invalid')), 'invalid owner named: ' + rt.out());
+    await new Promise((r) => setTimeout(r, 2500));
+    eq(tasks.get('tp1')!.taskState, 'TASK_STATE_SUBMITTED', 'no claim with an invalid owner identity');
+  } finally {
+    await rt.stop();
+    tasks.close();
+    await cp.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('06. FAIL-CLOSED: unavailable policy database means no task execution', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'runtime-noDB-'));
+  const cp = await buildControlPlane(dir);
+  // A directory as the DB path: sqlite cannot open it, so both the task
+  // store and the policy store fail to initialize. The process must surface
+  // the failure honestly and execute nothing.
+  const badDb = join(dir, 'not-a-db');
+  const { mkdirSync } = await import('node:fs');
+  mkdirSync(badDb, { recursive: true });
+  const { SqlitePolicyBackend } = await import('../src/pairing/policySqlite.js');
+  let threw = false;
+  try { new SqlitePolicyBackend(badDb); } catch { threw = true; }
+  eq(threw, true, 'policy backend refuses an unopenable path (initialization failure)');
+  const rt = spawnRuntime({
+    AGENTTRUST_RUNTIME_CONTROL_URL: `http://127.0.0.1:${cp.port}`,
+    AGENTTRUST_RUNTIME_TASK_DB: badDb,
+    AGENTTRUST_RUNTIME_OWNER_ADDRESS: OWNER,
+  }, join(dir, 'runtime.json'));
+  try {
+    const code = await rt.stop();
+    const out = rt.out();
+    ok(code !== 0 || out.includes('task execution DISABLED'), 'process fails closed or explicitly disables execution (exit=' + code + '): ' + out.slice(-300));
+    ok(!out.includes('outcome='), 'nothing executed');
+  } finally {
+    await cp.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('07. HEARTBEAT-ONLY cannot sign: no signing call in the disabled mode', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'runtime-hbonly-'));
+  const cp = await buildControlPlane(dir);
+  const taskDb = join(dir, 'state.db');
+  const rt = spawnRuntime({
+    AGENTTRUST_RUNTIME_CONTROL_URL: `http://127.0.0.1:${cp.port}`,
+    AGENTTRUST_RUNTIME_TASK_DB: taskDb,
+  }, join(dir, 'runtime.json'));
+  try {
+    ok(await waitFor(() => rt.out().includes('heartbeat-only mode')), 'heartbeat-only');
+    await new Promise((r) => setTimeout(r, 2500));
+    eq((rt.out().match(/runtime sign/g) ?? []).length, 0, 'no signing call made in heartbeat-only mode');
+  } finally {
+    await rt.stop();
+    await cp.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('08. all worker entrypoints share the same policy requirement', async () => {
+  const { RuntimeWorker } = await import('../src/pairing/runtimeWorker.js');
+  const tasks = new A2ATaskStore({ path: ':memory:' });
+  try {
+    const { SkillRegistry } = await import('../src/pairing/skillRegistry.js');
+    const { InMemorySkillRegistryBackend } = await import('../src/pairing/skillRegistry.js');
+    const skills = new SkillRegistry(new InMemorySkillRegistryBackend());
+    ok(skills.register({ skillId: 'echo', name: 'Echo', description: 'echo', version: '1.0.0', compatibility: '>=1.0.0 <2.0.0', inputSchema: { kind: 'text' }, outputSchema: { kind: 'text-json' }, requiredCapabilities: [], requiredPermissions: [], executionConstraints: { network: false, writeFilesystem: false, stateDbAccess: false }, resourceLimits: { timeoutMs: 5000, maxOutputBytes: 65536, maxConcurrency: 2, maxMemoryKb: 65536 }, risk: 'low', publisher: OWNER, status: 'active' }).ok, 'registered');
+    ok(skills.grant({ agentId: AGENT_A, skillId: 'echo', version: '1.0.0', grantedBy: OWNER }).ok, 'granted');
+    tasks.create({ task: freeTask('tw1', 'x'), callerAgentId: '2002', providerAgentId: AGENT_A, skillId: 'echo', paymentStatus: 'not_required' });
+    const strict = new RuntimeWorker({ agentId: AGENT_A, runtimeId: 'rt', tasks, skills, sandbox: new (await import('../src/pairing/skillSandbox.js')).SkillSandbox({ allowTestProbes: true }), requirePolicy: true });
+    const done = await strict.runOnce();
+    eq(done[0]!.outcome, 'failed', 'requirePolicy without a policy → refused');
+    eq(done[0]!.reason, 'policy_required', 'explicit reason');
+    eq(tasks.get('tw1')!.taskState, 'TASK_STATE_SUBMITTED', 'never claimed');
+  } finally { tasks.close(); }
 });
 
 let failed = 0;

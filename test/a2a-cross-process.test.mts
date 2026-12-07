@@ -350,7 +350,7 @@ test('cross-process: Agent A (driver process) â†” Agent B (a2a-server process) â
       '--owner', OWNER, '--pay-to', PAY_TO, '--environment', 'local',
       '--state-db', bStateDb, '--wallet-db', bStateDb, '--facilitator-url', facUrl,
       '--task-token', taskToken,
-    ], { cwd: REPO_ROOT, env: { ...process.env }, stdio: ['ignore', 'pipe', 'pipe'] });
+    ], { cwd: REPO_ROOT, env: { ...process.env, AGENTTRUST_A2A_POLICY_ALLOW_SKILLS: 'reverse_text' }, stdio: ['ignore', 'pipe', 'pipe'] });
     serverChild.stdout?.on('data', (d) => {
       serverStdout += d.toString();
     });

@@ -475,6 +475,21 @@ async function main(): Promise<void> {
   const { PolicyEngine } = await import('../src/pairing/policyEngine.js');
   const { SqlitePolicyBackend } = await import('../src/pairing/policySqlite.js');
   const policy = new PolicyEngine({ backend: new SqlitePolicyBackend(stateDbPath) });
+  // Explicit operator policy seeding: without configured policies every paid
+  // action is DENIED (fail-closed). An operator may allow specific skills for
+  // this provider via AGENTTRUST_A2A_POLICY_ALLOW_SKILLS=skill1,skill2 —
+  // each entry becomes an active payment.authorize policy (idempotent).
+  for (const skillId of (process.env.AGENTTRUST_A2A_POLICY_ALLOW_SKILLS ?? '').split(',').map((x) => x.trim()).filter(Boolean)) {
+    const seeded = policy.define({
+      schema: 'agenttrust.policy/1', policyId: `pol.pay.${skillId}`, version: '1.0.0',
+      owner, agentId: String(agentId), action: 'payment.authorize', resource: skillId,
+      requiredCapabilities: [], requiredPermissions: [], network, spending: null,
+      approval: 'never', validFrom: null, validUntil: null, status: 'active', effect: 'allow',
+      createdAt: Math.floor(Date.now() / 1000), updatedAt: Math.floor(Date.now() / 1000),
+      audit: { createdBy: owner, reason: 'operator seeding via AGENTTRUST_A2A_POLICY_ALLOW_SKILLS' },
+    }, { owner });
+    console.log(`a2a server: policy seeded payment.authorize/${skillId} (${seeded.ok ? 'ok' : (seeded as { reason?: string }).reason ?? 'see log'})`);
+  }
   const a2a = new A2AServer({
     agentId,
     agentCard,
