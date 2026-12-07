@@ -16,7 +16,7 @@
  */
 
 import { eq, ok, notOk } from './helpers.mjs';
-import { generateKeyPairSync, sign as edSign } from 'node:crypto';
+import { generateKeyPairSync, sign as edSign, randomBytes } from 'node:crypto';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -27,6 +27,8 @@ import { makeFakeAccountInfo } from '../services/facilitator/src/senderVerifier.
 import { PairingStore } from '../src/pairing/pairing.js';
 import { PermissionManager } from '../src/pairing/permissions.js';
 import { WalletStore } from '../src/pairing/walletStore.js';
+import { SessionManager } from '../src/pairing/sessions.js';
+import { deriveCredentialSigningKey } from '../src/pairing/hdDerivation.js';
 import { InMemoryWalletKeyStore } from '../src/pairing/walletSigner.js';
 import { VaultKeyStore } from '../src/pairing/embeddedVault.js';
 import { OWNER_PRIMARY_WALLET } from '../src/core/walletRoles.js';
@@ -94,10 +96,10 @@ async function startServer(deps: Parameters<typeof createPairingHandler>[0]): Pr
   return { port, close: () => new Promise<void>((r) => server.close(() => r())) };
 }
 
-async function api(port: number, path: string, body?: unknown): Promise<{ status: number; json: any }> {
+async function api(port: number, path: string, body?: unknown, extraHeaders?: Record<string, string>): Promise<{ status: number; json: any }> {
   const res = await fetch(`http://127.0.0.1:${port}${path}`, {
     method: body === undefined ? 'GET' : 'POST',
-    headers: body === undefined ? undefined : { 'content-type': 'application/json' },
+    headers: body === undefined ? extraHeaders : { 'content-type': 'application/json', ...(extraHeaders ?? {}) },
     body: body === undefined ? undefined : JSON.stringify(body),
   });
   const text = await res.text();
@@ -378,7 +380,7 @@ test('05. the approval page is served', async () => {
   }
 });
 
-test('06. /api/config carries the owner primary account (default + override)', async () => {
+test('06. /api/config carries the owner primary account (null when unconfigured + override)', async () => {
   const { h } = await buildServer();
   try {
     const cfg = await api(h.port, '/api/config');
@@ -386,7 +388,9 @@ test('06. /api/config carries the owner primary account (default + override)', a
     eq(cfg.json.ok, true, 'config ok');
     eq(cfg.json.network, CAIP2, 'network');
     eq(cfg.json.defaultAgentId, '1004', 'default agent id');
-    eq(cfg.json.ownerPrimaryAccount, OWNER_PRIMARY_WALLET, 'owner primary account defaults to the server constant');
+    // No static default: an unconfigured owner is null (fail closed),
+    // never another account reported as the owner.
+    eq(cfg.json.ownerPrimaryAccount, null, 'owner primary account is null when unconfigured');
     // A config override wins over the default.
     const session = new WalletSession();
     const store = new PairingStore({ now: () => NOW_MS });

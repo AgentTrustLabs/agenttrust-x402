@@ -2827,6 +2827,10 @@
       .wallet-actions {
         grid-template-columns: 1fr;
       }
+      #agent-wallets-status,
+      #agents-status-line {
+        min-height: 95px;
+      }
     }
 
     .wallet-send-btn {
@@ -6557,6 +6561,15 @@
     // session credential. Read from the connection's own context (the
     // credential itself never leaves the closure). Mount reads are only
     // attempted when this is true.
+    // Session-authenticated fetch for the A2A task history reads:
+    // the walletApiJson helper throws 'session_unavailable' when
+    // there is no live session, before any request is sent.
+    async function a2aSessionFetch(url, init) {
+      const u = new URL(url, window.location.href);
+      const { status, body } = await walletApiJson(u.pathname + u.search, init, 10000);
+      return { status, ok: status >= 200 && status < 300, json: async () => body };
+    }
+
     function hasLivePairingSession() {
       try {
         const ctx = walletConnection ? walletConnection.getContext() : null;
@@ -7037,6 +7050,7 @@
             <div class="wallet-hero-label">Balance · live chain read</div>
             <div class="wallet-hero-balance"><span data-live-balance-ccd-for="${escapeHtml(w.walletId)}">Loading…</span></div>
             <div class="wallet-hero-sub">${fundingObservation}</div>
+            <div><button type="button" class="btn-sm-ghost wallet-balance-refresh-btn" data-refresh-balance-for="${escapeHtml(w.walletId)}"><svg class="at-btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M23 4v6h-6"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>Refresh balance</button></div>
           </div>
           ${addressRow}
           <div class="wallet-actions">
@@ -7161,6 +7175,13 @@
           btn.textContent = panel.hidden ? '↓ Receive' : '↑ Hide receive';
         });
       });
+      root.querySelectorAll('.wallet-balance-refresh-btn').forEach(btn => {
+        if (btn.dataset.refreshBound) return;
+        btn.dataset.refreshBound = '1';
+        btn.addEventListener('click', () => {
+          if (btn.dataset.refreshBalanceFor) void refreshOneLiveBalance(btn.dataset.refreshBalanceFor, btn);
+        });
+      });
     }
 
     /** CCDExplorer Testnet account URL for a confirmed address (public chain data). */
@@ -7203,6 +7224,7 @@
       if (w.deploymentStatus === 'step1_deployed' || w.deploymentStatus === 'step2_deployed') {
         return typeof w.accountAddress === 'string' && w.accountAddress ? w.accountAddress : null;
       }
+      if (typeof w.accountAddress === 'string' && w.accountAddress && fundedEvidence(w)) return w.accountAddress;
       return null;
     }
 
@@ -7217,7 +7239,7 @@
     function provisioningHtml(w) {
       const p = w && w.provisioning && typeof w.provisioning === 'object' ? w.provisioning : null;
       if (!p || typeof p.state !== 'string' || !p.state) {
-        return '<div><span style="color:var(--text-muted)">PROVISIONING:</span> not available — the API did not report a provisioning state. Nothing is assumed provisioned.</div>';
+        return '<div><span style="color:var(--text-muted)">PROVISIONING:</span> not reported — the API did not report a provisioning state. Nothing is assumed provisioned.</div>';
       }
       const label = p.state === 'not_started' ? 'not started — no provisioning attempt recorded'
         : p.state === 'prepared' ? 'prepared — build ready, nothing submitted, no account yet'
@@ -7329,7 +7351,7 @@
       return '<div><span style="color:var(--text-muted)">RECOVERY GUARANTEE:</span> none — no verified owner recovery credential. The owner cannot drain or contain a compromised agent key on chain.</div>';
     }
 
-    function walletReadinessHtml(w) {
+    function walletReadinessHtml(w, panelGate) {
       const rec = w.recoveryCredentialStatus;
       const recLabel = rec === 'verified' ? 'verified'
         : rec === 'installed' ? 'installed — not verified'
@@ -7348,8 +7370,20 @@
         : 'not available';
       const idx = typeof w.credentialIndex === 'number' ? String(w.credentialIndex) : 'not available';
       const thr = typeof w.threshold === 'number' ? String(w.threshold) : 'not available';
-      const ready = w.paymentReady === true;
-      const missing = Array.isArray(w.paymentReadinessMissing) ? w.paymentReadinessMissing.filter(m => typeof m === 'string' && m.length) : [];
+      // PAYMENT: the wallet record's own verdict when the backend
+      // reports a paymentReady boolean; otherwise the identity
+      // panel's permission gate for this same agent (panelGate),
+      // when the panel has resolved it; otherwise NOT REPORTED. An
+      // absent verdict is unknown, never not-ready: a definite NOT
+      // PAYMENT READY needs a reported false, or a panel gate that
+      // says so. The backend does not currently report paymentReady
+      // on the wallet record, so without a panel gate this line
+      // stays NOT REPORTED instead of contradicting the panel.
+      const backendReady = typeof w.paymentReady === 'boolean' ? w.paymentReady : null;
+      const gate = panelGate && typeof panelGate === 'object' ? panelGate : null;
+      const gateReady = gate && typeof gate.paymentReady === 'boolean' ? gate.paymentReady : null;
+      const gateReason = gate && typeof gate.paymentReason === 'string' ? gate.paymentReason : null;
+      const ready = backendReady !== null ? backendReady : gateReady;
       const readyBadge = ready
         ? '<span class="badge-live">PAYMENT READY</span>'
         : ready === false
@@ -9934,7 +9968,7 @@
       }
       const senderAddress = confirmedAccountAddress(wallet);
       if (!senderAddress) {
-        openModalHtml('Pay with x402 — ' + svc.name, '<p>Agent wallet <code>' + escapeHtml(wallet.walletId) + '</code> has no on-chain account yet (status: ' + escapeHtml(wallet.status) + '). It cannot receive or send CCD until credential deployment creates its Concordium account. No payment attempted.</p>', 'NOT PAID');
+        openModalHtml('Pay with x402 — ' + svc.name, '<p>Agent wallet <code>' + escapeHtml(wallet.walletId) + '</code> has no confirmed on-chain account (status: ' + escapeHtml(wallet.status) + '). It cannot receive or send CCD until its Concordium account is confirmed. No payment attempted.</p>', 'NOT PAID');
         return;
       }
       if (wallet.status === 'paused' || wallet.status === 'revoked') {

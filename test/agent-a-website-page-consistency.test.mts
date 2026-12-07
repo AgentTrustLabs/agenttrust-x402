@@ -817,6 +817,7 @@ function makeBalanceHarness() {
     sources: [
       `
 const __spans = {};
+const __calls = {};
 const document = {
   querySelectorAll: function (sel) {
     const key = String(sel);
@@ -834,14 +835,20 @@ const CSS = { escape: function (s) { return String(s); } };
 async function walletApiJson(path) {
   const m = String(path).match(/walletId=([^&]*)/);
   const id = m ? decodeURIComponent(m[1]) : '';
-  const entry = (__state.balanceTable || {})[id];
+  __calls[id] = (__calls[id] || 0) + 1;
+  let entry = (__state.balanceTable || {})[id];
+  if (Array.isArray(entry)) entry = entry[Math.min(__calls[id] - 1, entry.length - 1)];
   if (entry === null || entry === undefined) return { status: 500, body: null };
   if (entry.__error === true) throw new Error(entry.message || 'api_unreachable');
   return entry;
 }
-// The owner-scoped reads now go through the session helper; in this
-// harness it is the same stubbed table (a live session is assumed).
-const walletApiJson = apiJsonTimeout;
+// The vm's wall-clock deadline is 5 s and its timer never fires, so
+// the retry backoff below runs on an immediate timer here: the retry
+// COUNT and the final text are what this harness asserts, not the
+// delay (the browser uses the real setTimeout; the schedule is
+// asserted from source in test 38). Assignment, not a declaration:
+// the vm already provides a global setTimeout.
+setTimeout = function (fn) { fn(); return 0; };
 function __snapshot() {
   const out = {};
   const titles = {};
@@ -1634,7 +1641,7 @@ test('55. diagnostics live under Advanced / Security; audit events carry their l
   notOk(noOwner.includes('owner '), 'no owner label without an event owner');
   ok(page.auditEventsHtml([]).includes('No audit events recorded for this wallet.'), 'empty events stay honest');
   const detailSrc = extractFunctionSource('showAgentWalletDetail');
-  ok(detailSrc.includes('auditEventsHtml(events)'), 'detail builds events through the labelled renderer');
+  ok(detailSrc.includes('auditEventsHtml(events, w.ownerWalletAddress)'), 'detail builds events through the labelled renderer, with the record owner so old events read as history');
   ok(detailSrc.includes('agentWalletCardHtml(w, panelPaymentGateFor(w.agentId), sendForm + detailNotes + detailControls, eventsHtml)'), 'events ride inside details, controls and send stay outside');
 });
 

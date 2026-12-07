@@ -538,8 +538,11 @@ test('11. session failure does not bypass payment: prepare + skills invoke still
     const { pairingId } = await provisionAgent1004(stack);
     await grantAgent1004(stack, pairingId);
     const token = `${pair.session!.id}.${pair.session!.secret}`;
+    // Standalone fixture: the wallet is provisioned under AUTHORIZER, so
+    // the skills mismatch presents SIGNER (never the wallet owner); the
+    // prepare mismatch presents GRANTOR (never the session owner).
     const prepareBody = { agentId: '1004', ownerWalletAddress: GRANTOR, network: CAIP2 };
-    const skillBody = { agentId: '1004', ownerWalletAddress: GRANTOR, network: CAIP2, skill: 'wallet_get_status', args: {} };
+    const skillBody = { agentId: '1004', ownerWalletAddress: SIGNER, network: CAIP2, skill: 'wallet_get_status', args: {} };
     // PR2: prepare is owner-scoped. Without a usable session it is 401 and
     // never reaches the presenter check; with a live session for the pairing
     // signer, the wrong presenter is still 422 owner_mismatch. Skills keep
