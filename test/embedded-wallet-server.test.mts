@@ -110,6 +110,12 @@ async function api(port: number, path: string, body?: unknown): Promise<{ status
   return { status: res.status, json };
 }
 
+function makeVaultSession() {
+  const sessions = new SessionManager();
+  const { token } = sessions.createSession({ walletAddress: OWNER, agentId: '1004', network: CAIP2, pairingId: 'vault-test' });
+  return { sessions, token, vaultAuth: { authorization: `Bearer ${token}` } };
+}
+
 async function buildManager() {
   const pairing = new PairingStore({ now: () => NOW_MS });
   const c = pairing.issueChallenge('agent-1', CAIP2);
@@ -231,7 +237,7 @@ async function buildVaultServer(extraDeps: Record<string, unknown> = {}) {
   });
   const session = new WalletSession();
   const store = new PairingStore({ now: () => NOW_MS });
-  const { sessions, vaultAuth } = makeVaultSession();
+  const { sessions, vaultAuth, token } = makeVaultSession();
   const h = await startServer({
     store,
     session,
@@ -244,7 +250,7 @@ async function buildVaultServer(extraDeps: Record<string, unknown> = {}) {
     ...extraDeps,
     agentWallet: { context: ctx },
   });
-  return { h, mgr, wallet, signingPublicKeyHex, vault, pass, root, vaultAuth };
+  return { h, mgr, wallet, signingPublicKeyHex, vault, pass, root, vaultAuth, ownerToken: token };
 }
 
 test('01. request → approve → signed transaction, verified against the wallet key', async () => {
@@ -767,9 +773,10 @@ test('14. vault gate: a session must be live, unrevoked, unexpired, and the conf
 });
 
 test('15. wallet serialisation carries the six-stage lifecycle from record + vault attestation', async () => {
-  const { h, wallet, root } = await buildVaultServer();
+  const { h, wallet, root, ownerToken } = await buildVaultServer();
+  const auth = { Authorization: `Bearer ${ownerToken}` };
   try {
-    const list = await api(h.port, `/api/wallets?owner=${OWNER}`);
+    const list = await api(h.port, `/api/wallets?owner=${OWNER}`, undefined, auth);
     eq(list.status, 200, 'list ok');
     const w = (list.json.wallets as Array<Record<string, unknown>>).find((x) => x['walletId'] === wallet.walletId);
     ok(w !== undefined, 'provisioned wallet listed');
@@ -786,7 +793,7 @@ test('15. wallet serialisation carries the six-stage lifecycle from record + vau
     eq(lc.ready, false, 'ready false');
     eq(lc.firstUnmet, 'ON_CHAIN', 'first unmet stage named');
     eq(w!['recoveryCredentialStatus'], 'not_installed', 'recovery status serialised');
-    const detail = await api(h.port, `/api/wallet?walletId=${wallet.walletId}`);
+    const detail = await api(h.port, `/api/wallet?walletId=${wallet.walletId}`, undefined, auth);
     const dw = detail.json.wallet as { lifecycle?: { ready: boolean } };
     eq(dw.lifecycle?.ready, false, 'detail route carries the same lifecycle');
   } finally {

@@ -6676,7 +6676,7 @@
         for (let attempt = 0; attempt < 4; attempt++) {
           let retryable = false;
           try {
-            const res = await apiJsonTimeout('/api/wallet/balance?walletId=' + encodeURIComponent(w.walletId), undefined, 10000);
+            const res = await walletApiJson('/api/wallet/balance?walletId=' + encodeURIComponent(w.walletId), undefined, 10000);
             if (res.status === 200) { body = res.body; failure = null; break; }
             failure = { kind: 'http', status: res.status, error: res.body && res.body.error ? String(res.body.error) : '' };
             retryable = res.status >= 500 || res.status === 429 || res.status === 408;
@@ -7781,36 +7781,6 @@
       if (status !== 200) throw new Error('wallets_http_' + status + (body && body.error ? ': ' + body.error : ''));
       if (!body || body.ok !== true || !Array.isArray(body.wallets)) throw new Error('wallets_malformed');
       return body.wallets;
-    }
-
-    // Same list read for an explicitly given owner address — the
-    // session-free path. fetchOwnerWallets above keys on the live
-    // session owner and still throws wallet_not_connected without
-    // one; this one keys on a public owner resolved from GET
-    // /api/agent, so the Wallet page can render public data with no
-    // session. Same validation, same session-free helper. The read
-    // exposes no key material and the balance reads behind the
-    // rendered cards are public chain data.
-    async function fetchWalletsForOwner(ownerAddress) {
-      const { status, body } = await apiJsonTimeout('/api/wallets?owner=' + encodeURIComponent(ownerAddress), undefined, 10000);
-      if (status !== 200) throw new Error('wallets_http_' + status + (body && body.error ? ': ' + body.error : ''));
-      if (!body || body.ok !== true || !Array.isArray(body.wallets)) throw new Error('wallets_malformed');
-      return body.wallets;
-    }
-
-    // Public owner for the session-free Wallet list: the registry
-    // owner for the default agent, from GET /api/agent via
-    // fetchRegistryOwner (public chain data; the listing fallback is
-    // inside that helper). Null when no public owner resolves — the
-    // caller then reports honestly instead of inventing one.
-    async function fetchPublicOwner() {
-      let agentId = '';
-      try {
-        const cfg = await fetchPairingConfig();
-        if (cfg && cfg.defaultAgentId) agentId = String(cfg.defaultAgentId);
-      } catch { return null; }
-      if (!agentId) return null;
-      return fetchRegistryOwner(agentId);
     }
 
     // GET /api/config — network + default agent id. Cached for the session.
@@ -12034,46 +12004,14 @@
       setWalletHeroContextRows(selectedId);
       let wallets;
       if (!hasSession) {
-        // No session — render the list from the public owner instead
-        // of an empty page. The owner comes from the public registry
-        // record (GET /api/agent), never from a session; the list
-        // behind it is public chain data. Which view renders is
-        // decided by the agent selection below, never by the session:
-        // a selected agent shows its full wallet card, no selection
-        // shows the agent list. Every action on a rendered card
-        // still needs a session: Send opens the detail view
-        // (session-gated there), Pause/Revoke live only in that
-        // detail view, and authorize/revoke and the spending policy
-        // need a live wallet signature — all fail closed without one,
-        // so nothing here can act unauthenticated.
-        const publicOwner = await fetchPublicOwner();
-        if (!publicOwner) {
-          if (statusEl) statusEl.textContent = 'No active owner session and no public owner could be resolved — connect your Concordium Wallet from the header to see your agent wallets.';
-          setBadgeText(badgeEl, 'UNAVAILABLE', 'badge-failed');
-          return;
-        }
-        if (statusEl && mount.innerHTML === '') statusEl.textContent = 'Loading public wallet data…';
-        try {
-          wallets = await fetchWalletsForOwner(publicOwner);
-        } catch (err) {
-          // Preserve-last-good applies to the selected agent view
-          // only: a failed list read never clears the selected card
-          // that is already on screen — the error rides on the
-          // status line and the badge goes stale instead. The mount
-          // is cleared on a first load, when nothing good was ever
-          // shown, and on every failed list read, when no agent is
-          // selected: the list is never retained as the active
-          // wallet.
-          if (selectedId && mount.innerHTML !== '') {
-            if (statusEl) statusEl.innerHTML = 'Showing public wallet data — the wallet list could not be refreshed (' + escapeHtml(errText(err)) + '). Last shown wallets retained.';
-            setBadgeText(badgeEl, 'LIVE — STALE', 'badge-inconclusive');
-          } else {
-            if (statusEl) statusEl.innerHTML = 'Agent wallets unavailable — ' + escapeHtml(errText(err)) + ' No agent wallet data shown.';
-            setBadgeText(badgeEl, 'UNAVAILABLE', 'badge-failed');
-            mount.innerHTML = '';
-          }
-          return;
-        }
+        // No live pairing session: wallet reads are owner-scoped server-
+        // side, so there is nothing honest to fetch — never fall back to
+        // a public-owner read, and never keep the previous owner's
+        // cards on screen for a different (or no) session.
+        mount.innerHTML = '';
+        if (statusEl) statusEl.textContent = 'Connect your Concordium Wallet and pair your agent to view agent wallets.';
+        setBadgeText(badgeEl, 'UNAVAILABLE', 'badge-failed');
+        return;
       } else {
         // The status line sits directly above the cards: resetting it to
         // the 1-line 'Loading…' text on every refresh collapses its
@@ -12749,7 +12687,7 @@
       let body = null;
       for (let attempt = 0; attempt < 2; attempt++) {
         try {
-          const res = await apiJsonTimeout('/api/wallet/balance?address=' + encodeURIComponent(account), undefined, 10000);
+          const res = await walletApiJson('/api/wallet/balance?address=' + encodeURIComponent(account), undefined, 10000);
           body = res.status === 200 ? res.body : null;
           if (body && body.ok === true && body.available === true && typeof body.balanceMicroCcd === 'string') break;
           body = null;

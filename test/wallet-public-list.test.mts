@@ -369,41 +369,36 @@ test('04. detail keeps the full card — it is not a compact list row', () => {
 
 // ── Agent list (no selection) ────────────────────────────────────────
 
-test('05. no session and no agent selected renders the agent list, never a wallet card', async () => {
+test('05. no session renders nothing: wallet reads are owner-scoped now (PR1)', async () => {
   const h = makeWalletListSession();
   const snap = await h.run({ owner: null, publicOwner: OWNER, wallets: [liveWallet()] });
-  ok(snap.mount.includes('<div class="agent-compact-row">ROW 1004</div>'), 'the list renders one row per agent wallet');
-  notOk(snap.mount.includes('agent-runtime-card'), 'no full wallet card without a selected agent');
-  notOk(snap.mount.includes('data-live-balance'), 'no balance figure in the list view');
-  for (const word of ['QR', 'Send', 'Receive', 'Assets', 'Activity']) {
-    notOk(snap.mount.includes(word), 'no ' + word + ' in the list view');
-  }
-  eq(snap.badge, 'LIVE — BACKEND', 'list render carries the live badge');
-  ok(snap.statusText.includes('1 agent wallet (public data — read-only)'), 'status says the data is public');
-  ok(snap.statusText.includes('Select one to view its Agent Wallet'), 'status says how to open a wallet');
-  notOk(snap.statusText.includes('for owner'), 'the loaded line never names a session owner when there is none');
-  eq(snap.fetchCalls, 1, 'one public list read');
+  eq(snap.mount, '', 'no session means no list read, no rows');
+  notOk(snap.mount.includes('agent-runtime-card'), 'no wallet card without a session');
+  notOk(snap.mount.includes('data-live-balance'), 'no balance figure without a session');
+  eq(snap.badge, 'UNAVAILABLE', 'badge says unavailable without a session');
+  ok(snap.statusText.includes('pair your agent to view agent wallets'), 'status names the missing pairing');
+  eq(snap.fetchCalls, 0, 'no wallet list read is attempted without a session');
   eq(snap.bindCalls, 0, 'no card actions to bind on the list render');
   eq(snap.balanceCalls, 0, 'no balance read in the list view');
   eq(snap.activityCalls, 0, 'no activity read in the list view');
   eq(JSON.stringify(snap.rowsHidden), JSON.stringify([true, true, true]), 'provider / settlement hero rows hide with no agent selected');
 });
 
-test('06. no session and no public owner is an honest empty state, not a fake list', async () => {
+test('06. no session and no public owner is the same honest empty state (PR1)', async () => {
   const h = makeWalletListSession();
   const snap = await h.run({ owner: null, publicOwner: null, wallets: [liveWallet()] });
-  eq(snap.mount, '', 'nothing renders without a resolvable public owner');
+  eq(snap.mount, '', 'nothing renders without a session');
   eq(snap.badge, 'UNAVAILABLE', 'the badge says unavailable');
-  ok(snap.statusText.includes('No active owner session and no public owner could be resolved'), 'the status names both missing pieces');
-  eq(snap.fetchCalls, 0, 'no list read is attempted without an owner');
+  ok(snap.statusText.includes('pair your agent to view agent wallets'), 'the status names the missing pairing');
+  eq(snap.fetchCalls, 0, 'no list read is attempted without a session');
 });
 
-test('07. an empty public list is EMPTY, not live', async () => {
+test('07. an empty session list is EMPTY, not live (PR1)', async () => {
   const h = makeWalletListSession();
-  const snap = await h.run({ owner: null, publicOwner: OWNER, wallets: [] });
+  const snap = await h.run({ owner: sessionOwner(), wallets: [] });
   eq(snap.mount, '', 'no cards for zero wallets');
   eq(snap.badge, 'EMPTY', 'zero wallets is EMPTY');
-  ok(snap.statusText.includes('No agent wallets yet for the public owner'), 'empty text names the public owner, not a session');
+  ok(snap.statusText.includes('No agent wallets yet — create an agent on the My Agents page first'), 'empty text names the session path');
 });
 
 test('08. the session path with a selected agent renders only that agent wallet card', async () => {
@@ -622,7 +617,7 @@ test('25. a disconnect after a live session returns the Wallet page to the agent
   const first = await h.run({ owner: sessionOwner(), wallets: [liveWallet()] }, WALLET_ID);
   ok(first.mount.includes('agent-runtime-card'), 'selected view shows the card');
   const second = await h.run({ owner: null, publicOwner: OWNER, wallets: [liveWallet()] });
-  ok(second.mount.includes('ROW 1004'), 'after the session ends the list renders again');
+  eq(second.mount, '', 'after the session ends nothing renders (owner-scoped reads, PR1)');
   notOk(second.mount.includes('agent-runtime-card'), 'the card is gone once the session ends');
 });
 

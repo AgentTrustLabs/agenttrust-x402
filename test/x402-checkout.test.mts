@@ -23,6 +23,7 @@ import { InMemoryWalletKeyStore } from '../src/pairing/walletSigner.js';
 import { WalletStore } from '../src/pairing/walletStore.js';
 import { PairingStore } from '../src/pairing/pairing.js';
 import { WalletSession } from '../src/pairing/walletSession.js';
+import { SessionManager } from '../src/pairing/sessions.js';
 import { PermissionManager } from '../src/pairing/permissions.js';
 import { createAgentWalletContextRegistry } from '../src/pairing/agentWalletContextRegistry.js';
 import { createCheckoutService } from '../src/pairing/checkout.js';
@@ -121,10 +122,12 @@ async function startServer(deps: Parameters<typeof createPairingHandler>[0]): Pr
   return { port, close: () => new Promise<void>((r) => server.close(() => r())) };
 }
 
-async function api(port: number, path: string, body?: unknown): Promise<{ status: number; json: any }> {
+async function api(port: number, path: string, body?: unknown, bearer?: string): Promise<{ status: number; json: any }> {
+  const headers: Record<string, string> = body === undefined ? {} : { 'content-type': 'application/json' };
+  if (bearer !== undefined) headers['Authorization'] = `Bearer ${bearer}`;
   const res = await fetch(`http://127.0.0.1:${port}${path}`, {
     method: body === undefined ? 'GET' : 'POST',
-    headers: body === undefined ? undefined : { 'content-type': 'application/json' },
+    headers: Object.keys(headers).length === 0 ? undefined : headers,
     body: body === undefined ? undefined : JSON.stringify(body),
   });
   const text = await res.text();
@@ -279,9 +282,12 @@ async function buildStack(opts: StackOptions = {}) {
     if (micro === undefined) return null;
     return fakeAccountInfo(address, micro);
   };
+  const sessions = new SessionManager();
+  const ownerToken = sessions.createSession({ walletAddress: OWNER, agentId: 'agent-1', network: CAIP2, pairingId }).token;
   const server = await startServer({
     store: pairing,
     session: new WalletSession(),
+    sessions,
     config: { network: CAIP2, defaultAgentId: '1004', genesisHash: GENESIS },
     getAccountInfo: getAccountInfoFake as never,
     verifyAgentIdentity: async () => ({ trusted: true, verdict: 'TRUSTED' }),
@@ -311,6 +317,7 @@ async function buildStack(opts: StackOptions = {}) {
     verifyCalls,
     server,
     readiness,
+    ownerToken,
   };
 }
 
@@ -1055,7 +1062,7 @@ test('agent-wallet routes work through the registry (session id == pairing id)',
 test('balance route is a live chain read, honest about failures', async () => {
   const stack = await buildStack();
   try {
-    const byWallet = await api(stack.server.port, '/api/wallet/balance?walletId=' + stack.wallet.walletId);
+    const byWallet = await api(stack.server.port, '/api/wallet/balance?walletId=' + stack.wallet.walletId, undefined, stack.ownerToken);
     assert.equal(byWallet.status, 200, JSON.stringify(byWallet.json));
     assert.equal(byWallet.json.ok, true);
     assert.equal(byWallet.json.available, true);
@@ -1063,22 +1070,26 @@ test('balance route is a live chain read, honest about failures', async () => {
     assert.equal(byWallet.json.balanceMicroCcd, '1234567');
     assert.equal(byWallet.json.balanceCcd, '1.234567');
     assert.equal(byWallet.json.accountAddress, AGENT_ACCOUNT);
-    const byAddress = await api(stack.server.port, '/api/wallet/balance?address=' + OWNER);
+    const byAddress = await api(stack.server.port, '/api/wallet/balance?address=' + OWNER, undefined, stack.ownerToken);
     assert.equal(byAddress.status, 200, JSON.stringify(byAddress.json));
     assert.equal(byAddress.json.balanceMicroCcd, '7000000');
-    const unknownWallet = await api(stack.server.port, '/api/wallet/balance?walletId=no-such-wallet');
+    const unknownWallet = await api(stack.server.port, '/api/wallet/balance?walletId=no-such-wallet', undefined, stack.ownerToken);
     assert.equal(unknownWallet.status, 404);
-    const unknownAddress = await api(stack.server.port, '/api/wallet/balance?address=' + FEE_PAYER);
-    assert.equal(unknownAddress.status, 422);
-    assert.match(String(unknownAddress.json.error), /account_not_found/);
-    const noParam = await api(stack.server.port, '/api/wallet/balance');
+    // PR1: an address the session owner does not own is refused before any
+    // chain read (404 wallet_not_found), never an existence oracle.
+    const unknownAddress = await api(stack.server.port, '/api/wallet/balance?address=' + FEE_PAYER, undefined, stack.ownerToken);
+    assert.equal(unknownAddress.status, 404);
+    assert.equal(unknownAddress.json.error, 'wallet_not_found');
+    const unauthenticated = await api(stack.server.port, '/api/wallet/balance?walletId=' + stack.wallet.walletId);
+    assert.equal(unauthenticated.status, 401);
+    const noParam = await api(stack.server.port, '/api/wallet/balance', undefined, stack.ownerToken);
     assert.equal(noParam.status, 400);
   } finally {
     await stack.server.close();
   }
   const unfunded = await buildStack({ funded: false });
   try {
-    const noAccount = await api(unfunded.server.port, '/api/wallet/balance?walletId=' + unfunded.wallet.walletId);
+    const noAccount = await api(unfunded.server.port, '/api/wallet/balance?walletId=' + unfunded.wallet.walletId, undefined, unfunded.ownerToken);
     assert.equal(noAccount.status, 200, JSON.stringify(noAccount.json));
     assert.equal(noAccount.json.available, false);
     assert.equal(noAccount.json.reason, 'account_not_found');
@@ -1087,7 +1098,7 @@ test('balance route is a live chain read, honest about failures', async () => {
   }
   const down = await buildStack({ nodeDown: true });
   try {
-    const downRes = await api(down.server.port, '/api/wallet/balance?address=' + OWNER);
+    const downRes = await api(down.server.port, '/api/wallet/balance?address=' + OWNER, undefined, down.ownerToken);
     assert.equal(downRes.status, 502);
     assert.match(String(downRes.json.error), /node_unavailable/);
   } finally {

@@ -64,6 +64,7 @@ const NOW_MS = 1_000_000_000_000;
 // signer — never the authorizer.
 const SIGNER = '4dWn8miA4PB7qE7mQpAPtG71JNWz5BBsNJPuq98znRF5evZg4d';
 const AUTHORIZER = OWNER_PRIMARY_WALLET; // 3o2g…
+const GRANTOR = OWNER_PRIMARY_WALLET; // 3o2g… operator grantor, owner of #1500
 const AGENT_ACCOUNT = '3whdieGHx43KKRwQYbC5pAUdmWZ61B7yreNRU9i36MtdCvajR8';
 const FEE_PAYER = '3xRV448QMiTDyeAdiS9FfzZLWFUnKqTJZ2bx2aNd44zksrSxUK';
 const PAY_TO = '4dWn8miA4PB7qE7mQpAPtG71JNWz5BBsNJPuq98znRF5evZg4d';
@@ -151,6 +152,7 @@ async function buildServer(opts: { withSessions?: boolean; ttlSeconds?: number }
   });
   const signerKey = makeTestKey(SIGNER);
   const authorizerKey = makeTestKey(AUTHORIZER);
+
   const infos = new Map<string, unknown>([
     [SIGNER, signerKey.accountInfo],
     [AUTHORIZER, authorizerKey.accountInfo],
@@ -465,7 +467,7 @@ test('08. supersede: a second session for the same tuple revokes the first', asy
   }
 });
 
-test('09. session binds the pairing signer, not the provisioning authorizer', async () => {
+test('09. session binds the pairing signer; the operator grantor is bound to nothing', async () => {
   const stack = await buildServer();
   try {
     const pair = await pairAgent(stack, '1004', SIGNER, stack.signerKey);
@@ -474,10 +476,12 @@ test('09. session binds the pairing signer, not the provisioning authorizer', as
     const res = await api(stack.port, '/api/session', { headers: bearer(token) });
     eq(res.status, 200, 'validate status');
     eq(res.json.session.walletAddress, SIGNER, 'session walletAddress is the pairing signer (4dWn…)');
-    notOk(res.json.session.walletAddress === AUTHORIZER, 'session is not bound to the authorizer (3o2g…)');
-    // The wallet record itself belongs to the authorizer — the two
-    // identities stay distinct.
-    const wallets = await api(stack.port, `/api/wallets?owner=${AUTHORIZER}`);
+    notOk(res.json.session.walletAddress === GRANTOR, 'session is not bound to the operator grantor (3o2g…)');
+    // The wallet record itself belongs to the authorizer — for #1004 the
+    // authorizer is the same account as the pairing signer, so the
+    // session and the wallet agree on the owner; the grantor owns
+    // neither the session nor the wallet.
+    const wallets = await api(stack.port, `/api/wallets?owner=${AUTHORIZER}`, { headers: bearer(token) });
     eq(wallets.status, 200, 'wallet read status');
     eq(wallets.json.wallets.length, 1, 'one wallet for the authorizer');
     eq(wallets.json.wallets[0].walletId, walletId, 'wallet id');

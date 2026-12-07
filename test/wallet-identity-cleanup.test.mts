@@ -293,6 +293,9 @@ async function apiJsonTimeout(path) {
   if (!entry) return { status: 500, body: null };
   return entry;
 }
+// Owner-scoped balance read (PR1): the page sends the pairing session
+// bearer through walletApiJson; this harness stubs it with the same table.
+const walletApiJson = apiJsonTimeout;
 let walletBalanceSeq = 0;
 let lastGoodOwnerBalanceText = null;
 let lastGoodOwnerBalanceAt = null;
@@ -307,7 +310,7 @@ function __snapshot() {
     ],
     exports: ['refreshOwnerBalance'],
     data: {},
-    free: ['document', 'apiJsonTimeout', 'fmtMicroCcd', 'fmtStaleTime', 'setOwnerBalanceStaleNote', 'walletBalanceSeq', 'lastGoodOwnerBalanceText', 'lastGoodOwnerBalanceAt'],
+    free: ['document', 'apiJsonTimeout', 'walletApiJson', 'fmtMicroCcd', 'fmtStaleTime', 'setOwnerBalanceStaleNote', 'sessionBalanceAccount', 'walletBalanceSeq', 'lastGoodOwnerBalanceText', 'lastGoodOwnerBalanceAt'],
   });
   const run = async (table: unknown) => {
     session.setState({ balanceTable: table });
@@ -345,7 +348,7 @@ test('13. with no good value yet a failed read settles on Not available', async 
   eq(snap.calls, 2, 'a first read retries once');
   eq(snap.text, 'Not available', 'no good value means an honest Not available');
   eq(snap.stale, null, 'no stale marker without a kept value');
-  ok(extractFrom(html, 'refreshOwnerBalance').includes("apiJsonTimeout('/api/wallet/balance?address="), 'balance read keeps its endpoint');
+  ok(extractFrom(html, 'refreshOwnerBalance').includes("walletApiJson('/api/wallet/balance?address="), 'balance read keeps its endpoint (now session-authenticated)');
 });
 
 // ── runner ──────────────────────────────────────────────────────────────

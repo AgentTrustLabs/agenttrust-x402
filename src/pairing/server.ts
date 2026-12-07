@@ -839,6 +839,8 @@ function createApiHandler(deps: PairingServerDeps) {
     }
 
     if (method === 'GET' && url === '/api/approvals') {
+      const session = requireBearerSession(req, res);
+      if (!session) return;
       if (!perms) {
         json(res, 503, { ok: false, error: 'permission_store_unavailable' });
         return;
@@ -848,6 +850,10 @@ function createApiHandler(deps: PairingServerDeps) {
       const agent = q.get('agent');
       if (!wallet || !agent) {
         json(res, 400, { ok: false, error: 'wallet and agent query params required' });
+        return;
+      }
+      if (wallet !== session.walletAddress) {
+        json(res, 403, { ok: false, error: 'owner_mismatch' });
         return;
       }
       json(res, 200, { ok: true, approvals: perms.listApprovals(wallet, agent, config.network) });
@@ -1022,47 +1028,73 @@ function createApiHandler(deps: PairingServerDeps) {
     }
 
     if (method === 'GET' && url === '/api/activity') {
+      const session = requireBearerSession(req, res);
+      if (!session) return;
       if (!perms) {
         json(res, 503, { ok: false, error: 'permission_store_unavailable' });
         return;
       }
       const q = new URL(req.url ?? '/', 'http://x').searchParams;
       const wallet = q.get('wallet');
+      if (wallet !== null && wallet !== '' && wallet !== session.walletAddress) {
+        json(res, 403, { ok: false, error: 'owner_mismatch' });
+        return;
+      }
       const limit = Number(q.get('limit') ?? '50');
       const events = perms.activity(Number.isSafeInteger(limit) && limit > 0 && limit <= 200 ? limit : 50);
-      json(res, 200, { ok: true, events: wallet ? events.filter((e) => e.walletAddress === wallet) : events });
+      json(res, 200, { ok: true, events: events.filter((e) => e.walletAddress === session.walletAddress) });
       return;
     }
 
     // ── Agentic wallet routes ──────────────────────────────────
     const wallets = deps.walletManager;
 
-    // Wallet reads stay unauthenticated query-param reads (documented
-    // limitation — do not "fix" by gating without a separate decision):
-    // (signing-site/pair.html) reads /api/wallets + /api/wallet after a
-    // plain wallet connect, with no bearer session at all, and the
-    // prototype dashboard's owner-balance read sends no bearer either.
-    // The prototype dashboard does send a bearer on these reads via
-    // authenticatedJson, but the server does not require it. Gating
-    // them would break the served page's wallet panel. These reads
-    // expose no key material (signing keys stay in the vault) and the
-    // balance read is public chain data; payment and signing routes
-    // keep their own pairing + owner_mismatch gates regardless.
+    // Owner scoping (PR1): every wallet / activity read below requires a live
+    // pairing bearer session and answers only for the owner bound to it. The
+    // session's walletAddress IS the owner account (the pairing signer); the
+    // `owner`, `wallet`, `walletId`, `address`, `agentId`, `agent` query
+    // parameters are request hints only, never authority. A hint naming a
+    // different owner is refused with 403 owner_mismatch; a hint naming a
+    // resource that does not exist under the session owner is 404
+    // wallet_not_found (identical for "belongs to someone else" and "does not
+    // exist", so the route never confirms another owner's data). Missing or
+    // invalid session is 401. There is no default owner or default agent.
+    const ownerScoped = (req: IncomingMessage, res: ServerResponse): SessionRecord | null => {
+      const session = requireBearerSession(req, res);
+      if (!session) return null;
+      return session;
+    };
+    // True when a request hint (if present) names the session owner.
+    const hintMatchesOwner = (hint: string | null, session: SessionRecord): boolean =>
+      hint === null || hint === '' || hint === session.walletAddress;
+    const refuseForeignHint = (res: ServerResponse): void => {
+      json(res, 403, { ok: false, error: 'owner_mismatch' });
+    };
+    const walletForSession = (walletId: string, session: SessionRecord) => {
+      const w = wallets?.get(walletId);
+      if (!w || w.ownerWalletAddress !== session.walletAddress) return null;
+      return w;
+    };
+
     if (method === 'GET' && url === '/api/wallets') {
+      const session = ownerScoped(req, res);
+      if (!session) return;
       if (!wallets) {
         json(res, 503, { ok: false, error: 'wallet_store_unavailable' });
         return;
       }
       const owner = new URL(req.url ?? '/', 'http://x').searchParams.get('owner');
-      if (!owner) {
-        json(res, 400, { ok: false, error: 'owner query param required' });
+      if (!hintMatchesOwner(owner, session)) {
+        refuseForeignHint(res);
         return;
       }
-      json(res, 200, { ok: true, network: config.network, wallets: wallets.listByOwner(owner).map((w) => serialiseWallet(w, deps.provisioning, deps.vault)) });
+      json(res, 200, { ok: true, network: config.network, wallets: wallets.listByOwner(session.walletAddress).map((w) => serialiseWallet(w, deps.provisioning, deps.vault)) });
       return;
     }
 
     if (method === 'GET' && url === '/api/wallet') {
+      const session = ownerScoped(req, res);
+      if (!session) return;
       if (!wallets) {
         json(res, 503, { ok: false, error: 'wallet_store_unavailable' });
         return;
@@ -1072,7 +1104,7 @@ function createApiHandler(deps: PairingServerDeps) {
         json(res, 400, { ok: false, error: 'walletId query param required' });
         return;
       }
-      const w = wallets.get(walletId);
+      const w = walletForSession(walletId, session);
       if (!w) {
         json(res, 404, { ok: false, error: 'wallet_not_found' });
         return;
@@ -1088,6 +1120,8 @@ function createApiHandler(deps: PairingServerDeps) {
     // randomness — the stored build JSON stays in the provisioning DB
     // and is never served.
     if (method === 'GET' && url === '/api/wallet/provisioning') {
+      const session = ownerScoped(req, res);
+      if (!session) return;
       if (!wallets) {
         json(res, 503, { ok: false, error: 'wallet_store_unavailable' });
         return;
@@ -1102,7 +1136,7 @@ function createApiHandler(deps: PairingServerDeps) {
         json(res, 400, { ok: false, error: 'walletId query param required' });
         return;
       }
-      const w = wallets.get(walletId);
+      const w = walletForSession(walletId, session);
       if (!w) {
         json(res, 404, { ok: false, error: 'wallet_not_found' });
         return;
@@ -1138,6 +1172,8 @@ function createApiHandler(deps: PairingServerDeps) {
     // a wallet with no on-chain account yet is 200 with available:false.
     // No number is ever invented.
     if (method === 'GET' && url === '/api/wallet/balance') {
+      const session = ownerScoped(req, res);
+      if (!session) return;
       if (!wallets) {
         json(res, 503, { ok: false, error: 'wallet_store_unavailable' });
         return;
@@ -1148,7 +1184,7 @@ function createApiHandler(deps: PairingServerDeps) {
       let accountAddress: string | null = null;
       let resolvedWalletId: string | null = null;
       if (walletId) {
-        const w = wallets.get(walletId);
+        const w = walletForSession(walletId, session);
         if (!w) {
           json(res, 404, { ok: false, error: 'wallet_not_found' });
           return;
@@ -1158,6 +1194,13 @@ function createApiHandler(deps: PairingServerDeps) {
       } else if (address) {
         if (!validAddress(address)) {
           json(res, 400, { ok: false, error: 'invalid address' });
+          return;
+        }
+        // An address is a hint too: it must be the on-chain account of one of
+        // the session owner's wallets (never an arbitrary account read).
+        const owned = address === session.walletAddress || wallets.listByOwner(session.walletAddress).some((w) => w.accountAddress === address);
+        if (!owned) {
+          json(res, 404, { ok: false, error: 'wallet_not_found' });
           return;
         }
         accountAddress = address;

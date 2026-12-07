@@ -30,6 +30,7 @@ import { join } from 'node:path';
 import { WalletStore, type WalletRecord } from '../src/pairing/walletStore.js';
 import { ProvisioningStore, deriveProvisioningState } from '../src/pairing/agentProvisioning.js';
 import { WalletSession } from '../src/pairing/walletSession.js';
+import { SessionManager } from '../src/pairing/sessions.js';
 import { createPairingHandler } from '../src/pairing/server.js';
 
 const tests: Array<[string, () => Promise<void> | void]> = [];
@@ -42,6 +43,10 @@ const SENDER = '32VsMpTYVive9NbxYWdZw8AE5YYxNbkxmXfqocvUJaU7XdDU2E';
 const AGENT_KEY = 'aa'.repeat(32);
 const RECOVERY_KEY = 'bb'.repeat(32);
 const NOW_SEC = 1_790_000_000;
+// Owner-scoped reads (PR1): the harness server carries a session manager and
+// the get() helper presents the OWNER bearer like the real SPA does.
+const SESSIONS = new SessionManager();
+const OWNER_TOKEN = SESSIONS.createSession({ walletAddress: OWNER, agentId: '1004', network: CAIP2, pairingId: 'prov-test' }).token;
 
 function walletRecord(over: Partial<WalletRecord> = {}): WalletRecord {
   return {
@@ -101,7 +106,7 @@ async function startServer(deps: Parameters<typeof createPairingHandler>[0]): Pr
 }
 
 async function get(port: number, path: string) {
-  const res = await fetch(`http://127.0.0.1:${port}${path}`);
+  const res = await fetch(`http://127.0.0.1:${port}${path}`, { headers: { Authorization: `Bearer ${OWNER_TOKEN}` } });
   return { status: res.status, body: (await res.json()) as Record<string, any> };
 }
 
@@ -109,6 +114,7 @@ function handlerDeps(over: Record<string, unknown> = {}) {
   return {
     store: null as never,
     session: new WalletSession(),
+    sessions: SESSIONS,
     config: { network: CAIP2, defaultAgentId: '1004', genesisHash: GENESIS },
     getAccountInfo: async () => null,
     verifyAgentIdentity: async () => ({ ok: false, reason: 'unused' }) as never,

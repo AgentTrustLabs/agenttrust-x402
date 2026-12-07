@@ -839,6 +839,9 @@ async function walletApiJson(path) {
   if (entry.__error === true) throw new Error(entry.message || 'api_unreachable');
   return entry;
 }
+// The owner-scoped reads now go through the session helper; in this
+// harness it is the same stubbed table (a live session is assumed).
+const walletApiJson = apiJsonTimeout;
 function __snapshot() {
   const out = {};
   const titles = {};
@@ -866,7 +869,7 @@ function __snapshot() {
     ],
     exports: ['refreshLiveBalances'],
     data: {},
-    free: ['document', 'CSS', 'apiJsonTimeout', 'fmtMicroCcd', 'fmtCcdBalance', 'BALANCE_FRESH_MS', 'lastGoodBalanceAt', 'fmtStaleTime', 'balanceSpanHasGoodValue', 'markBalanceSpanStale', 'clearBalanceSpanStale'],
+    free: ['document', 'CSS', 'apiJsonTimeout', 'walletApiJson', 'fmtMicroCcd', 'fmtCcdBalance', 'BALANCE_FRESH_MS', 'lastGoodBalanceAt', 'fmtStaleTime', 'balanceSpanHasGoodValue', 'markBalanceSpanStale', 'clearBalanceSpanStale'],
   });
   const run = async (wallets: unknown[], balanceTable: Record<string, unknown>, spanWallets: string[], options?: { force?: boolean }) => {
     session.setState({ balanceTable, spanWallets });
@@ -1046,19 +1049,20 @@ test('36. wallet card styles: hero, orange Send, collapsible details, narrow act
   ok(cssRule('.runtime-pipeline-bar').includes('grid-template-columns: repeat(auto-fit, minmax(220px, 1fr))'), 'diagnostic bar still collapses by card width');
 });
 
-test('37. balance, wallet list and wallet detail reads need no pairing session', async () => {
-  // The three public reads go through the session-free helper now:
-  // no session credential exists anywhere in the balance harness,
-  // yet the hero still fills — the read no longer needs a session.
+test('37. balance, wallet list and wallet detail reads require the pairing session (PR1)', async () => {
+  // Owner-scoped server-side now: the three reads go through the
+  // session helper (walletApiJson) and the server refuses without a
+  // live bearer. The harness stubs walletApiJson with the same table
+  // apiJsonTimeout used to serve.
   const balances = extractFunctionSource('refreshLiveBalances');
-  ok(balances.includes("apiJsonTimeout('/api/wallet/balance?walletId="), 'balance read uses the session-free helper');
-  notOk(balances.includes('walletApiJson'), 'balance read no longer touches the session helper');
+  ok(balances.includes("walletApiJson('/api/wallet/balance?walletId="), 'balance read uses the session helper');
+  notOk(balances.includes("apiJsonTimeout('/api/wallet/balance?walletId="), 'balance read no longer uses the session-free helper');
   const wallets = extractFunctionSource('fetchOwnerWallets');
-  ok(wallets.includes("apiJsonTimeout('/api/wallets?owner="), 'wallet list read uses the session-free helper');
-  notOk(wallets.includes('walletApiJson'), 'wallet list read no longer touches the session helper');
+  ok(wallets.includes("walletApiJson('/api/wallets?owner="), 'wallet list read uses the session helper');
+  notOk(wallets.includes("apiJsonTimeout('/api/wallets?owner="), 'wallet list read no longer uses the session-free helper');
   const one = extractFunctionSource('fetchAgentWallet');
-  ok(one.includes("apiJsonTimeout('/api/wallet?walletId="), 'single wallet read uses the session-free helper');
-  notOk(one.includes('walletApiJson'), 'single wallet read no longer touches the session helper');
+  ok(one.includes("walletApiJson('/api/wallet?walletId="), 'single wallet read uses the session helper');
+  notOk(one.includes("apiJsonTimeout('/api/wallet?walletId="), 'single wallet read no longer uses the session-free helper');
   // The session helper itself is still reserved for the reads that
   // genuinely need a session (A2A task history).
   const a2a = extractFunctionSource('a2aSessionFetch');
