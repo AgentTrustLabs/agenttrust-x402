@@ -244,12 +244,20 @@ async function main(): Promise<void> {
   // Workflow engine on the same state DB + task store. Agent ownership for
   // delegation validation comes from the registry resolver above.
   const { SqliteWorkflowBackend } = await import('../src/pairing/workflowSqlite.js');
+  // Unified policy engine on the same state DB. Enforcement domains
+  // (permission manager, skills registry, runtime registry) stay
+  // authoritative; the engine is the single decision boundary in front.
+  const { SqlitePolicyBackend } = await import('../src/pairing/policySqlite.js');
+  const { PolicyEngine } = await import('../src/pairing/policyEngine.js');
+  const policyBackend = new SqlitePolicyBackend(stateDbPath);
+  const policy = new PolicyEngine({ backend: policyBackend });
   const { WorkflowEngine } = await import('../src/pairing/workflowEngine.js');
   const workflowBackend = new SqliteWorkflowBackend(stateDbPath);
   const workflows = new WorkflowEngine({
     backend: workflowBackend,
     tasks: a2aTasks,
     skills,
+    policy,
     agentOwner: (agentId: string) => {
       if (agentId === DEFAULT_AGENT_ID) return configuredOwner;
       const found = walletManager.findByAgent(agentId, NETWORK);
@@ -459,6 +467,7 @@ async function main(): Promise<void> {
       vault,
       skills,
       workflows,
+      policy,
       workflowsAgentOwner: (agentId: string) => {
         if (agentId === DEFAULT_AGENT_ID) return configuredOwner;
         const found = walletManager.findByAgent(agentId, NETWORK);
@@ -500,6 +509,7 @@ async function main(): Promise<void> {
     // Lock first: wipe the passphrase and every decrypted seed before
     // the process exits. Then close the durable stores.
     try { vault.lock(); } catch { /* best effort: the process is exiting */ }
+    try { policy.close(); } catch { /* best effort */ }
     try { workflows.close(); } catch { /* best effort */ }
     try { a2aTasks.close(); } catch { /* best effort */ }
     try { stores.close(); } catch { /* best effort */ }

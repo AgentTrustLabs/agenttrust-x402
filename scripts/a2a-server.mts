@@ -470,6 +470,11 @@ async function main(): Promise<void> {
   console.log(
     `a2a server: task token ${taskTokenExplicit ? 'configured' : 'generated for this process'} (fingerprint ${taskToken.slice(0, 8)}…) — task API requests must carry Authorization: Bearer <token>${taskTokenExplicit ? '' : '; set AGENTTRUST_A2A_TASK_TOKEN / --task-token to the same value on the server and on every task client'}`,
   );
+  // Unified policy boundary for paid execution. Wired from the same state DB
+  // the task store uses; the payment verification path stays mandatory.
+  const { PolicyEngine } = await import('../src/pairing/policyEngine.js');
+  const { SqlitePolicyBackend } = await import('../src/pairing/policySqlite.js');
+  const policy = new PolicyEngine({ backend: new SqlitePolicyBackend(stateDbPath) });
   const a2a = new A2AServer({
     agentId,
     agentCard,
@@ -481,6 +486,8 @@ async function main(): Promise<void> {
     network,
     chainVerifier,
     taskToken,
+    policy,
+    policyOwner: owner,
   });
   httpServer.on('request', a2a.requestListener);
 
@@ -488,6 +495,11 @@ async function main(): Promise<void> {
     console.log('\na2a server: shutting down…');
     facilitatorLiveness.stop();
     httpServer.close(() => {
+      try {
+        policy.close();
+      } catch {
+        /* already closed */
+      }
       try {
         taskStore.close();
       } catch {

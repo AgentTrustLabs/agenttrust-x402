@@ -29,6 +29,7 @@ import { getA2ASkill } from '../a2a/skills.js';
 import { a2aTimestamp, type Artifact, type Task } from '../a2a/types.js';
 import type { SkillRegistry } from './skillRegistry.js';
 import type { SkillSandbox } from './skillSandbox.js';
+import type { PolicyEngine } from './policyEngine.js';
 
 /** The subset of A2ATaskStore the worker needs (structurally satisfied by it). */
 export interface RuntimeTaskStore {
@@ -64,6 +65,16 @@ export interface RuntimeWorkerOptions {
   sandbox?: SkillSandbox;
   /** Capabilities this runtime provides when executing sandboxed skills. */
   providedCapabilities?: string[];
+  /**
+   * Unified policy engine. When wired, every registered-skill execution is
+   * decided by the policy boundary BEFORE the sandbox runs (the registry
+   * authorization becomes the decision's domain check).
+   */
+  policy?: PolicyEngine;
+  /** Owner account the policy decisions are scoped to (required with policy). */
+  policyOwner?: string;
+  /** CAIP-2 network id the decisions are evaluated against. */
+  network?: string;
 }
 
 export type ExecutedTask = {
@@ -138,11 +149,33 @@ export class RuntimeWorker {
         return { taskId: record.taskId, skillId: record.skillId, outcome: 'failed', reason: 'skill_not_available' };
       }
       version = versions[0]!;
-      const auth = registry.authorizeExecution(this.opts.agentId, record.skillId, version, this.opts.providedCapabilities ?? []);
-      if (!auth.ok) {
-        return { taskId: record.taskId, skillId: record.skillId, skillVersion: version, outcome: 'failed', reason: `unauthorized:${auth.reason}` };
+      if (this.opts.policy) {
+        // Unified policy boundary: the registry authorization runs as the
+        // decision's domain check, so a registry refusal still wins.
+        const decision = this.opts.policy.decide({
+          agentId: this.opts.agentId,
+          runtimeId: this.opts.runtimeId,
+          owner: this.opts.policyOwner ?? '',
+          action: 'skill.invoke',
+          resource: record.skillId,
+          network: this.opts.network ?? '',
+          capabilities: this.opts.providedCapabilities ?? [],
+          domainCheck: () => {
+            const r = registry.authorizeExecution(this.opts.agentId, record.skillId, version!, this.opts.providedCapabilities ?? []);
+            return r.ok ? { ok: true } : { ok: false, reason: r.reason };
+          },
+        });
+        if (decision.result !== 'ALLOW') {
+          return { taskId: record.taskId, skillId: record.skillId, skillVersion: version, outcome: 'failed', reason: `policy_deny:${decision.reasonCode}` };
+        }
+        integrityHash = registry.get(record.skillId, version).stored?.integrityHash;
+      } else {
+        const auth = registry.authorizeExecution(this.opts.agentId, record.skillId, version, this.opts.providedCapabilities ?? []);
+        if (!auth.ok) {
+          return { taskId: record.taskId, skillId: record.skillId, skillVersion: version, outcome: 'failed', reason: `unauthorized:${auth.reason}` };
+        }
+        integrityHash = auth.integrityHash;
       }
-      integrityHash = auth.integrityHash;
     }
 
     // Claim: only the writer that moves SUBMITTED → WORKING executes.

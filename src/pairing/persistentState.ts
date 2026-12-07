@@ -42,7 +42,7 @@
 import { DatabaseSync } from 'node:sqlite';
 
 /** Current schema version. Bump when a new migration is appended. */
-export const STATE_SCHEMA_VERSION = 5;
+export const STATE_SCHEMA_VERSION = 6;
 
 /** v1 schema, exported so the migration test can build a genuine v1 file. */
 export const MIGRATION_V1 = `
@@ -350,7 +350,50 @@ CREATE INDEX IF NOT EXISTS ix_workflow_steps_instance ON workflow_steps (instanc
 `;
 
 /** Migrations in version order. Index i applies version i + 1. */
-const MIGRATIONS: string[] = [MIGRATION_V1, MIGRATION_V2, MIGRATION_V3, MIGRATION_V4, MIGRATION_V5];
+/**
+ * v6: unified policy documents and the append-only decision audit trail.
+ *
+ * Policies are immutable per (policy_id, version); a change writes a new
+ * version row. Decisions record every ALLOW/DENY/REQUIRE_APPROVAL outcome
+ * with the policy version that produced it. Neither table stores secrets.
+ */
+const MIGRATION_V6 = `
+CREATE TABLE IF NOT EXISTS policies (
+  policy_id       TEXT NOT NULL,
+  version         TEXT NOT NULL,
+  owner           TEXT NOT NULL,
+  agent_id        TEXT NOT NULL,
+  action          TEXT NOT NULL,
+  policy_json     TEXT NOT NULL,
+  integrity_hash  TEXT NOT NULL,
+  status          TEXT NOT NULL,
+  created_at      INTEGER NOT NULL,
+  PRIMARY KEY (policy_id, version)
+);
+CREATE INDEX IF NOT EXISTS ix_policies_owner_agent ON policies (owner, agent_id, action);
+
+CREATE TABLE IF NOT EXISTS policy_decisions (
+  decision_id      TEXT PRIMARY KEY,
+  owner            TEXT NOT NULL,
+  agent_id         TEXT NOT NULL,
+  runtime_id       TEXT,
+  action           TEXT NOT NULL,
+  resource         TEXT NOT NULL,
+  network          TEXT NOT NULL,
+  amount_micro_ccd TEXT,
+  recipient        TEXT,
+  result           TEXT NOT NULL CHECK (result IN ('ALLOW', 'DENY', 'REQUIRE_APPROVAL')),
+  reason_code      TEXT NOT NULL,
+  policy_id        TEXT,
+  policy_version   TEXT,
+  approval_id      TEXT,
+  digest           TEXT NOT NULL,
+  decided_at       INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS ix_policy_decisions_owner ON policy_decisions (owner, decided_at);
+`;
+
+const MIGRATIONS: string[] = [MIGRATION_V1, MIGRATION_V2, MIGRATION_V3, MIGRATION_V4, MIGRATION_V5, MIGRATION_V6];
 
 /**
  * Open (or create) the state database at `path` (`:memory:` is allowed for

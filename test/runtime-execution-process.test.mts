@@ -155,6 +155,55 @@ test('02. signing client fails closed when the control plane is unreachable', as
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
+test('03. REAL PROCESS: policy boundary decides execution in the spawned runtime', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'runtime-policy-proc-'));
+  const cp = await buildControlPlane(dir);
+  const taskDb = join(dir, 'state.db');
+  const { SkillRegistry } = await import('../src/pairing/skillRegistry.js');
+  const { SqliteSkillRegistryBackend } = await import('../src/pairing/skillSqlite.js');
+  const { PolicyEngine } = await import('../src/pairing/policyEngine.js');
+  const { SqlitePolicyBackend } = await import('../src/pairing/policySqlite.js');
+  const skills = new SkillRegistry(new SqliteSkillRegistryBackend(taskDb));
+  ok(skills.register({ skillId: 'echo', name: 'Echo', description: 'echo', version: '1.0.0', compatibility: '>=1.0.0 <2.0.0', inputSchema: { kind: 'text' }, outputSchema: { kind: 'text-json' }, requiredCapabilities: [], requiredPermissions: [], executionConstraints: { network: false, writeFilesystem: false, stateDbAccess: false }, resourceLimits: { timeoutMs: 5000, maxOutputBytes: 65536, maxConcurrency: 2, maxMemoryKb: 65536 }, risk: 'low', publisher: OWNER, status: 'active' }).ok, 'echo registered');
+  ok(skills.grant({ agentId: AGENT_A, skillId: 'echo', version: '1.0.0', grantedBy: OWNER }).ok, 'grant');
+  skills.close();
+  const policy = new PolicyEngine({ backend: new SqlitePolicyBackend(taskDb) });
+  const doc = (version: string, status: string) => ({
+    schema: 'agenttrust.policy/1', policyId: 'pol.echo.a', version, owner: OWNER, agentId: AGENT_A,
+    action: 'skill.invoke', resource: 'echo', requiredCapabilities: [], requiredPermissions: [],
+    network: CAIP2, spending: null, approval: 'never', validFrom: null, validUntil: null,
+    status, effect: 'allow', createdAt: 1_700_000_000, updatedAt: 1_700_000_000,
+    audit: { createdBy: OWNER, reason: 'process test' },
+  });
+  ok(policy.define(doc('1.0.0', 'active'), { owner: OWNER }).ok, 'policy active');
+  const tasks = new A2ATaskStore({ path: taskDb });
+  tasks.create({ task: freeTask('tp1', 'via policy'), callerAgentId: '2002', providerAgentId: AGENT_A, skillId: 'echo', paymentStatus: 'not_required' });
+  const rt = spawnRuntime({
+    AGENTTRUST_RUNTIME_CONTROL_URL: `http://127.0.0.1:${cp.port}`,
+    AGENTTRUST_RUNTIME_TASK_DB: taskDb,
+    AGENTTRUST_RUNTIME_OWNER_ADDRESS: OWNER,
+    AGENTTRUST_RUNTIME_NETWORK: CAIP2,
+  }, join(dir, 'runtime.json'));
+  try {
+    ok(await waitFor(() => tasks.get('tp1')?.taskState === 'TASK_STATE_COMPLETED'), 'allowed task completed: ' + rt.out());
+    const decisions = policy.decisions(OWNER);
+    ok(decisions.some((d) => d.result === 'ALLOW' && d.agentId === AGENT_A && d.action === 'skill.invoke'), 'ALLOW decision audited: ' + JSON.stringify(decisions));
+    // Revoke the policy; the next task must be refused by the running process.
+    ok(policy.define(doc('1.0.1', 'revoked'), { owner: OWNER }).ok, 'policy revoked');
+    tasks.create({ task: freeTask('tp2', 'must not run'), callerAgentId: '2002', providerAgentId: AGENT_A, skillId: 'echo', paymentStatus: 'not_required' });
+    ok(await waitFor(() => rt.out().includes('policy_deny:policy_revoked')), 'revoked task refused in-process: ' + rt.out().split('\n').filter((l) => l.includes('task')).join(' | '));
+    eq(tasks.get('tp2')!.taskState, 'TASK_STATE_SUBMITTED', 'refused task never claimed');
+    const after = policy.decisions(OWNER);
+    ok(after.some((d) => d.result === 'DENY' && d.reasonCode === 'policy_revoked'), 'DENY decision audited');
+  } finally {
+    await rt.stop();
+    policy.close();
+    tasks.close();
+    await cp.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 let failed = 0;
 for (const [name, fn] of tests) {
   try { await fn(); console.log('ok   ' + name); }

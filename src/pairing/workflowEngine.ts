@@ -35,6 +35,7 @@ import type { A2ATaskRecord } from '../a2a/taskStore.js';
 import type { Task } from '../a2a/types.js';
 import { getA2ASkill } from '../a2a/skills.js';
 import type { SkillRegistry } from './skillRegistry.js';
+import type { PolicyEngine } from './policyEngine.js';
 
 export const MAX_WORKFLOW_STEPS = 50;
 export const MAX_PARALLEL_STEPS = 4;
@@ -335,6 +336,9 @@ export interface WorkflowEngineOptions {
     updateIf(taskId: string, patch: { task?: Task; taskState?: A2ATaskRecord['taskState']; detail: string; now?: string }, expected: { taskState: A2ATaskRecord['taskState'] | A2ATaskRecord['taskState'][] }): A2ATaskRecord | null;
   };
   skills?: SkillRegistry | null;
+  /** Unified policy boundary; when wired, every step dispatch is decided
+   *  for the TARGET agent independently before its task is created. */
+  policy?: PolicyEngine | null;
   agentOwner?: (agentId: string) => string | null;
   now?: () => number;
   maxParallel?: number;
@@ -583,6 +587,24 @@ export class WorkflowEngine {
       if (input === null) {
         save({ ...step, state: 'failed', detail: 'input mapping could not be resolved' });
         continue;
+      }
+      // Policy boundary: evaluated for the step's own agent (delegated
+      // agents are decided independently; parent authorization never
+      // transfers). A deny is terminal for this step, never a retry loop.
+      if (this.opts.policy) {
+        const manifestCaps = this.opts.skills?.get(stepDef.skillId, stepDef.skillVersion).stored?.manifest.requiredCapabilities ?? [];
+        const decision = this.opts.policy.decide({
+          agentId: stepDef.agentId,
+          owner: inst.owner,
+          action: 'workflow.step.execute',
+          resource: stepDef.skillId,
+          network: inst.network,
+          capabilities: manifestCaps,
+        });
+        if (decision.result !== 'ALLOW') {
+          save({ ...step, state: 'failed', detail: `policy_${decision.result.toLowerCase()}:${decision.reasonCode}` });
+          continue;
+        }
       }
       const attempt = step.attempt + 1;
       const taskId = `wf_${instanceId}_${step.stepId}_a${attempt}`;

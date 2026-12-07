@@ -28,6 +28,7 @@ import { createWalletChallenge } from './agenticWallet.js';
 import type { RuntimeRegistry } from './runtimeRegistry.js';
 import type { SkillRegistry } from './skillRegistry.js';
 import type { WorkflowEngine } from './workflowEngine.js';
+import type { PolicyEngine } from './policyEngine.js';
 import { validateWorkflowDefinition } from './workflowEngine.js';
 import {
   RUNTIME_PROTOCOL_VERSION, MAX_CAPABILITIES, MAX_CAPABILITY_LENGTH, MAX_DIAGNOSTICS_LENGTH,
@@ -127,6 +128,13 @@ export interface PairingServerDeps {
   workflows?: WorkflowEngine;
   /** Registry owner lookup for workflow delegation validation (null = unknown). */
   workflowsAgentOwner?: (agentId: string) => string | null;
+  /**
+   * Unified policy engine. Optional: when absent, policy routes fail closed
+   * with 503 policy_unavailable and the signing boundary relies on the
+   * signing service's own checks alone (documented, never presented as
+   * policy-enforced). The launcher wires the SQLite-backed engine.
+   */
+  policy?: PolicyEngine;
   /**
    * Authenticated signing boundary for runtime signing requests. When
    * wired (production: the agent wallet manager), the control plane is the
@@ -1418,6 +1426,113 @@ function createApiHandler(deps: PairingServerDeps) {
     const skillLifecycleAllowed = (session: SessionRecord, publisher: string): boolean =>
       session.walletAddress === publisher || session.walletAddress === config.ownerPrimaryAccount;
 
+    // ── Unified policy (effective policy, decisions, approvals) ────────────
+    if (url.startsWith('/api/policy')) {
+      if (!deps.policy) {
+        runtimeJson(res, 503, { ok: false, error: 'policy_unavailable' });
+        return;
+      }
+      const session = requireBearerSession(req, res);
+      if (!session) return;
+      const owner = session.walletAddress;
+      const engine = deps.policy;
+      const agentOf = (id: string): string | null => {
+        if (id === session.agentId) return owner;
+        const resolved = deps.workflowsAgentOwner?.(id) ?? null;
+        return resolved === owner ? owner : null;
+      };
+
+      if (method === 'GET' && url === '/api/policy/effective') {
+        const agentId = new URL(req.url ?? '/', 'http://x').searchParams.get('agentId') ?? session.agentId;
+        if (!agentOf(agentId)) { runtimeJson(res, 404, { ok: false, error: 'agent_not_found' }); return; }
+        const permission = deps.permissions?.getPermission(owner, agentId, config.network) ?? null;
+        const policies = engine.list(owner)
+          .filter((pol) => pol.agentId === agentId)
+          .map((pol) => ({
+            policyId: pol.policyId, version: pol.version, action: pol.action, resource: pol.resource,
+            status: pol.status, network: pol.network, approval: pol.approval,
+            validFrom: pol.validFrom, validUntil: pol.validUntil,
+          }));
+        const grants = deps.skillsRegistry ? deps.skillsRegistry.listGrants(agentId).map((g) => ({
+          skillId: g.skillId, version: g.version, status: g.status,
+        })) : [];
+        runtimeJson(res, 200, {
+          ok: true,
+          agentId,
+          network: config.network,
+          permission: permission ? {
+            policyId: 'wallet:' + agentId + ':' + config.network,
+            version: String(permission.updatedAt),
+            enabled: permission.enabled, paused: permission.paused, revoked: permission.revoked,
+            expiresAt: permission.expiresAt, approvalPolicy: permission.policy,
+            limits: {
+              perTxMicroCcd: permission.limits.perTxMicroCcd?.toString() ?? null,
+              dailyMicroCcd: permission.limits.dailyMicroCcd?.toString() ?? null,
+              periodMicroCcd: permission.limits.periodMicroCcd?.toString() ?? null,
+              periodSeconds: permission.limits.periodSeconds,
+            },
+            recipientAllowlist: permission.recipientAllowlist,
+          } : null,
+          policies,
+          skillGrants: grants,
+        });
+        return;
+      }
+      if (method === 'GET' && url === '/api/policy/decisions') {
+        const agentId = new URL(req.url ?? '/', 'http://x').searchParams.get('agentId');
+        const limitRaw = Number.parseInt(new URL(req.url ?? '/', 'http://x').searchParams.get('limit') ?? '50', 10);
+        const limit = Number.isFinite(limitRaw) ? Math.min(Math.max(limitRaw, 1), 200) : 50;
+        let items = engine.decisions(owner, 500);
+        if (agentId) items = items.filter((d) => d.agentId === agentId);
+        runtimeJson(res, 200, { ok: true, items: items.slice(0, limit) });
+        return;
+      }
+      if (method === 'GET' && url === '/api/policy/approvals') {
+        const agentId = new URL(req.url ?? '/', 'http://x').searchParams.get('agentId') ?? session.agentId;
+        if (!agentOf(agentId)) { runtimeJson(res, 404, { ok: false, error: 'agent_not_found' }); return; }
+        const approvals = deps.permissions
+          ? deps.permissions.listApprovals(owner, agentId, config.network).map((a) => ({
+              id: a.id, status: a.status, recipient: a.recipient, amountMicroCcd: a.amountMicroCcd,
+              context: a.context, expiresAt: a.expiresAt, createdAt: a.createdAt,
+            }))
+          : [];
+        runtimeJson(res, 200, { ok: true, items: approvals });
+        return;
+      }
+      if (method === 'POST' && url === '/api/policy/define') {
+        const body = await readJson(req);
+        if (!body || typeof body !== 'object') { runtimeJson(res, 400, { ok: false, error: 'invalid_body' }); return; }
+        const out = engine.define(body, { owner });
+        if (!out.ok) {
+          runtimeJson(res, out.reason === 'conflict' ? 409 : 400, { ok: false, error: out.reason, errors: (out as { errors?: string[] }).errors });
+          return;
+        }
+        runtimeJson(res, 200, { ok: true, policyId: out.policy.policyId, version: out.policy.version, integrityHash: out.integrityHash });
+        return;
+      }
+      if (method === 'POST' && url === '/api/policy/revoke') {
+        const body = await readJson(req);
+        if (!body || typeof body !== 'object') { runtimeJson(res, 400, { ok: false, error: 'invalid_body' }); return; }
+        const { policyId, version, reason } = body as Record<string, unknown>;
+        const loaded = engine.load(String(policyId ?? ''), String(version ?? ''));
+        if (!loaded.ok) { runtimeJson(res, 404, { ok: false, error: 'policy_not_found' }); return; }
+        if (loaded.policy.owner !== owner) { runtimeJson(res, 404, { ok: false, error: 'policy_not_found' }); return; }
+        const revoked: Record<string, unknown> = {
+          ...loaded.policy, status: 'revoked', updatedAt: Math.floor(Date.now() / 1000),
+          audit: { createdBy: owner, reason: typeof reason === 'string' ? reason.slice(0, 256) : 'revoked via API' },
+        };
+        // Revocation is a NEW document under the same identity with bumped version:
+        const parts = loaded.policy.version.split('.').map(Number);
+        const nextVersion = `${parts[0] ?? 0}.${parts[1] ?? 0}.${(parts[2] ?? 0) + 1}`;
+        const out = engine.define({ ...revoked, version: nextVersion }, { owner });
+        if (!out.ok) { runtimeJson(res, 400, { ok: false, error: out.reason, errors: (out as { errors?: string[] }).errors }); return; }
+        runtimeJson(res, 200, { ok: true, policyId: out.policy.policyId, version: out.policy.version, status: 'revoked' });
+        return;
+      }
+      runtimeJson(res, 404, { ok: false, error: 'not_found' });
+      return;
+    }
+
     // ── Workflows (durable orchestration) ──────────────────────────────────
     if (url.startsWith('/api/workflows')) {
       if (!deps.workflows) {
@@ -1933,6 +2048,7 @@ function createApiHandler(deps: PairingServerDeps) {
       const amountMicroCcd = body['amountMicroCcd'];
       const context = body['context'];
       const reservationId = body['reservationId'];
+      const approvalToken = body['approvalToken'];
       if (
         typeof agentId !== 'string' || !/^\d+$/.test(agentId) ||
         typeof walletId !== 'string' || walletId === '' ||
@@ -1941,7 +2057,8 @@ function createApiHandler(deps: PairingServerDeps) {
         (recipient !== undefined && (typeof recipient !== 'string' || !validAddress(recipient))) ||
         (amountMicroCcd !== undefined && (typeof amountMicroCcd !== 'string' || !/^\d+$/.test(amountMicroCcd))) ||
         (context !== undefined && (typeof context !== 'string' || context.length > 256)) ||
-        (reservationId !== undefined && typeof reservationId !== 'string')
+        (reservationId !== undefined && typeof reservationId !== 'string') ||
+        (approvalToken !== undefined && (typeof approvalToken !== 'string' || approvalToken === ''))
       ) {
         runtimeJson(res, 400, { ok: false, error: 'invalid_sign_request' });
         return;
@@ -1996,6 +2113,47 @@ function createApiHandler(deps: PairingServerDeps) {
       if (!deps.signing) {
         runtimeJson(res, 503, { ok: false, error: 'signing_unavailable' });
         return;
+      }
+      // Unified policy boundary: every signing request is decided here
+      // before the signing service is touched. A deny never reaches the
+      // signer; an approval requirement must be satisfied by a single-use
+      // approval bound to this exact request digest.
+      if (deps.policy) {
+        const decision = deps.policy.decide({
+          agentId,
+          runtimeId: rec.runtimeId,
+          owner: wallet.ownerWalletAddress,
+          action: 'wallet.sign',
+          resource: walletId,
+          network,
+          ...(amountMicroCcd !== undefined ? { amountMicroCcd } : {}),
+          ...(recipient !== undefined ? { recipient } : {}),
+          domainCheck: () => {
+            if (!deps.permissions || recipient === undefined || amountMicroCcd === undefined) return { ok: true };
+            const assessed = deps.permissions.assessSpend({
+              walletAddress: wallet.ownerWalletAddress, agentId, network, recipient, amountMicroCcd,
+            });
+            return assessed.ok ? { ok: true } : { ok: false, reason: assessed.reason };
+          },
+        });
+        if (decision.result === 'DENY') {
+          runtimeJson(res, 403, { ok: false, error: 'policy_denied', reason: decision.reasonCode, decisionId: decision.decisionId });
+          return;
+        }
+        if (decision.result === 'REQUIRE_APPROVAL') {
+          if (typeof approvalToken !== 'string' || approvalToken === '') {
+            runtimeJson(res, 409, { ok: false, error: 'approval_required', reason: decision.reasonCode, decisionId: decision.decisionId });
+            return;
+          }
+          const consumed = deps.permissions?.consumeApproval(approvalToken, {
+            walletAddress: wallet.ownerWalletAddress, agentId, network,
+            recipient: recipient ?? '', amountMicroCcd: amountMicroCcd ?? '0', context: digestHex,
+          });
+          if (!consumed?.ok) {
+            runtimeJson(res, 403, { ok: false, error: 'approval_invalid', reason: consumed?.reason ?? 'approval_unavailable', decisionId: decision.decisionId });
+            return;
+          }
+        }
       }
       const result = deps.signing.signDigest({
         walletId,

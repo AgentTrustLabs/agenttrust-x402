@@ -146,6 +146,21 @@ export interface A2AServerOptions {
    * The token is never logged, in full or in part.
    */
   taskToken?: string;
+  /**
+   * Unified policy boundary for paid execution. When wired, a paid skill is
+   * only executed after ALLOW for (provider agent, payment.authorize) with
+   * the settled amount and payer as the resource evidence; the payment
+   * verification path itself is unchanged and still mandatory.
+   */
+  policy?: {
+    decide(req: {
+      agentId: string; owner: string; action: 'payment.authorize'; resource: string;
+      network: string; amountMicroCcd: string | null; recipient: string | null;
+      domainCheck?: () => { ok: true } | { ok: false; reason: string };
+    }): { result: 'ALLOW' | 'DENY' | 'REQUIRE_APPROVAL'; reasonCode: string; decisionId: string };
+  } | null;
+  /** Owner account the A2A provider's policy decisions are scoped to. */
+  policyOwner?: string | null;
 }
 
 const MAX_JSON_BODY_BYTES = 1024 * 1024;
@@ -390,6 +405,8 @@ export class A2AServer {
   private readonly cardEtag: string;
   /** Bearer token gating the task surfaces (null = no gate; loopback-only boundary). */
   private readonly taskToken: string | null;
+  private readonly policy: A2AServerOptions['policy'];
+  private readonly policyOwner: string | null;
   /**
    * Per-task promise chains serializing payment submissions for one task
    * inside this process: a second submission waits for the first to
@@ -424,6 +441,8 @@ export class A2AServer {
     this.now = opts.now ?? (() => Date.now());
     this.nowSeconds = opts.nowSeconds ?? (() => Math.floor(Date.now() / 1000));
     this.taskToken = opts.taskToken ?? null;
+    this.policy = opts.policy ?? null;
+    this.policyOwner = opts.policyOwner ?? null;
     this.cardJson = JSON.stringify(this.agentCard);
     this.cardEtag = `"${createHash('sha256').update(this.cardJson).digest('hex').slice(0, 32)}"`;
   }
@@ -1208,6 +1227,29 @@ export class A2AServer {
         const storedTask = stored ? this.taskStore.taskOf(stored) : null;
         const current = storedTask ?? task;
         return { task: current, events: [{ task: current }], ambiguous: false };
+      }
+      if (this.policy) {
+        const decision = this.policy.decide({
+          agentId: this.agentId,
+          owner: this.policyOwner ?? '',
+          action: 'payment.authorize',
+          resource: skillId,
+          network: this.network,
+          amountMicroCcd: settle.amount ?? null,
+          recipient: this.payTo,
+        });
+        if (decision.result !== 'ALLOW') {
+          const held: Task = {
+            ...task,
+            status: {
+              state: 'TASK_STATE_INPUT_REQUIRED',
+              message: this.newMessage('ROLE_AGENT', `Payment authorized on chain but policy refused execution (${decision.reasonCode}). The payment will not settle a second time.`),
+              timestamp: a2aTimestamp(this.now()),
+            },
+          };
+          this.taskStore.updateIf(task.id, { task: held, taskState: 'TASK_STATE_INPUT_REQUIRED', detail: `policy_${decision.result.toLowerCase()}:${decision.reasonCode}` }, { taskState: 'TASK_STATE_WORKING' });
+          return { task: held, events: [{ task: held }], ambiguous: false };
+        }
       }
       ({ task: completed, events } = this.executeSkill(task, skillId, inputText));
     } catch (e) {

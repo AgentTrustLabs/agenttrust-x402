@@ -28,6 +28,8 @@ import { resolve } from 'node:path';
 import { A2ATaskStore } from '../src/a2a/taskStore.js';
 import { RuntimeWorker } from '../src/pairing/runtimeWorker.js';
 import { SkillRegistry } from '../src/pairing/skillRegistry.js';
+import { PolicyEngine } from '../src/pairing/policyEngine.js';
+import { SqlitePolicyBackend } from '../src/pairing/policySqlite.js';
 import { SqliteSkillRegistryBackend } from '../src/pairing/skillSqlite.js';
 import { WorkflowEngine } from '../src/pairing/workflowEngine.js';
 import { SqliteWorkflowBackend } from '../src/pairing/workflowSqlite.js';
@@ -328,6 +330,18 @@ async function main(): Promise<void> {
   // Task execution (optional): the runtime claims free tasks for its agent
   // from the durable store. The heartbeat below is independent of it.
   const taskStore = config.taskDbPath !== null ? new A2ATaskStore({ path: config.taskDbPath }) : null;
+  // Unified policy boundary for the runtime process. Wired only when the
+  // deployment supplies the owner scope; without it the worker refuses to
+  // claim registered skills execute for real (fail-closed is the zone:
+  // a runtime without policy context must not execute silently).
+  const policyOwner = process.env.AGENTTRUST_RUNTIME_OWNER_ADDRESS ?? '';
+  const policyNetwork = process.env.AGENTTRUST_RUNTIME_NETWORK ?? 'ccd:testnet';
+  const policyEngine = taskStore !== null && policyOwner !== ''
+    ? new PolicyEngine({ backend: new SqlitePolicyBackend(config.taskDbPath!) })
+    : null;
+  if (policyEngine === null && taskStore !== null) {
+    console.log('warning: AGENTTRUST_RUNTIME_OWNER_ADDRESS unset — policy boundary NOT wired for this runtime; registered-skill execution will be refused by the control plane boundary, and this process logs the gap');
+  }
   const worker = taskStore !== null
     ? new RuntimeWorker({
         agentId: config.agentId,
@@ -337,6 +351,7 @@ async function main(): Promise<void> {
         // agent's grants are read fresh on every execution.
         skills: new SkillRegistry(new SqliteSkillRegistryBackend(config.taskDbPath!)),
         sandbox: new SkillSandbox(),
+        ...(policyEngine !== null ? { policy: policyEngine, policyOwner, network: policyNetwork } : {}),
       })
     : null;
   if (worker !== null) console.log(`runtime executing free A2A tasks for agent ${config.agentId} from ${config.taskDbPath}`);
@@ -344,7 +359,7 @@ async function main(): Promise<void> {
   // coordinates so dependents are dispatched and outcomes adopted without the
   // website being open.
   const workflows = taskStore !== null
-    ? new WorkflowEngine({ backend: new SqliteWorkflowBackend(config.taskDbPath!), tasks: taskStore, skills: new SkillRegistry(new SqliteSkillRegistryBackend(config.taskDbPath!)) })
+    ? new WorkflowEngine({ backend: new SqliteWorkflowBackend(config.taskDbPath!), tasks: taskStore, skills: new SkillRegistry(new SqliteSkillRegistryBackend(config.taskDbPath!)), ...(policyEngine !== null ? { policy: policyEngine } : {}) })
     : null;
   while (!stopping) {
     if (worker !== null && !stopping) {
