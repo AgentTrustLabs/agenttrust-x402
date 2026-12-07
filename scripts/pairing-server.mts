@@ -413,6 +413,11 @@ async function main(): Promise<void> {
       // first runtime registration. The proof is env-only (never argv) and
       // is compared by hash; heartbeats use per-runtime credentials.
       runtimeRegistry: stores.runtimes,
+      // The authenticated signing boundary: the control plane's wallet
+      // manager is the only holder of signing keys (vault-gated). The
+      // runtime credential above authorizes the request; the manager
+      // applies the wallet binding, permission and spending checks.
+      signing: walletManager,
       ...(RUNTIME_ENROLMENT_TOKEN !== '' ? { runtimeEnrolmentToken: RUNTIME_ENROLMENT_TOKEN } : {}),
       permissions,
       a2aTasks,

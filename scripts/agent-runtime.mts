@@ -25,6 +25,8 @@
  */
 import { chmodSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
+import { A2ATaskStore } from '../src/a2a/taskStore.js';
+import { RuntimeWorker } from '../src/pairing/runtimeWorker.js';
 
 export const RUNTIME_VERSION = '0.1.0';
 export const PROTOCOL_VERSION = '1';
@@ -36,6 +38,12 @@ export interface RuntimeConfig {
   stateFile: string;
   intervalMs: number;
   capabilities: string[];
+  /**
+   * Optional task execution: when a state DB is configured, the runtime
+   * claims and executes FREE A2A tasks addressed to its agent. Paid tasks
+   * stay with the payment path (the runtime never settles).
+   */
+  taskDbPath: string | null;
 }
 
 export interface RuntimeIdentity {
@@ -90,6 +98,7 @@ export function loadRuntimeConfig(
   const capsRaw = (args['capabilities'] ?? env['AGENTTRUST_RUNTIME_CAPABILITIES'] ?? 'heartbeat').trim();
   const capabilities = capsRaw.split(',').map((c) => c.trim()).filter((c) => c !== '');
   if (capabilities.length === 0 || capabilities.length > 32) throw new Error('runtime: capabilities must be 1-32 entries');
+  const taskDbPath = (args['task-db'] ?? env['AGENTTRUST_RUNTIME_TASK_DB'] ?? '').trim();
   return {
     controlUrl,
     agentId,
@@ -97,6 +106,7 @@ export function loadRuntimeConfig(
     stateFile,
     intervalMs: intervalRaw,
     capabilities,
+    taskDbPath: taskDbPath !== '' ? resolve(taskDbPath) : null,
   };
 }
 
@@ -223,6 +233,40 @@ export async function registerRuntime(
   };
 }
 
+/**
+ * Ask the control plane to sign one digest for this runtime's agent.
+ * The runtime presents ONLY its credential and the digest: key material
+ * never leaves the control plane, and the control plane applies the wallet
+ * binding, permission and spending checks before signing. A locked vault
+ * or a down signing service fails closed here (no fallback signer).
+ */
+export async function requestRuntimeSignature(
+  controlUrl: string,
+  identity: RuntimeIdentity,
+  req: {
+    agentId: string;
+    walletId: string;
+    network: string;
+    digestHex: string;
+    recipient?: string;
+    amountMicroCcd?: string;
+    context?: string;
+    reservationId?: string;
+  },
+  fetchImpl: typeof fetch = fetch,
+): Promise<{ ok: true; signature: unknown; publicKeyHex: string } | { ok: false; status: number; error: string }> {
+  const res = await fetchImpl(`${controlUrl.replace(/\/+$/, '')}/api/runtime/sign`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', Authorization: `Bearer ${identity.credential}` },
+    body: JSON.stringify(req),
+  }).catch((e: Error) => ({ status: 0, json: async () => ({ ok: false, error: e.message }) }) as Response);
+  const body = (await (res as Response).json().catch(() => ({}))) as Record<string, unknown>;
+  if ((res as Response).status === 200 && body['ok'] === true) {
+    return { ok: true, signature: body['signature'], publicKeyHex: String(body['publicKeyHex']) };
+  }
+  return { ok: false, status: (res as Response).status, error: String(body['error'] ?? 'signing_failed') };
+}
+
 export function makeHeartbeatSender(
   controlUrl: string,
   identity: RuntimeIdentity,
@@ -276,7 +320,24 @@ async function main(): Promise<void> {
   };
   process.on('SIGINT', stop);
   process.on('SIGTERM', stop);
+  // Task execution (optional): the runtime claims free tasks for its agent
+  // from the durable store. The heartbeat below is independent of it.
+  const taskStore = config.taskDbPath !== null ? new A2ATaskStore({ path: config.taskDbPath }) : null;
+  const worker = taskStore !== null
+    ? new RuntimeWorker({ agentId: config.agentId, runtimeId: reg.identity.runtimeId, tasks: taskStore })
+    : null;
+  if (worker !== null) console.log(`runtime executing free A2A tasks for agent ${config.agentId} from ${config.taskDbPath}`);
   while (!stopping) {
+    if (worker !== null && !stopping) {
+      try {
+        for (const done of worker.runOnce()) {
+          console.log(`task ${done.taskId} skill=${done.skillId} outcome=${done.outcome}${done.reason ? ' reason=' + done.reason : ''}`);
+        }
+      } catch (e) {
+        console.log(`task execution error: ${(e as Error)?.message ?? e}`);
+      }
+    }
+    if (stopping) break;
     // eslint-disable-next-line no-await-in-loop
     const { accepted, nextDelayMs } = await loop.tick();
     console.log(`heartbeat seq=${loop.sequence} ${accepted ? 'accepted' : 'not accepted (control plane unreachable or rejected) — NOT online'}`);

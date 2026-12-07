@@ -30,7 +30,7 @@ import {
   RUNTIME_PROTOCOL_VERSION, MAX_CAPABILITIES, MAX_CAPABILITY_LENGTH, MAX_DIAGNOSTICS_LENGTH,
   MAX_HEARTBEAT_BODY_BYTES, MAX_REGISTER_BODY_BYTES,
 } from './runtimeRegistry.js';
-import { CredentialFailureLimiter, mintRuntimeCredential, parseRuntimeBearer } from './runtimeAuth.js';
+import { CredentialFailureLimiter, mintRuntimeCredential, parseRuntimeBearer, runtimeSecretMatches } from './runtimeAuth.js';
 import { createHash as nodeCreateHash, timingSafeEqual as nodeTimingSafeEqual } from 'node:crypto';
 import { microCcdToCcd } from '../payments/x402.js';
 import { OWNER_PRIMARY_WALLET } from '../core/walletRoles.js';
@@ -110,6 +110,25 @@ export interface PairingServerDeps {
    * Heartbeats never use this token — they use per-runtime credentials.
    */
   runtimeEnrolmentToken?: string;
+  /**
+   * Authenticated signing boundary for runtime signing requests. When
+   * wired (production: the agent wallet manager), the control plane is the
+   * only process that can reach signing keys; a runtime presents its own
+   * credential but never sees key material. When absent (or the vault is
+   * locked inside the manager), signing fails closed — there is no fallback
+   * signer.
+   */
+  signing?: {
+    signDigest(args: {
+      walletId: string;
+      agentId: string;
+      ownerWalletAddress: string;
+      network: string;
+      digest: Uint8Array;
+      reservationId?: string;
+      params: { recipient?: string; amountMicroCcd?: string; context?: string };
+    }): { ok: true; signature: { 0: { 0: string } }; publicKeyHex: string } | { ok: false; reason: string };
+  };
   /** Permission manager. Optional; when absent, permission routes fail closed. */
   permissions?: import('./permissions.js').PermissionManager;
   /** Agentic wallet manager. Optional; when absent, wallet routes fail closed. */
@@ -1627,6 +1646,140 @@ function createApiHandler(deps: PairingServerDeps) {
         return;
       }
       runtimeJson(res, 200, { ok: true, runtimeId, status: 'revoked' });
+      return;
+    }
+
+    // Authenticated signing boundary: a runtime asks the control plane to
+    // sign ONE digest for ITS agent/wallet. The request is bound to the
+    // runtime credential, the agent, the wallet record and the network;
+    // the wallet manager then applies its own binding + permission +
+    // spending-limit + reservation checks and the vault gate. No key
+    // material ever crosses this boundary. Fail closed: no signer wired or
+    // a locked vault means no signature, ever.
+    if (method === 'POST' && url === '/api/runtime/sign') {
+      if (!runtimeRegistry) {
+        runtimeJson(res, 503, { ok: false, error: 'signing_unavailable' });
+        return;
+      }
+      const parsedCred = parseRuntimeBearer(req.headers['authorization']);
+      const limiterKey = parsedCred ? 'sign:' + parsedCred.runtimeId : 'sign:anon';
+      if (runtimeLimiter.isLimited(limiterKey)) {
+        runtimeJson(res, 429, { ok: false, error: 'rate_limited' });
+        return;
+      }
+      const body = await readJson(req);
+      if (!body) {
+        runtimeJson(res, 400, { ok: false, error: 'malformed_payload' });
+        return;
+      }
+      const agentId = body['agentId'];
+      const walletId = body['walletId'];
+      const network = body['network'];
+      const digestHex = body['digestHex'];
+      const recipient = body['recipient'];
+      const amountMicroCcd = body['amountMicroCcd'];
+      const context = body['context'];
+      const reservationId = body['reservationId'];
+      if (
+        typeof agentId !== 'string' || !/^\d+$/.test(agentId) ||
+        typeof walletId !== 'string' || walletId === '' ||
+        typeof network !== 'string' || network !== config.network ||
+        typeof digestHex !== 'string' || !/^[0-9a-f]{64}$/.test(digestHex) ||
+        (recipient !== undefined && (typeof recipient !== 'string' || !validAddress(recipient))) ||
+        (amountMicroCcd !== undefined && (typeof amountMicroCcd !== 'string' || !/^\d+$/.test(amountMicroCcd))) ||
+        (context !== undefined && (typeof context !== 'string' || context.length > 256)) ||
+        (reservationId !== undefined && typeof reservationId !== 'string')
+      ) {
+        runtimeJson(res, 400, { ok: false, error: 'invalid_sign_request' });
+        return;
+      }
+      const fail = (status: number, error: string): void => {
+        runtimeLimiter.recordFailure(limiterKey);
+        console.log(`runtime sign rejected agentId=${agentId} walletId=${walletId} error=${error}`);
+        runtimeJson(res, status, { ok: false, error });
+      };
+      if (parsedCred === null) {
+        fail(401, 'malformed_credential');
+        return;
+      }
+      const rec = runtimeRegistry.get(parsedCred.runtimeId);
+      if (!rec) {
+        fail(401, 'unknown_runtime');
+        return;
+      }
+      if (rec.status === 'revoked') {
+        fail(403, 'runtime_revoked');
+        return;
+      }
+      if (!runtimeSecretMatches(parsedCred.secret, rec.secretHash)) {
+        fail(401, 'credential_mismatch');
+        return;
+      }
+      if (rec.agentId !== agentId) {
+        fail(403, 'agent_mismatch');
+        return;
+      }
+      if (rec.network !== network) {
+        fail(403, 'wrong_network');
+        return;
+      }
+      if (!wallets) {
+        runtimeJson(res, 503, { ok: false, error: 'signing_unavailable' });
+        return;
+      }
+      const wallet = wallets.get(walletId);
+      if (!wallet) {
+        runtimeJson(res, 404, { ok: false, error: 'wallet_not_found' });
+        return;
+      }
+      if (wallet.agentId !== agentId) {
+        fail(403, 'agent_mismatch');
+        return;
+      }
+      if (wallet.network !== network) {
+        fail(403, 'wrong_network');
+        return;
+      }
+      if (!deps.signing) {
+        runtimeJson(res, 503, { ok: false, error: 'signing_unavailable' });
+        return;
+      }
+      const result = deps.signing.signDigest({
+        walletId,
+        agentId,
+        ownerWalletAddress: wallet.ownerWalletAddress,
+        network,
+        digest: Buffer.from(digestHex, 'hex'),
+        ...(reservationId !== undefined ? { reservationId } : {}),
+        params: {
+          ...(recipient !== undefined ? { recipient } : {}),
+          ...(amountMicroCcd !== undefined ? { amountMicroCcd } : {}),
+          ...(context !== undefined ? { context } : {}),
+        },
+      });
+      if (!result.ok) {
+        const status =
+          result.reason === 'vault_locked' || result.reason === 'signing_identity_missing' || result.reason === 'key_absent'
+            ? 423
+            : result.reason === 'wallet_not_found'
+              ? 404
+              : result.reason === 'agent_mismatch' || result.reason === 'owner_mismatch' || result.reason === 'wrong_network'
+                ? 403
+                : 422;
+        console.log(`runtime sign refused runtimeId=${rec.runtimeId} agentId=${agentId} walletId=${walletId} reason=${result.reason}`);
+        runtimeJson(res, status, { ok: false, error: result.reason });
+        return;
+      }
+      runtimeLimiter.reset(limiterKey);
+      console.log(`runtime sign ok runtimeId=${rec.runtimeId} agentId=${agentId} walletId=${walletId} digest=${digestHex.slice(0, 8)}`);
+      runtimeJson(res, 200, {
+        ok: true,
+        runtimeId: rec.runtimeId,
+        agentId,
+        walletId,
+        signature: result.signature,
+        publicKeyHex: result.publicKeyHex,
+      });
       return;
     }
 

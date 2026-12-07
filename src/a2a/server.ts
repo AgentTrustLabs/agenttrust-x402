@@ -1191,6 +1191,24 @@ export class A2AServer {
     let completed: Task;
     let events: StreamEvent[];
     try {
+      // Claim the execution first (compare-and-swap from awaiting payment to
+      // WORKING): a cancel or a concurrent writer that landed in the meantime
+      // wins, and the skill runs at most once for this task.
+      const claimed = this.taskStore.updateIf(
+        task.id,
+        {
+          task: { ...task, status: { state: 'TASK_STATE_WORKING', timestamp: a2aTimestamp(this.now()) } },
+          taskState: 'TASK_STATE_WORKING',
+          detail: `skill ${skillId} execution claimed after settlement tx=${settle.transaction}`,
+        },
+        { taskState: 'TASK_STATE_INPUT_REQUIRED', paymentStatus: 'settled' },
+      );
+      if (claimed === null) {
+        const stored = this.taskStore.get(task.id);
+        const storedTask = stored ? this.taskStore.taskOf(stored) : null;
+        const current = storedTask ?? task;
+        return { task: current, events: [{ task: current }], ambiguous: false };
+      }
       ({ task: completed, events } = this.executeSkill(task, skillId, inputText));
     } catch (e) {
       // The skill threw AFTER the payment settled: the durable record
@@ -1220,7 +1238,7 @@ export class A2AServer {
           paymentStatus: 'settled',
           detail: `skill execution failed after settlement: ${(e as Error).message} — settled+INPUT_REQUIRED, resubmission allowed, no second settle`,
         },
-        { taskState: 'TASK_STATE_INPUT_REQUIRED' },
+        { taskState: 'TASK_STATE_WORKING' },
       );
       if (waitingWritten === null) {
         const stored = this.taskStore.get(task.id);
@@ -1253,7 +1271,7 @@ export class A2AServer {
         paymentStatus: 'settled',
         detail: `skill ${skillId} completed after settlement tx=${settle.transaction} (${chainEvidence})`,
       },
-      { taskState: 'TASK_STATE_INPUT_REQUIRED', paymentStatus: 'settled' },
+      { taskState: 'TASK_STATE_WORKING', paymentStatus: 'settled' },
     );
     if (written === null) {
       const stored = this.taskStore.get(task.id);
@@ -1442,8 +1460,24 @@ export class A2AServer {
         paymentStatus: 'not_required',
       });
       const inputText = partText(message.parts);
+      // Claim before executing: only the writer that moves SUBMITTED →
+      // WORKING runs the skill (a concurrent cancel wins instead).
+      const claimed = this.taskStore.updateIf(
+        taskId,
+        { task: { ...baseTask, status: { state: 'TASK_STATE_WORKING', timestamp: a2aTimestamp(this.now()) } }, taskState: 'TASK_STATE_WORKING', detail: `skill ${skill.id} execution claimed (free)` },
+        { taskState: 'TASK_STATE_SUBMITTED' },
+      );
+      if (claimed === null) {
+        const stored = this.taskStore.get(taskId);
+        const current = stored ? (this.taskStore.taskOf(stored) ?? baseTask) : baseTask;
+        return { task: current, events: [{ task: current }] };
+      }
       const { task: completed, events } = this.executeSkill(baseTask, skill.id, inputText);
-      this.taskStore.update(taskId, { task: completed, taskState: 'TASK_STATE_COMPLETED', detail: `skill ${skill.id} completed (free)` });
+      this.taskStore.updateIf(
+        taskId,
+        { task: completed, taskState: 'TASK_STATE_COMPLETED', detail: `skill ${skill.id} completed (free)` },
+        { taskState: 'TASK_STATE_WORKING' },
+      );
       return { task: completed, events: [{ task: baseTask }, ...events] };
     }
 
