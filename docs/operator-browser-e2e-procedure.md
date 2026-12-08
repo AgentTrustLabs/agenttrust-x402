@@ -106,9 +106,17 @@ Recorded from operator-provided evidence and read-only server correlation:
 | Server signature verified | VERIFIED | Official `verifyMessageSignature` against on-chain credentials (ownership-proof flow) |
 | App reauthentication / session-active | VERIFIED BY OPERATOR SCREENSHOT | Screenshot shows session-active, remaining 3600s, owner 4dWn..., agent 1004, Testnet, owner+delegate AUTHORIZED |
 | Server API correlation | VERIFIED | Read-only session store: latest session for 4dWn.../1004/Testnet active, TTL 3600s, pairing matches the #1004 pairing; no secret read or shown |
-| Disconnect / reconnect / account-switch | NOT TESTED | No operator evidence yet; do not claim |
+| Disconnect (server-side revoke) | VERIFIED | Session store: prior session revoked at the disconnect second; event `revoked` recorded |
+| Reconnect (new session + new challenge) | VERIFIED | New session id issued seconds later with a fresh 3600s TTL; screenshot expiry advanced accordingly (09:00:41 -> 09:04:31 UTC) |
+| Account switch to an unrelated account | NOT TESTED | Server store has no distinct switch event; a switch-revoke is indistinguishable from a manual disconnect revoke, and no screenshot of the unrelated account is in evidence |
 
 Notes:
 - The screenshot is operator evidence at capture time. Server correlation was
   checked read-only afterwards (remaining time decreases thereafter).
-- Session lifecycle steps remain NOT TESTED until the operator performs them.
+- Disconnect and reconnect are verified by the server-side event order
+  (revoke of the prior session, then creation of a new session id seconds
+  later), not by the screenshot alone.
+- Account switch remains NOT TESTED: the server store records only
+  created/revoked/superseded events, so a switch-triggered revoke cannot be
+  distinguished from a manual disconnect revoke without a screenshot showing
+  the unrelated account selected.
