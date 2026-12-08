@@ -35,12 +35,25 @@ const base = {
   policyBoundaryConfigured: true,
 };
 
-await test('01. a fully satisfied plan is READY and still unsigned', () => {
+await test('01. a fully satisfied plan is READY and still unsigned (fee on the sender when no sponsor)', () => {
   const p = buildCommercePreflight(base);
   assert.equal(p.verdict, 'READY');
   assert.equal(p.blockers.length, 0);
+  assert.equal(p.senderDebitMicroCcd, '7001');
+  assert.equal(p.sponsorFeeMicroCcd, null);
   assert.equal(p.totalDebitMicroCcd, '7001');
   assert.equal(p.balanceAfterMicroCcd, '992999');
+});
+
+await test('01b. with the sponsor paying the fee, the sender is debited the amount only', () => {
+  const p = buildCommercePreflight({ ...base, sponsorPaysFee: true });
+  assert.equal(p.verdict, 'READY');
+  assert.equal(p.senderDebitMicroCcd, '1');
+  assert.equal(p.sponsorFeeMicroCcd, '7000');
+  assert.equal(p.totalDebitMicroCcd, '1');
+  assert.equal(p.balanceAfterMicroCcd, '999999');
+  // The fee is never hidden: it is reported as sponsor cost.
+  assert.ok(p.notes.some((n) => n.startsWith('fee_economics')));
 });
 
 await test('02. wrong network is a blocker (Testnet-only)', () => {

@@ -25,7 +25,10 @@ import { DatabaseSync } from 'node:sqlite';
 import { estimateDeploymentFeeMicroCcd } from '../src/pairing/agentCredentialDeployment.js';
 
 const NETWORK = 'ccd:4221332d34e1694168c2a0c0b3fd0f27';
-const TRANSFER_ENERGY_NRG = 700n;
+// A plain CCD transfer's header energy is the protocol base cost C_t
+// (SIMPLE_TRANSFER_BASE_COST in the sender-signing code). Header energy is
+// NOT the total; billing matches it to the transaction type.
+const TRANSFER_ENERGY_NRG = 300n;
 
 function arg(name: string): string | undefined {
   const i = process.argv.indexOf(name);
@@ -131,6 +134,10 @@ async function main(): Promise<number> {
     senderAccount, senderBalanceMicroCcd: balance, estimatedFeeMicroCcd: estimatedFee,
     permission: permView,
     facilitatorSupports,
+    // x402 exact-scheme requirements carry extra.feePayer (the sponsor), so
+    // the facilitator/sponsor covers the network fee; the sender is debited
+    // the payment amount only.
+    sponsorPaysFee: true,
     policyBoundaryConfigured,
   });
   console.log(JSON.stringify({ ...plan, activePaymentAuthorizePolicies: activePaymentPolicies, unsigned: true, signed: false, broadcast: false, settled: false }, null, 2));

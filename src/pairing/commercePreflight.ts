@@ -24,6 +24,9 @@ export interface PreflightPermission {
 }
 
 export interface PreflightInput {
+  /** True when the sponsor (fee payer) covers the network fee, as x402's
+      `extra.feePayer` does by default: the sender is debited the amount
+      only, and the fee is shown separately as sponsor cost. */
   agentId: string;
   network: string;
   /** On-chain lot: requirement amount must be microCCD. */
@@ -34,6 +37,7 @@ export interface PreflightInput {
   senderBalanceMicroCcd: string | null;
   /** Estimated network fee in microCCD for the settlement transaction. */
   estimatedFeeMicroCcd: string;
+  sponsorPaysFee?: boolean;
   permission: PreflightPermission;
   /** True when the facilitator supports the exact scheme for this network. */
   facilitatorSupports: boolean | null;
@@ -42,6 +46,10 @@ export interface PreflightInput {
 }
 
 export interface CommercePreflightPlan {
+  /** Amount the SENDER is debited (fee excluded when the sponsor pays). */
+  senderDebitMicroCcd: string;
+  /** Network fee borne by the sponsor when sponsorPaysFee, else by the sender. */
+  sponsorFeeMicroCcd: string | null;
   verdict: 'READY' | 'BLOCKED';
   network: string;
   agentId: string;
@@ -87,16 +95,25 @@ export function buildCommercePreflight(input: PreflightInput): CommercePreflight
   if (input.facilitatorSupports === false) blockers.push('facilitator_does_not_support_exact_ccd_on_testnet');
   else if (input.facilitatorSupports === null) notes.push('facilitator support not probed in this run');
 
+  const sponsorPaysFee = input.sponsorPaysFee === true;
+  let senderDebit: string | null = null;
   let totalDebit: string | null = null;
   let balanceAfter: string | null = null;
   if (/^\d+$/.test(input.amountMicroCcd) && /^\d+$/.test(input.estimatedFeeMicroCcd)) {
-    totalDebit = (BigInt(input.amountMicroCcd) + BigInt(input.estimatedFeeMicroCcd)).toString();
+    const amount = BigInt(input.amountMicroCcd);
+    const fee = BigInt(input.estimatedFeeMicroCcd);
+    senderDebit = (sponsorPaysFee ? amount : amount + fee).toString();
+    totalDebit = senderDebit;
     if (input.senderBalanceMicroCcd !== null && /^\d+$/.test(input.senderBalanceMicroCcd)) {
-      const after = BigInt(input.senderBalanceMicroCcd) - BigInt(totalDebit);
+      const after = BigInt(input.senderBalanceMicroCcd) - BigInt(senderDebit);
       balanceAfter = after >= 0n ? after.toString() : after.toString();
-      if (after < 0n) blockers.push(`insufficient_balance: need ${totalDebit} microCCD, have ${input.senderBalanceMicroCcd}`);
+      if (after < 0n) blockers.push(`insufficient_balance: sender debit ${senderDebit} microCCD exceeds balance ${input.senderBalanceMicroCcd} (fee: ${sponsorPaysFee ? 'sponsor-paid' : 'sender-paid'} ${fee} microCCD)`);
+    }
+    if (sponsorPaysFee && fee > amount * 1000n) {
+      notes.push(`fee_economics: the sponsor fee (${fee} microCCD) is >1000x the payment amount (${amount} microCCD); the sender is unaffected, but the sponsor spends ${fee} microCCD per such payment`);
     }
   } else {
+    senderDebit = '0';
     totalDebit = '0';
   }
   return {
@@ -107,6 +124,8 @@ export function buildCommercePreflight(input: PreflightInput): CommercePreflight
     recipient: input.recipient,
     amountMicroCcd: input.amountMicroCcd,
     estimatedFeeMicroCcd: input.estimatedFeeMicroCcd,
+    senderDebitMicroCcd: senderDebit ?? '0',
+    sponsorFeeMicroCcd: sponsorPaysFee ? input.estimatedFeeMicroCcd : null,
     totalDebitMicroCcd: totalDebit,
     balanceAfterMicroCcd: balanceAfter,
     blockers,
