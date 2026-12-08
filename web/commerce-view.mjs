@@ -55,7 +55,7 @@ export function preflightPanel(plan: {
   return `${badge}
     <div style="margin-top:8px;font-size:12.5px;line-height:1.7">
       sender ${escapeHtml(plan.sender ?? 'unknown')} → ${escapeHtml(plan.recipient)}<br>
-      amount ${escapeHtml(plan.amountMicroCcd)} µCCD + fee ${escapeHtml(plan.estimatedFeeMicroCcd)} µCCD = debit ${escapeHtml(plan.totalDebitMicroCcd)} µCCD<br>
+      amount ${escapeHtml(plan.amountMicroCcd)} µCCD · sender debit ${escapeHtml(plan.senderDebitMicroCcd ?? plan.totalDebitMicroCcd)} µCCD · sponsor fee ${escapeHtml(plan.sponsorFeeMicroCcd ?? plan.estimatedFeeMicroCcd)} µCCD<br>
       balance after: ${escapeHtml(plan.balanceAfterMicroCcd ?? 'unknown')} µCCD
     </div>${gate}${blockers}${notes}`;
 }

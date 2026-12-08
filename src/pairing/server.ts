@@ -1560,6 +1560,10 @@ function createApiHandler(deps: PairingServerDeps) {
         // Conservative transfer-energy estimate at the live exchange rate
         // (the authoritative fee comes from the signed transaction header).
         estimatedFeeMicroCcd: estimatedFee,
+        // x402 exact-scheme requirements carry extra.feePayer (the sponsor):
+        // the sponsor covers the network fee, so the sender is debited the
+        // payment amount only. The fee is still reported, never hidden.
+        sponsorPaysFee: true,
         permission: permission ? {
           exists: true, enabled: permission.enabled, paused: permission.paused, revoked: permission.revoked,
           expired: permission.expiresAt !== null && nowSec > permission.expiresAt,

@@ -129,5 +129,26 @@ await test('14. the plan carries no signed/broadcast/settled field: it is a plan
   assert.ok(!('signed' in p) && !('broadcast' in p) && !('settled' in p));
 });
 
+await test('15. fee is never double-counted: sender debit excludes the sponsor fee when sponsored', () => {
+  const p1 = buildCommercePreflight({ ...base, amountMicroCcd: '1000', sponsorPaysFee: true });
+  const p2 = buildCommercePreflight({ ...base, amountMicroCcd: '1000000', sponsorPaysFee: true });
+  assert.equal(p1.senderDebitMicroCcd, '1000');
+  assert.equal(p1.sponsorFeeMicroCcd, '7000');
+  assert.equal(p1.totalDebitMicroCcd, '1000');
+  assert.equal(p2.senderDebitMicroCcd, '1000000');
+  assert.equal(p2.totalDebitMicroCcd, '1000000');
+  const uns = buildCommercePreflight({ ...base, amountMicroCcd: '1000' });
+  assert.equal(uns.senderDebitMicroCcd, '8000');
+  assert.equal(uns.totalDebitMicroCcd, '8000');
+});
+
+await test('16. 1 µCCD payment is flagged uneconomic but never blocked for that reason alone', () => {
+  const p = buildCommercePreflight({ ...base, sponsorPaysFee: true });
+  assert.equal(p.verdict, 'READY');
+  assert.ok(p.notes.some((n) => n.startsWith('fee_economics')));
+  const bigger = buildCommercePreflight({ ...base, amountMicroCcd: '1000000', sponsorPaysFee: true });
+  assert.ok(!bigger.notes.some((n) => n.startsWith('fee_economics')));
+});
+
 console.log(`\ncommerce-preflight: ${passed}/${passed + failed} passed, ${failed} failed`);
 process.exit(failed === 0 ? 0 : 1);
