@@ -42,7 +42,11 @@ async function main(): Promise<number> {
   const amount = arg('--amount-micro-ccd') ?? '1';
   const stateDb = arg('--state-db') ?? '/home/ubuntu/agenttrust-d1d3-staging/state/e2e.sqlite';
   const walletsDb = arg('--wallets-db') ?? stateDb.replace(/[^/]+$/, 'wallets.db');
-  const facilitatorUrl = arg('--facilitator-url') ?? 'http://127.0.0.1:8788';
+  const facilitatorUrl = arg('--facilitator-url');
+  if (!facilitatorUrl) {
+    console.error('usage: --facilitator-url URL is required (no silent default facilitator)');
+    return 1;
+  }
   const nodeHost = (arg('--node-host') ?? 'https://grpc.testnet.concordium.com').replace(/^https?:\/\//, '');
   const nodePort = Number(arg('--node-port') ?? '20000');
   if (!agentId || !owner || !recipient) {
