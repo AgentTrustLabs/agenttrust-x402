@@ -251,19 +251,6 @@ async function main(): Promise<void> {
   const { PolicyEngine } = await import('../src/pairing/policyEngine.js');
   const policyBackend = new SqlitePolicyBackend(stateDbPath);
   const policy = new PolicyEngine({ backend: policyBackend });
-  const { WorkflowEngine } = await import('../src/pairing/workflowEngine.js');
-  const workflowBackend = new SqliteWorkflowBackend(stateDbPath);
-  const workflows = new WorkflowEngine({
-    backend: workflowBackend,
-    tasks: a2aTasks,
-    skills,
-    policy,
-    agentOwner: (agentId: string) => {
-      if (agentId === DEFAULT_AGENT_ID) return configuredOwner;
-      const found = walletManager.findByAgent(agentId, NETWORK);
-      return found.ok ? found.wallet.ownerWalletAddress : null;
-    },
-  });
   const permissions = stores.permissions;
   // Periodic reclaim of expired reservations (every 60 s): capacity
   // held by a payment that never resolved is freed durably. The
@@ -361,6 +348,19 @@ async function main(): Promise<void> {
     },
     { preflight: preflightPaymentPayload, buildRequired: buildPaymentRequired },
   );
+  const { WorkflowEngine } = await import('../src/pairing/workflowEngine.js');
+  const workflowBackend = new SqliteWorkflowBackend(stateDbPath);
+  const workflows = new WorkflowEngine({
+    backend: workflowBackend,
+    tasks: a2aTasks,
+    skills,
+    policy,
+    agentOwner: (agentId: string) => {
+      if (agentId === DEFAULT_AGENT_ID) return configuredOwner;
+      const found = walletManager.findByAgent(agentId, NETWORK);
+      return found.ok ? found.wallet.ownerWalletAddress : null;
+    },
+  });
   const x402Client = new AgentWalletX402Client({
     skills,
     executor: createProviderPaymentExecutor({
