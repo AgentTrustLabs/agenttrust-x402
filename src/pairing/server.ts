@@ -26,6 +26,7 @@ import { PairingStore, verifyOwnership, type AgentIdentityVerification } from '.
 import type { SessionManager, SessionRecord } from './sessions.js';
 import { createWalletChallenge } from './agenticWallet.js';
 import type { ExternalDiscovery } from ../discovery/externalAgents.js;
+import type { ScopedIdentityManager } from ./scopedIdentity.js;
 import { microCcdToCcd } from '../payments/x402.js';
 import { OWNER_PRIMARY_WALLET } from '../core/walletRoles.js';
 import { WalletSkills } from './walletSkills.js';
@@ -75,6 +76,12 @@ export interface PairingServerDeps {
   getAccountInfo: (address: string) => Promise<AccountInfo | null>;
   /** CIS-8004 identity + Agent Card verification. */
   verifyAgentIdentity: (agentId: string, network: string) => Promise<AgentIdentityVerification>;
+  /**
+   * Interoperable identity: agent keys, external pairing, scoped
+   * credentials. Optional: when absent, /api/external routes fail closed
+   * with 503 external_identity_unavailable.
+   */
+  identity?: ScopedIdentityManager;
   /** Permission manager. Optional; when absent, permission routes fail closed. */
   permissions?: import('./permissions.js').PermissionManager;
   /** Agentic wallet manager. Optional; when absent, wallet routes fail closed. */
@@ -1332,6 +1339,142 @@ function createApiHandler(deps: PairingServerDeps) {
     // other outcome is reported with its own status, never as success.
     const checkout = deps.checkout;
 
+    // ── External agents: signed cards, pairing, scoped credentials ─────────
+    if (url.startsWith('/api/external')) {
+      if (!deps.identity) {
+        json(res, 503, { ok: false, error: 'external_identity_unavailable' });
+        return;
+      }
+      const session = requireBearerSession(req, res);
+      if (!session) return;
+      const owner = session.walletAddress;
+      const identity = deps.identity;
+      const mine = session.agentId;
+
+      if (method === 'POST' && url === '/api/external/verify-card') {
+        const body = await readJson(req);
+        if (!body || typeof body !== 'object') { json(res, 400, { ok: false, error: 'invalid_body' }); return; }
+        const cardUrl = body['cardUrl'];
+        const agentId = body['agentId'];
+        if (typeof cardUrl !== 'string' || cardUrl === '' || cardUrl.length > 2048 || typeof agentId !== 'string' || !/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/.test(agentId)) {
+          json(res, 400, { ok: false, error: 'invalid_request' });
+          return;
+        }
+        const { verifyExternalAgentCard } = await import('../a2a/identityVerification.js');
+        const result = await verifyExternalAgentCard({
+          cardUrl, expectedAgentId: agentId, network: config.network,
+          resolveKey: (kid, id) => { const r = identity.resolveKey(id, kid); return r.ok ? { ok: true, publicKey: r.publicKey, revoked: r.revoked } : { ok: false, reason: r.reason }; },
+          registryLookup: (id) => (id === mine ? { status: 'active', ownerAccount: owner } : { status: 'unregistered', ownerAccount: null }),
+        });
+        json(res, 200, { ok: true, verification: result });
+        return;
+      }
+
+      if (method === 'POST' && url === '/api/external/keys') {
+        const body = await readJson(req);
+        if (!body || typeof body !== 'object') { json(res, 400, { ok: false, error: 'invalid_body' }); return; }
+        const kid = body['kid'];
+        const publicKeyPem = body['publicKeyPem'];
+        if (typeof kid !== 'string' || typeof publicKeyPem !== 'string' || publicKeyPem.length > 4096) {
+          json(res, 400, { ok: false, error: 'invalid_request' });
+          return;
+        }
+        const out = identity.registerKey({ agentId: mine, kid, publicKeyPem });
+        json(res, out.ok ? 200 : 400, out.ok ? { ok: true, kid } : { ok: false, error: out.reason });
+        return;
+      }
+
+      if (method === 'GET' && url === '/api/external/keys') {
+        const keys = identity.listKeys(mine).map((k) => ({ kid: k.kid, status: k.status, createdAt: k.createdAt, revokedAt: k.revokedAt }));
+        json(res, 200, { ok: true, agentId: mine, keys });
+        return;
+      }
+
+      if (method === 'POST' && url === '/api/external/pairing/initiate') {
+        const body = await readJson(req);
+        if (!body || typeof body !== 'object') { json(res, 400, { ok: false, error: 'invalid_body' }); return; }
+        const recipientId = body['recipientId'];
+        if (typeof recipientId !== 'string' || !/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/.test(recipientId)) {
+          json(res, 400, { ok: false, error: 'invalid_recipient' });
+          return;
+        }
+        const out = identity.initiatePairing({ initiatorId: mine, recipientId, network: config.network });
+        json(res, out.ok ? 200 : 400, out);
+        return;
+      }
+
+      if (method === 'POST' && url === '/api/external/pairing/complete') {
+        const body = await readJson(req);
+        if (!body || typeof body !== 'object') { json(res, 400, { ok: false, error: 'invalid_body' }); return; }
+        const fields: Record<string, string> = {};
+        for (const key of ['challengeId', 'recipientId', 'kidInitiator', 'kidRecipient', 'initiatorSignature', 'recipientSignature', 'nonce']) {
+          const v = body[key];
+          if (typeof v !== 'string' || v === '' || v.length > 4096) { json(res, 400, { ok: false, error: 'invalid_' + key }); return; }
+          fields[key] = v;
+        }
+        const out = identity.completePairing(fields['challengeId']!, {
+          initiatorId: mine, recipientId: fields['recipientId']!,
+          network: config.network,
+          kidInitiator: fields['kidInitiator']!, kidRecipient: fields['kidRecipient']!,
+          initiatorSignature: fields['initiatorSignature']!, recipientSignature: fields['recipientSignature']!,
+          nonce: fields['nonce']!,
+        });
+        json(res, out.ok ? 200 : 400, { ...out });
+        return;
+      }
+
+      if (method === 'GET' && url === '/api/external/pairings') {
+        const pairings = identity.listPairingsFor(mine).map((p) => ({
+          pairingId: p.pairingId, initiatorId: p.initiatorId, recipientId: p.recipientId,
+          network: p.network, status: p.status, createdAt: p.createdAt, revokedAt: p.revokedAt,
+        }));
+        json(res, 200, { ok: true, agentId: mine, pairings });
+        return;
+      }
+
+      const pairMatch = url.match(/^\/api\/external\/pairings\/([a-zA-Z0-9_]+)(?:\/(unpair|credentials))?$/);
+      if (pairMatch) {
+        const pairingId = pairMatch[1]!;
+        const action = pairMatch[2];
+        const pairing = identity.listPairingsFor(mine).find((p) => p.pairingId === pairingId);
+        if (!pairing) { json(res, 404, { ok: false, error: 'pairing_not_found' }); return; }
+        if (method === 'POST' && action === 'unpair') {
+          const out = identity.unpair(pairingId);
+          json(res, out.ok ? 200 : 400, out);
+          return;
+        }
+        if (method === 'GET' && action === 'credentials') {
+          const credentials = identity.listCredentials(pairingId).map((c) => ({
+            credentialId: c.credentialId, audienceId: c.audienceId, actions: c.actions, resources: c.resources,
+            status: c.status, uses: c.uses, maxUses: c.maxUses, expiresAt: c.expiresAt,
+          }));
+          json(res, 200, { ok: true, credentials });
+          return;
+        }
+        if (method === 'POST' && action === 'credentials') {
+          const body = await readJson(req);
+          if (!body || typeof body !== 'object') { json(res, 400, { ok: false, error: 'invalid_body' }); return; }
+          const audienceId = body['audienceId'];
+          const actions = body['actions'];
+          const resources = body['resources'];
+          if (typeof audienceId !== 'string' || !Array.isArray(actions) || !Array.isArray(resources)) {
+            json(res, 400, { ok: false, error: 'invalid_request' });
+            return;
+          }
+          const out = identity.issueCredential({
+            pairingId, issuerId: mine, subjectId: mine, audienceId, network: config.network,
+            actions: actions.map(String), resources: resources.map(String),
+            ...(typeof body['ttlSeconds'] === 'number' ? { ttlSeconds: body['ttlSeconds'] } : {}),
+            ...(typeof body['maxUses'] === 'number' ? { maxUses: body['maxUses'] } : {}),
+          });
+          // The secret is returned exactly once, to the creating owner.
+          json(res, out.ok ? 200 : 400, out);
+          return;
+        }
+      }
+      json(res, 404, { ok: false, error: 'not_found' });
+      return;
+    }
     if (method === 'POST' && url === '/api/x402/prepare') {
       if (!checkout) {
         json(res, 503, { ok: false, error: 'checkout_unavailable' });

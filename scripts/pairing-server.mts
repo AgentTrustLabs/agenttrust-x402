@@ -240,6 +240,11 @@ async function main(): Promise<void> {
   // launcher; the mount option accepts one when a deployment wires it.
   const a2aTasks = new A2ATaskStore({ path: stateDbPath });
   console.log('  a2a tasks mounted on the state db (GET /api/a2a/tasks)');
+  // Interoperable identity (keys, external pairing, scoped credentials) on
+  // the same state DB. Secrets are hashed by the store; nothing here signs.
+  const { ScopedIdentityManager } = await import('../src/pairing/scopedIdentity.js');
+  const { SqliteIdentityBackend } = await import('../src/pairing/scopedIdentitySqlite.js');
+  const identity = new ScopedIdentityManager({ backend: new SqliteIdentityBackend(stateDbPath) });
   const permissions = stores.permissions;
   // Periodic reclaim of expired reservations (every 60 s): capacity
   // held by a payment that never resolved is freed durably. The
@@ -413,6 +418,7 @@ async function main(): Promise<void> {
       externalDiscovery: createExternalDiscovery({ mcp: registry }),
       vault,
       skills,
+      identity,
       x402: { provider: x402Provider, client: x402Client },
       agentWallet: {
         resolveContext: (sessionId) => agentWalletRegistry.ensure(sessionId),
@@ -449,6 +455,7 @@ async function main(): Promise<void> {
     // Lock first: wipe the passphrase and every decrypted seed before
     // the process exits. Then close the durable stores.
     try { vault.lock(); } catch { /* best effort: the process is exiting */ }
+    try { identity.close(); } catch { /* best effort */ }
     try { a2aTasks.close(); } catch { /* best effort */ }
     try { stores.close(); } catch { /* best effort */ }
     server.close(() => process.exit(0));

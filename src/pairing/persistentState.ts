@@ -42,7 +42,7 @@
 import { DatabaseSync } from 'node:sqlite';
 
 /** Current schema version. Bump when a new migration is appended. */
-export const STATE_SCHEMA_VERSION = 2;
+export const STATE_SCHEMA_VERSION = 3;
 
 /** v1 schema, exported so the migration test can build a genuine v1 file. */
 export const MIGRATION_V1 = `
@@ -205,7 +205,73 @@ CREATE INDEX IF NOT EXISTS ix_session_events_session ON session_events (session_
 `;
 
 /** Migrations in version order. Index i applies version i + 1. */
-const MIGRATIONS: string[] = [MIGRATION_V1, MIGRATION_V2];
+/**
+ * v7: interoperable identity — agent keys, external pairing challenges and
+ * pairings, and scoped inter-agent credentials. Secrets are never stored:
+ * challenges keep only a nonce hash, credentials only a secret hash.
+ */
+const MIGRATION_V7 = `
+CREATE TABLE IF NOT EXISTS agent_keys (
+  agent_id        TEXT NOT NULL,
+  kid             TEXT NOT NULL,
+  public_key_pem  TEXT NOT NULL,
+  status          TEXT NOT NULL CHECK (status IN ('active', 'revoked')),
+  created_at      INTEGER NOT NULL,
+  revoked_at      INTEGER,
+  PRIMARY KEY (agent_id, kid)
+);
+
+CREATE TABLE IF NOT EXISTS pairing_challenges (
+  challenge_id    TEXT PRIMARY KEY,
+  initiator_id    TEXT NOT NULL,
+  recipient_id    TEXT NOT NULL,
+  network         TEXT NOT NULL,
+  nonce_hash      TEXT NOT NULL,
+  status          TEXT NOT NULL CHECK (status IN ('pending', 'consumed', 'expired')),
+  created_at      INTEGER NOT NULL,
+  expires_at      INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS ix_pairing_challenges_pair ON pairing_challenges (initiator_id, recipient_id, status);
+
+CREATE TABLE IF NOT EXISTS external_pairings (
+  pairing_id      TEXT PRIMARY KEY,
+  initiator_id    TEXT NOT NULL,
+  recipient_id    TEXT NOT NULL,
+  network         TEXT NOT NULL,
+  status          TEXT NOT NULL CHECK (status IN ('active', 'revoked')),
+  kid_initiator   TEXT NOT NULL,
+  kid_recipient   TEXT NOT NULL,
+  created_at      INTEGER NOT NULL,
+  revoked_at      INTEGER,
+  UNIQUE (initiator_id, recipient_id, network)
+);
+
+CREATE TABLE IF NOT EXISTS scoped_credentials (
+  credential_id   TEXT PRIMARY KEY,
+  pairing_id      TEXT NOT NULL,
+  issuer_id       TEXT NOT NULL,
+  subject_id      TEXT NOT NULL,
+  audience_id     TEXT NOT NULL,
+  network         TEXT NOT NULL,
+  actions_json    TEXT NOT NULL,
+  resources_json  TEXT NOT NULL,
+  secret_hash     TEXT NOT NULL,
+  max_uses        INTEGER NOT NULL,
+  uses            INTEGER NOT NULL DEFAULT 0,
+  status          TEXT NOT NULL CHECK (status IN ('active', 'revoked')),
+  created_at      INTEGER NOT NULL,
+  expires_at      INTEGER NOT NULL,
+  revoked_at      INTEGER
+);
+CREATE INDEX IF NOT EXISTS ix_scoped_credentials_pairing ON scoped_credentials (pairing_id, status);
+`;
+
+// NOTE: upstream migrations v3-v6 (runtime registry, skills
+// registry, workflow engine, policy engine) are not in this
+// tree yet; the identity migration above is applied third
+// here (schema version 3). When those land, reorder this
+// array to v1-v7 and bump the version to 7.
+const MIGRATIONS: string[] = [MIGRATION_V1, MIGRATION_V2, MIGRATION_V7];
 
 /**
  * Open (or create) the state database at `path` (`:memory:` is allowed for

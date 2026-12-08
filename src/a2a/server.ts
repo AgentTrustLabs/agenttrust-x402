@@ -146,6 +146,16 @@ export interface A2AServerOptions {
    * The token is never logged, in full or in part.
    */
   taskToken?: string;
+  /**
+   * Scoped-credential verification for caller identity. When wired, a
+   * message carrying metadata `agenttrust.credential` ("<id>.<secret>") is
+   * verified for THIS provider (audience, action, resource, network, use
+   * budget, pairing status) before any task is created or executed, and the
+   * claimed caller must equal the credential subject — a caller cannot
+   * impersonate another agent. Messages without a credential are refused
+   * when this is wired (no implicit trust).
+   */
+  credentialVerifier?: (token: string, ctx: { audienceAgentId: string; action: string; resource: string; network: string }) => { ok: boolean; subjectAgentId?: string; reason?: string } | null;
 }
 
 const MAX_JSON_BODY_BYTES = 1024 * 1024;
@@ -390,6 +400,7 @@ export class A2AServer {
   private readonly cardEtag: string;
   /** Bearer token gating the task surfaces (null = no gate; loopback-only boundary). */
   private readonly taskToken: string | null;
+  private readonly credentialVerifier: NonNullable<A2AServerOptions[credentialVerifier]> | null;
   /**
    * Per-task promise chains serializing payment submissions for one task
    * inside this process: a second submission waits for the first to
@@ -424,6 +435,7 @@ export class A2AServer {
     this.now = opts.now ?? (() => Date.now());
     this.nowSeconds = opts.nowSeconds ?? (() => Math.floor(Date.now() / 1000));
     this.taskToken = opts.taskToken ?? null;
+    this.credentialVerifier = opts.credentialVerifier ?? null;
     this.cardJson = JSON.stringify(this.agentCard);
     this.cardEtag = `"${createHash('sha256').update(this.cardJson).digest('hex').slice(0, 32)}"`;
   }
@@ -1411,6 +1423,27 @@ export class A2AServer {
       status: { state: 'TASK_STATE_SUBMITTED', timestamp: a2aTimestamp(this.now()) },
       history: [message],
     };
+    // Scoped-credential gate: when wired, caller identity is proven by a
+    // credential bound to this provider, and the claimed caller must be the
+    // credential subject.
+    if (this.credentialVerifier) {
+      const token = typeof metadata['agenttrust.credential'] === 'string' ? (metadata['agenttrust.credential'] as string) : '';
+      const verdict = token === '' ? null : this.credentialVerifier(token, {
+        audienceAgentId: this.agentId, action: 'task.send', resource: `task/${skillId}`, network: this.network,
+      });
+      if (!verdict || !verdict.ok || verdict.subjectAgentId !== callerAgentId) {
+        const denied: Task = {
+          ...baseTask,
+          status: {
+            state: 'TASK_STATE_FAILED',
+            message: this.newMessage('ROLE_AGENT', `Caller identity rejected: ${verdict?.reason ?? 'credential_required'}. No task was executed.`),
+            timestamp: a2aTimestamp(this.now()),
+          },
+        };
+        this.taskStore.create({ task: denied, callerAgentId, providerAgentId: this.agentId, walletId: callerWalletId, skillId, paymentStatus: 'failed' });
+        return { task: denied, events: [{ task: denied }] };
+      }
+    }
     if (!skill) {
       const rejected: Task = {
         ...baseTask,
