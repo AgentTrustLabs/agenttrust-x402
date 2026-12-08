@@ -25,6 +25,8 @@ import { AccountAddress } from '@concordium/web-sdk';
 import { PairingStore, verifyOwnership, type AgentIdentityVerification } from './pairing.js';
 import type { SessionManager, SessionRecord } from './sessions.js';
 import { createWalletChallenge } from './agenticWallet.js';
+import { receiptFromTaskRecord } from '../a2a/commerceReceipt.js';
+import { estimateDeploymentFeeMicroCcd } from './agentCredentialDeployment.js';
 import { microCcdToCcd } from '../payments/x402.js';
 import { OWNER_PRIMARY_WALLET } from '../core/walletRoles.js';
 import { WalletSkills } from './walletSkills.js';
@@ -162,6 +164,8 @@ export interface PairingServerDeps {
   config: PairingServerConfig;
 }
 
+/** Conservative energy for a plain CCD transfer (NRG); the signed header is authoritative. */
+const TRANSFER_ENERGY_NRG = 700n;
 const MAX_BODY = 8 * 1024;
 
 function json(res: ServerResponse, status: number, body: unknown): void {
@@ -1515,6 +1519,90 @@ function createApiHandler(deps: PairingServerDeps) {
       deps.a2aServer.requestListener(req, res);
       return;
     }
+    // ── Commerce preflight (read-only plan, no signing/broadcast) ──────────
+    if (method === 'POST' && url === '/api/commerce/preflight') {
+      const session = requireBearerSession(req, res);
+      if (!session) return;
+      const body = await readJson(req);
+      if (!body || typeof body !== 'object') { runtimeJson(res, 400, { ok: false, error: 'invalid_body' }); return; }
+      const recipient = body['recipient'];
+      const amountMicroCcd = body['amountMicroCcd'];
+      if (typeof recipient !== 'string' || !validAddress(recipient) || typeof amountMicroCcd !== 'string' || !/^\d+$/.test(amountMicroCcd)) {
+        runtimeJson(res, 400, { ok: false, error: 'invalid_request' });
+        return;
+      }
+      const agentId = session.agentId;
+      const wallet = wallets ? wallets.listByAgent(agentId, config.network)[0] ?? null : null;
+      let balance: string | null = null;
+      if (wallet?.accountAddress && deps.getAccountInfo) {
+        try {
+          const info = await deps.getAccountInfo(wallet.accountAddress);
+          const raw = (info as { accountAmount?: { microCcdAmount?: bigint } } | null)?.accountAmount?.microCcdAmount;
+          balance = raw !== undefined ? raw.toString() : null;
+        } catch {
+          balance = null;
+        }
+      }
+      const permission = deps.permissions?.getPermission(session.walletAddress, agentId, config.network);
+      const nowSec = Math.floor(Date.now() / 1000);
+      let estimatedFee = '0';
+      if (deps.getChainParameters) {
+        try {
+          const est = estimateDeploymentFeeMicroCcd(TRANSFER_ENERGY_NRG, await deps.getChainParameters());
+          estimatedFee = est.ok ? est.fee.toString() : '0';
+        } catch { estimatedFee = '0'; }
+      }
+      const { buildCommercePreflight } = await import('./commercePreflight.js');
+      const plan = buildCommercePreflight({
+        agentId, network: config.network, amountMicroCcd, recipient,
+        senderAccount: wallet?.accountAddress ?? null,
+        senderBalanceMicroCcd: balance,
+        // Conservative transfer-energy estimate at the live exchange rate
+        // (the authoritative fee comes from the signed transaction header).
+        estimatedFeeMicroCcd: estimatedFee,
+        permission: permission ? {
+          exists: true, enabled: permission.enabled, paused: permission.paused, revoked: permission.revoked,
+          expired: permission.expiresAt !== null && nowSec > permission.expiresAt,
+          policy: permission.policy,
+          perTxMicroCcd: permission.limits.perTxMicroCcd?.toString() ?? null,
+          dailyMicroCcd: permission.limits.dailyMicroCcd?.toString() ?? null,
+          periodMicroCcd: permission.limits.periodMicroCcd?.toString() ?? null,
+          periodSeconds: permission.limits.periodSeconds,
+          recipientAllowlist: permission.recipientAllowlist,
+        } : { exists: false, enabled: false, paused: false, revoked: false, expired: false, policy: null, perTxMicroCcd: null, dailyMicroCcd: null, periodMicroCcd: null, periodSeconds: null, recipientAllowlist: null },
+        facilitatorSupports: null,
+        policyBoundaryConfigured: deps.policy !== undefined,
+      });
+      runtimeJson(res, 200, {
+        ok: true,
+        plan,
+        // Stated explicitly so a plan is never mistaken for an executed payment.
+        unsigned: true, signed: false, broadcast: false, settled: false,
+      });
+      return;
+    }
+
+    // ── Commerce receipts (settled evidence, owner-scoped) ────────────────
+    if (method === 'GET' && url === '/api/commerce/receipts') {
+      if (!deps.a2aTasks) {
+        runtimeJson(res, 503, { ok: false, error: 'a2a_tasks_unavailable' });
+        return;
+      }
+      const session = requireBearerSession(req, res);
+      if (!session) return;
+      const agentId = session.agentId;
+      const asCaller = deps.a2aTasks.list({ callerAgentId: agentId, limit: 200 }).records;
+      const asProvider = deps.a2aTasks.list({ providerAgentId: agentId, limit: 200 }).records;
+      const seen = new Set<string>();
+      const receipts = [...asCaller, ...asProvider]
+        .filter((r) => { if (seen.has(r.taskId)) return false; seen.add(r.taskId); return true; })
+        .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
+        .slice(0, 100)
+        .map((r) => receiptFromTaskRecord(r, { events: deps.a2aTasks!.events(r.taskId) }));
+      runtimeJson(res, 200, { ok: true, agentId, receipts });
+      return;
+    }
+
     if (method === 'GET' && (url === '/api/a2a/tasks' || url.startsWith('/api/a2a/tasks/'))) {
       if (!a2aTasksHandler) {
         json(res, 503, { ok: false, error: 'a2a_tasks_unavailable' });

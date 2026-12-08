@@ -76,6 +76,7 @@ writeFileSync(join(root, 'dist', 'app.html'), out);
 copyFileSync(join(root, 'hero.webp'), join(root, 'dist', 'hero.webp'));
 copyFileSync(join(root, 'three.module.js'), join(root, 'dist', 'three.module.js'));
 copyFileSync(join(root, 'wallet-connect.mjs'), join(root, 'dist', 'wallet-connect.mjs'));
+copyFileSync(join(root, 'commerce-view.mjs'), join(root, 'dist', 'commerce-view.mjs'));
 copyFileSync(join(root, 'concordiumHelpers.min.js'), join(root, 'dist', 'concordiumHelpers.min.js'));
 copyFileSync(join(root, 'api-routing.mjs'), join(root, 'dist', 'api-routing.mjs'));
 copyFileSync(join(root, 'a2a-client.mjs'), join(root, 'dist', 'a2a-client.mjs'));
