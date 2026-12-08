@@ -245,6 +245,33 @@ async function main(): Promise<void> {
   const { ScopedIdentityManager } = await import('../src/pairing/scopedIdentity.js');
   const { SqliteIdentityBackend } = await import('../src/pairing/scopedIdentitySqlite.js');
   const identity = new ScopedIdentityManager({ backend: new SqliteIdentityBackend(stateDbPath) });
+  // Authoritative registry lookup: reads go through the Agent Registry MCP
+  // agent_of tool (CIS-8004 contract 12802.0 on Concordium Testnet), cached
+  // briefly with source/timestamp; failures are UNAVAILABLE, never active.
+  const { RegistryLookupService } = await import('../src/a2a/registryLookup.js');
+  const registryLookup = new RegistryLookupService({
+    readAgent: async (tokenId) => {
+      let record: Record<string, unknown>;
+      try {
+        record = await registry.callToolRaw('agent_of', { token_id: tokenId }) as Record<string, unknown>;
+      } catch (e) {
+        // The registry tool errors for a token that does not exist; that is a
+        // definitive not-found, distinct from an unavailable registry.
+        if (/not.?found|does not exist|no agent/i.test((e as Error)?.message ?? '')) return null;
+        throw e;
+      }
+      const rec = (record && typeof record === 'object' ? record : null) as { token_id?: unknown; owner_account?: unknown; agent_uri?: unknown; metadata_hash_hex?: unknown; status?: unknown } | null;
+      if (!rec || rec.token_id === undefined) return null;
+      return {
+        token_id: tokenId,
+        owner_account: String(rec.owner_account ?? ''),
+        agent_uri: typeof rec.agent_uri === 'string' ? rec.agent_uri : null,
+        metadata_hash_hex: typeof rec.metadata_hash_hex === 'string' ? rec.metadata_hash_hex : null,
+        status: String(rec.status ?? ''),
+      };
+    },
+    source: 'registry MCP agent_of (CIS-8004 12802.0, Concordium Testnet)',
+  });
   const permissions = stores.permissions;
   // Periodic reclaim of expired reservations (every 60 s): capacity
   // held by a payment that never resolved is freed durably. The
@@ -419,6 +446,7 @@ async function main(): Promise<void> {
       vault,
       skills,
       identity,
+      registryLookup,
       x402: { provider: x402Provider, client: x402Client },
       agentWallet: {
         resolveContext: (sessionId) => agentWalletRegistry.ensure(sessionId),

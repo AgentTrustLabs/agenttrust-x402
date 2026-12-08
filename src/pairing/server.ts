@@ -27,6 +27,7 @@ import type { SessionManager, SessionRecord } from './sessions.js';
 import { createWalletChallenge } from './agenticWallet.js';
 import type { ExternalDiscovery } from ../discovery/externalAgents.js;
 import type { ScopedIdentityManager } from ./scopedIdentity.js;
+import type { RegistryLookupService } from '../a2a/registryLookup.js';
 import { microCcdToCcd } from '../payments/x402.js';
 import { OWNER_PRIMARY_WALLET } from '../core/walletRoles.js';
 import { WalletSkills } from './walletSkills.js';
@@ -82,6 +83,8 @@ export interface PairingServerDeps {
    * with 503 external_identity_unavailable.
    */
   identity?: ScopedIdentityManager;
+  /** Authoritative CIS-8004 registry lookup (chain-backed in production). */
+  registryLookup?: RegistryLookupService;
   /** Permission manager. Optional; when absent, permission routes fail closed. */
   permissions?: import('./permissions.js').PermissionManager;
   /** Agentic wallet manager. Optional; when absent, wallet routes fail closed. */
@@ -1364,7 +1367,21 @@ function createApiHandler(deps: PairingServerDeps) {
         const result = await verifyExternalAgentCard({
           cardUrl, expectedAgentId: agentId, network: config.network,
           resolveKey: (kid, id) => { const r = identity.resolveKey(id, kid); return r.ok ? { ok: true, publicKey: r.publicKey, revoked: r.revoked } : { ok: false, reason: r.reason }; },
-          registryLookup: (id) => (id === mine ? { status: 'active', ownerAccount: owner } : { status: 'unregistered', ownerAccount: null }),
+          // Registry status comes from the authoritative lookup when the
+          // launcher wired one; a failed lookup is UNKNOWN, never active.
+          // Without it, only the locally managed agent can be corroborated.
+          ...(deps.registryLookup
+            ? { registryLookupAsync: async (id: string) => {
+                const found = await deps.registryLookup!.lookup(id);
+                return {
+                  status: found.status === 'active' ? 'active' : found.status === 'revoked' ? 'revoked' : found.status === 'not_found' ? 'unregistered' : 'unknown',
+                  ownerAccount: found.ownerAccount,
+                  agentUri: found.record?.agent_uri ?? null,
+                  metadataHashHex: found.record?.metadata_hash_hex ?? null,
+                  source: found.source, fetchedAt: found.fetchedAt, stale: found.stale,
+                };
+              } }
+            : { registryLookup: (id: string) => (id === mine ? { status: 'active' as const, ownerAccount: owner, source: 'local wallet record (not chain)' } : { status: 'unregistered' as const, ownerAccount: null, source: 'no registry lookup wired' }) }),
         });
         json(res, 200, { ok: true, verification: result });
         return;
@@ -1432,6 +1449,15 @@ function createApiHandler(deps: PairingServerDeps) {
         return;
       }
 
+      const credRevoke = url.match(/^\/api\/external\/credentials\/([a-zA-Z0-9_]+)\/revoke$/);
+      if (credRevoke && method === 'POST') {
+        const credentialId = credRevoke[1]!;
+        const owned = identity.listPairingsFor(mine).some((p) => identity.listCredentials(p.pairingId).some((c) => c.credentialId === credentialId));
+        if (!owned) { json(res, 404, { ok: false, error: 'credential_not_found' }); return; }
+        const okRevoked = identity.revokeCredential(credentialId);
+        json(res, okRevoked ? 200 : 400, okRevoked ? { ok: true, credentialId, revoked: true } : { ok: false, error: 'credential_not_found' });
+        return;
+      }
       const pairMatch = url.match(/^\/api\/external\/pairings\/([a-zA-Z0-9_]+)(?:\/(unpair|credentials))?$/);
       if (pairMatch) {
         const pairingId = pairMatch[1]!;

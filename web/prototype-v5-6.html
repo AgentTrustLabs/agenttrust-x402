@@ -4761,6 +4761,29 @@
         <p id="agents-status-line" role="status" aria-live="polite" style="font-size:12.5px;color:var(--text-secondary);margin:0 0 12px;">Loading your agents…</p>
         <div id="agent-role-summary" role="status" aria-live="polite" style="font-size:12.5px;color:var(--text-secondary);margin:0 0 12px;">Role summary: loading provider identity, owner authorization and Agent A wallet state…</div>
 
+        <div class="inspector-card" id="external-agent-panel">
+          <div class="card-header"><div class="section-title-group"><span class="card-title">Connect External Agent</span></div></div>
+          <p style="font-size:12.5px;color:var(--text-secondary);margin:0 0 10px;">Verify an external agent's signed Agent Card, review the exact scope it asks for, then pair. Discovery or a valid signature never grants access by itself.</p>
+          <div class="form-grid">
+            <div class="form-field" style="grid-column: 1 / -1;">
+              <label for="external-card-url">Agent Card URL</label>
+              <input id="external-card-url" type="text" placeholder="https://ext.example/a2a/agents/ext-1/.well-known/agent-card.json" autocomplete="off">
+            </div>
+            <div class="form-field" style="grid-column: 1 / -1;">
+              <label for="external-agent-id">Agent identifier</label>
+              <input id="external-agent-id" type="text" placeholder="ext-agent-1" autocomplete="off">
+            </div>
+          </div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:8px;">
+            <button type="button" class="btn-sm-ghost" id="external-verify-btn">Verify card</button>
+            <button type="button" class="btn-sm-ghost" id="external-pair-btn" disabled>Pair (sign challenge)</button>
+            <button type="button" class="btn-sm-ghost" id="external-reject-btn" disabled>Reject scope</button>
+          </div>
+          <div id="external-status-stages" role="status" aria-live="polite" style="font-size:12px;color:var(--text-secondary);margin-top:10px;"></div>
+          <div id="external-scope-review" style="font-size:12px;color:var(--text-secondary);margin-top:8px;"></div>
+          <div id="external-pairings" style="font-size:12px;color:var(--text-secondary);margin-top:10px;"></div>
+        </div>
+
         <div class="agents-orchestration-layout">
           <div class="agent-slot-stack" id="agents-list-grid"></div>
 
@@ -9109,6 +9132,151 @@
     // walletApiJson, but the server does not gate this route on the
     // session (it answers unauthenticated reads too); a non-200 here
     // is a server-side refusal, not proof a session expired.
+    // ── Connect External Agent ───────────────────────────────────────────
+    // Every stage is shown separately: a valid card or signature never
+    // becomes TRUSTED, and pairing is an explicit owner decision.
+    let externalVerification = null;
+    let externalScope = null;
+    function externalStageBadge(ok, label) {
+      return '<span style="display:inline-block;margin:0 6px 4px 0;padding:1px 7px;border-radius:999px;border:1px solid var(--border-hairline);color:' + (ok ? 'var(--accent-foreground,inherit)' : 'var(--text-secondary)') + ';">' + escapeHtml(label) + '</span>';
+    }
+    function renderExternalStages(v) {
+      const host = document.getElementById('external-status-stages');
+      if (!host) return;
+      if (!v) { host.innerHTML = ''; return; }
+      const registry = v.registry || {};
+      const stages = [
+        ['Discovered', !!v.card],
+        ['Card valid', !!v.card],
+        ['Signature valid', v.signatureValid === true],
+        ['Identity verified', v.identityVerified === true],
+        ['Registry active', registry.status === 'active'],
+        ['Owner verified', v.ownerVerified === true],
+        ['Paired', false],
+        ['Session active', false],
+      ];
+      let html = stages.map(([label, ok]) => externalStageBadge(ok, (ok ? '✓ ' : '· ') + label)).join('');
+      html += externalStageBadge(false, '· Revoked / Expired are shown per pairing below');
+      html += '<div style="margin-top:6px;"><strong>Status:</strong> ' + escapeHtml(String(v.status || 'UNKNOWN')) +
+        ' <strong>· Trusted:</strong> ' + (v.trusted === true ? 'yes' : 'no (signature alone is not trust)') + '</div>';
+      html += '<div><strong>Registry:</strong> ' + escapeHtml(String(registry.status || 'unknown')) +
+        ' · <strong>Owner account:</strong> ' + escapeHtml(String(v.claimedOwner || registry.ownerAccount || 'none claimed')) +
+        (registry.source ? ' · source: ' + escapeHtml(String(registry.source)) : '') +
+        (registry.stale ? ' · STALE CACHE (not active)' : '') + '</div>';
+      html += '<div><strong>Network:</strong> ' + escapeHtml(String((v.evidence || {}).network || '')) +
+        ' · <strong>Key:</strong> ' + escapeHtml(String((v.evidence || {}).keyId || 'none')) +
+        ' · <strong>Card hash:</strong> ' + escapeHtml(String((v.evidence || {}).cardHash || '').slice(0, 16)) + '…</div>';
+      if ((v.reasons || []).length) html += '<div style="margin-top:4px;">' + v.reasons.map(r => '• ' + escapeHtml(String(r))).join('<br>') + '</div>';
+      host.innerHTML = html;
+    }
+    async function verifyExternalAgent() {
+      const cardUrl = (document.getElementById('external-card-url').value || '').trim();
+      const agentId = (document.getElementById('external-agent-id').value || '').trim();
+      const host = document.getElementById('external-status-stages');
+      if (!cardUrl || !agentId) { if (host) host.textContent = 'Enter the Agent Card URL and the agent identifier.'; return; }
+      if (host) host.textContent = 'Fetching and verifying the Agent Card…';
+      const res = await walletApiJson('/api/external/verify-card', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ cardUrl, agentId }) }, 20000);
+      externalVerification = res.status === 200 && res.body && res.body.verification ? res.body.verification : null;
+      if (!externalVerification) {
+        if (host) host.textContent = 'Verification unavailable: ' + ((res.body && res.body.error) || ('HTTP ' + res.status)) + ' — nothing is treated as trusted.';
+        const pairBtn = document.getElementById('external-pair-btn'); if (pairBtn) pairBtn.disabled = true;
+        return;
+      }
+      renderExternalStages(externalVerification);
+      // Scope review: only what the verified card actually asks for.
+      const card = externalVerification.card || {};
+      const skills = Array.isArray(card.skills) ? card.skills : [];
+      externalScope = {
+        audience: agentId,
+        actions: ['task.send'],
+        resources: skills.map(s => 'task/' + String(s.id)),
+        maxUses: 1,
+      };
+      const review = document.getElementById('external-scope-review');
+      if (review) {
+        review.innerHTML = '<strong>Permission review (least privilege, nothing auto-approved):</strong><br>' +
+          '<label><input type="checkbox" id="external-allow-task-send" checked> action <code>task.send</code></label><br>' +
+          '<label><input type="checkbox" id="external-allow-echo" checked> resource <code>task/echo</code></label>' +
+          (skills.length ? '<br><span>Card advertises: ' + skills.map(s => escapeHtml(String(s.id))).join(', ') + '</span>' : '') +
+          '<div style="margin-top:4px;">Credential audience: <code>' + escapeHtml(agentId) + '</code> · expiry: 15 min · max uses: 1</div>';
+      }
+      const pairBtn = document.getElementById('external-pair-btn');
+      const rejectBtn = document.getElementById('external-reject-btn');
+      const canPair = externalVerification.signatureValid === true && externalVerification.identityVerified === true;
+      if (pairBtn) pairBtn.disabled = !canPair;
+      if (rejectBtn) rejectBtn.disabled = !canPair;
+    }
+    function rejectExternalScope() {
+      externalVerification = null;
+      externalScope = null;
+      const pairBtn = document.getElementById('external-pair-btn'); if (pairBtn) pairBtn.disabled = true;
+      const rejectBtn = document.getElementById('external-reject-btn'); if (rejectBtn) rejectBtn.disabled = true;
+      const review = document.getElementById('external-scope-review'); if (review) review.innerHTML = 'Scope rejected by the owner: no pairing and no credential were created.';
+    }
+    async function pairExternalAgent() {
+      if (!externalVerification || !externalScope) return;
+      const host = document.getElementById('external-status-stages');
+      const agentId = (document.getElementById('external-agent-id').value || '').trim();
+      const keys = await walletApiJson('/api/external/keys', undefined, 10000);
+      const key = keys.status === 200 && keys.body && Array.isArray(keys.body.keys) ? keys.body.keys.find(k => k.status === 'active') : null;
+      if (!key) { if (host) host.innerHTML += '<div>No registered key for this agent: register the public key at /api/external/keys first.</div>'; return; }
+      const init = await walletApiJson('/api/external/pairing/initiate', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ recipientId: agentId }) }, 10000);
+      if (init.status !== 200 || !init.body || !init.body.challengeId) { if (host) host.innerHTML += '<div>Pairing could not start: ' + escapeHtml(String((init.body && init.body.reason) || init.status)) + '</div>'; return; }
+      // The initiator signature requires the private key: the website never holds it.
+      // The owner completes that signature via the wallet extension / CLI, so the
+      // UI shows the exact message to sign instead of pretending to sign it.
+      if (host) {
+        host.innerHTML += '<div style="margin-top:6px;"><strong>Pairing started.</strong> challenge <code>' + escapeHtml(String(init.body.challengeId)) + '</code> expires ' +
+          escapeHtml(new Date(Number(init.body.expiresAt) * 1000).toISOString()) + '.<br>Sign the challenge message with key <code>' + escapeHtml(String(key.kid)) +
+          '</code> and complete the pairing at <code>POST /api/external/pairing/complete</code> (the website holds no private key).</div>';
+      }
+      await loadExternalPairings();
+    }
+    async function loadExternalPairings() {
+      const host = document.getElementById('external-pairings');
+      if (!host) return;
+      const res = await walletApiJson('/api/external/pairings', undefined, 10000);
+      if (res.status !== 200 || !res.body || !Array.isArray(res.body.pairings)) { host.innerHTML = '<strong>Pairings:</strong> unavailable (' + escapeHtml(String((res.body && res.body.error) || res.status)) + ')'; return; }
+      if (res.body.pairings.length === 0) { host.innerHTML = '<strong>Pairings:</strong> none'; return; }
+      host.innerHTML = '<strong>Pairings:</strong><br>' + res.body.pairings.map(p =>
+        '• <code>' + escapeHtml(p.pairingId) + '</code> ' + escapeHtml(p.initiatorId) + ' ↔ ' + escapeHtml(p.recipientId) +
+        ' · ' + escapeHtml(p.status) + (p.revokedAt ? ' (revoked)' : '') +
+        (p.status === 'active' ? ' · <button type="button" class="btn-sm-ghost" data-unpair="' + escapeHtml(p.pairingId) + '">Unpair</button>' +
+          ' <button type="button" class="btn-sm-ghost" data-credential="' + escapeHtml(p.pairingId) + '">Issue scoped credential</button>' +
+          ' <button type="button" class="btn-sm-ghost" data-view-credentials="' + escapeHtml(p.pairingId) + '">View credentials</button>' : '')
+      ).join('<br>');
+      host.querySelectorAll('[data-unpair]').forEach(btn => btn.addEventListener('click', async () => {
+        const id = btn.getAttribute('data-unpair');
+        await walletApiJson('/api/external/pairings/' + encodeURIComponent(id) + '/unpair', { method: 'POST' }, 10000);
+        await loadExternalPairings();
+      }));
+      host.querySelectorAll('[data-view-credentials]').forEach(btn => btn.addEventListener('click', async () => {
+        const id = btn.getAttribute('data-view-credentials');
+        const creds = await walletApiJson('/api/external/pairings/' + encodeURIComponent(id) + '/credentials', undefined, 10000);
+        const items = creds.status === 200 && creds.body && Array.isArray(creds.body.credentials) ? creds.body.credentials : [];
+        host.innerHTML += '<div style="margin-top:6px;"><strong>Credentials of ' + escapeHtml(String(id)) + ':</strong><br>' + (items.length === 0 ? 'none' :
+          items.map(c => '• <code>' + escapeHtml(c.credentialId) + '</code> audience ' + escapeHtml(c.audienceId) + ' · ' + escapeHtml((c.actions || []).join(',')) +
+            ' · uses ' + escapeHtml(String(c.uses)) + '/' + escapeHtml(String(c.maxUses)) + ' · ' + escapeHtml(c.status) + ' · expires ' + escapeHtml(new Date(Number(c.expiresAt) * 1000).toISOString()) +
+            (c.status === 'active' ? ' <button type="button" class="btn-sm-ghost" data-revoke-credential="' + escapeHtml(c.credentialId) + '">Revoke</button>' : '')).join('<br>') + '</div>';
+        host.querySelectorAll('[data-revoke-credential]').forEach(rb => rb.addEventListener('click', async () => {
+          await walletApiJson('/api/external/credentials/' + encodeURIComponent(rb.getAttribute('data-revoke-credential')) + '/revoke', { method: 'POST' }, 10000);
+          await loadExternalPairings();
+        }));
+      }));
+      host.querySelectorAll('[data-credential]').forEach(btn => btn.addEventListener('click', async () => {
+        const id = btn.getAttribute('data-credential');
+        const out = await walletApiJson('/api/external/pairings/' + encodeURIComponent(id) + '/credentials', {
+          method: 'POST', headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ audienceId: externalScope ? externalScope.audience : '', actions: ['task.send'], resources: ['task/echo'], ttlSeconds: 900, maxUses: 1 }),
+        }, 10000);
+        if (out.status === 200 && out.body && out.body.secret) {
+          host.innerHTML += '<div style="margin-top:6px;"><strong>Credential issued (secret shown ONCE):</strong> <code>' + escapeHtml(out.body.credentialId) + '.' + escapeHtml(out.body.secret) + '</code></div>';
+        } else {
+          host.innerHTML += '<div style="margin-top:6px;">Credential refused: ' + escapeHtml(String((out.body && (out.body.reason || out.body.error)) || out.status)) + '</div>';
+        }
+        await loadExternalPairings();
+      }));
+    }
     async function fetchAgentWallet(walletId) {
       const { status, body } = await walletApiJson('/api/wallet?walletId=' + encodeURIComponent(walletId), undefined, 10000);
       if (status !== 200) throw new Error('wallet_http_' + status + (body && body.error ? ': ' + body.error : ''));
@@ -10026,6 +10194,10 @@
     /* A2A page — submit + refresh buttons (#/a2a). */
     document.getElementById('a2a-submit-btn').addEventListener('click', submitA2ATask);
     document.getElementById('a2a-refresh-btn').addEventListener('click', () => loadA2APage(null));
+    document.getElementById('external-verify-btn').addEventListener('click', () => { void verifyExternalAgent(); });
+    document.getElementById('external-pair-btn').addEventListener('click', () => { void pairExternalAgent(); });
+    document.getElementById('external-reject-btn').addEventListener('click', rejectExternalScope);
+    void loadExternalPairings();
     document.getElementById('open-connect-agent-btn').addEventListener('click', () => {
       const input = document.getElementById('create-agent-id-input');
       if (input) { input.scrollIntoView({ behavior: 'smooth', block: 'center' }); input.focus(); }

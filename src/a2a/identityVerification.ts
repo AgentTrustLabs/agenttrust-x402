@@ -18,6 +18,7 @@
  * expected agent id comes from the caller/URL, and the fetch goes through
  * the SSRF-safe fetcher.
  */
+import { createHash } from 'node:crypto';
 import { validateAgentCard } from './agentCard.js';
 import {
   verifyAgentCardSignature, cardContentHash, type KeyResolution, type SignedCardPayload,
@@ -34,6 +35,11 @@ export type RegistryStatus = 'active' | 'revoked' | 'unregistered' | 'unknown';
 export interface RegistryLookupResult {
   status: RegistryStatus;
   ownerAccount: string | null;
+  agentUri?: string | null;
+  metadataHashHex?: string | null;
+  source?: string;
+  fetchedAt?: number;
+  stale?: boolean;
 }
 
 export interface VerificationEvidence {
@@ -70,6 +76,12 @@ export interface VerifyExternalCardOptions {
   network: string;
   resolveKey: (kid: string, agentId: string) => KeyResolution;
   registryLookup?: (agentId: string) => RegistryLookupResult;
+  /**
+   * Authoritative async registry lookup (on-chain via the registry reader).
+   * When provided it replaces the synchronous record; a failed lookup is
+   * reported as UNKNOWN, never as active.
+   */
+  registryLookupAsync?: (agentId: string) => Promise<{ status: RegistryStatus; ownerAccount: string | null; agentUri?: string | null; metadataHashHex?: string | null; source?: string; fetchedAt?: number; stale?: boolean }>;
   nowSeconds?: number;
   /** Test seam. Production uses the SSRF-safe fetcher below. */
   fetchDocument?: (url: string) => Promise<{ ok: true; body: string } | { ok: false; reason: string }>;
@@ -83,9 +95,11 @@ export async function verifyExternalAgentCard(opts: VerifyExternalCardOptions): 
     resolvedAddress: null, fetchFailure: null,
   };
   const reasons: string[] = [];
-  const registry: RegistryLookupResult = opts.registryLookup
-    ? opts.registryLookup(opts.expectedAgentId)
-    : { status: 'unknown', ownerAccount: null };
+  let registry: RegistryLookupResult = opts.registryLookupAsync
+    ? await opts.registryLookupAsync(opts.expectedAgentId)
+    : opts.registryLookup
+      ? opts.registryLookup(opts.expectedAgentId)
+      : { status: 'unknown', ownerAccount: null };
 
   let body: string;
   if (opts.fetchDocument) {
@@ -149,6 +163,33 @@ export async function verifyExternalAgentCard(opts: VerifyExternalCardOptions): 
     return finish('REJECTED', false, card, registry, null, true, false, [...reasons, 'signed issuer does not match the expected agent'], evidence);
   }
   reasons.push('signed issuer bound to the expected agent');
+
+  // Registry metadata consistency: when the registry names an agent_uri and
+  // a metadata hash, the registered card bytes must hash to that value AND
+  // canonicalize to the very card that was just signature-verified.
+  if (registry.agentUri && registry.metadataHashHex) {
+    let registeredBody: string | null = null;
+    if (opts.fetchDocument) {
+      const fetched = await opts.fetchDocument(registry.agentUri);
+      registeredBody = fetched.ok ? fetched.body : null;
+    } else {
+      const fetched = await secureFetchDocument(registry.agentUri);
+      registeredBody = fetched.ok ? fetched.body : null;
+    }
+    if (registeredBody === null) {
+      return finish('REJECTED', false, card, registry, null, true, true, [...reasons, 'registered agent_uri could not be retrieved for metadata verification'], evidence);
+    }
+    const rawHash = createHash('sha256').update(registeredBody).digest('hex');
+    if (rawHash.toLowerCase() !== registry.metadataHashHex.toLowerCase()) {
+      return finish('REJECTED', false, card, registry, null, true, true, [...reasons, 'metadata hash mismatch: registered card bytes do not hash to the registry metadata hash'], evidence);
+    }
+    let registeredCard: Record<string, unknown> | null = null;
+    try { registeredCard = JSON.parse(registeredBody) as Record<string, unknown>; } catch { registeredCard = null; }
+    if (!registeredCard || cardContentHash(registeredCard) !== evidence.cardHash) {
+      return finish('REJECTED', false, card, registry, null, true, true, [...reasons, 'registered card content differs from the signature-verified card'], evidence);
+    }
+    reasons.push('registered card bytes and content match the registry metadata');
+  }
 
   // Owner claim: only verified when the registry owner matches the claim
   // inside the signed card content.
