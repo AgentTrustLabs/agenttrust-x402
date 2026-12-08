@@ -93,3 +93,22 @@ Minimum operator actions, in order:
 If the extension session from the earlier proof is no longer connected, just
 connect the owner account in the extension first (normal extension connect;
 no ownership-proof page needed), then continue at step 2.
+
+## Evidence record (operator browser, real extension)
+
+Recorded from operator-provided evidence and read-only server correlation:
+
+| Step | Status | Basis |
+|---|---|---|
+| Provider detected (real extension) | VERIFIED | Operator browser run; ownership-proof flow completed |
+| Account connected / OWNER_MATCHED (address) | VERIFIED | `MATCH expected owner` from the registration-signing page |
+| Challenge signed (real wallet) | VERIFIED | Ownership-proof flow; nonce consumed in the local ledger only after a valid signature |
+| Server signature verified | VERIFIED | Official `verifyMessageSignature` against on-chain credentials (ownership-proof flow) |
+| App reauthentication / session-active | VERIFIED BY OPERATOR SCREENSHOT | Screenshot shows session-active, remaining 3600s, owner 4dWn..., agent 1004, Testnet, owner+delegate AUTHORIZED |
+| Server API correlation | VERIFIED | Read-only session store: latest session for 4dWn.../1004/Testnet active, TTL 3600s, pairing matches the #1004 pairing; no secret read or shown |
+| Disconnect / reconnect / account-switch | NOT TESTED | No operator evidence yet; do not claim |
+
+Notes:
+- The screenshot is operator evidence at capture time. Server correlation was
+  checked read-only afterwards (remaining time decreases thereafter).
+- Session lifecycle steps remain NOT TESTED until the operator performs them.
