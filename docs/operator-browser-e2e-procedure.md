@@ -108,7 +108,7 @@ Recorded from operator-provided evidence and read-only server correlation:
 | Server API correlation | VERIFIED | Read-only session store: latest session for 4dWn.../1004/Testnet active, TTL 3600s, pairing matches the #1004 pairing; no secret read or shown |
 | Disconnect (server-side revoke) | VERIFIED | Session store: prior session revoked at the disconnect second; event `revoked` recorded |
 | Reconnect (new session + new challenge) | VERIFIED | New session id issued seconds later with a fresh 3600s TTL; screenshot expiry advanced accordingly (09:00:41 -> 09:04:31 UTC) |
-| Account switch to an unrelated account | NOT TESTED | Server store has no distinct switch event; a switch-revoke is indistinguishable from a manual disconnect revoke, and no screenshot of the unrelated account is in evidence |
+| Account switch to an unrelated account (UI fail-closed) | VERIFIED BY OPERATOR SCREENSHOT | Screenshot at 15:14 local: connected account 3o2gp4jw..., registry owner stays 4dWn..., wrong_signer, CONNECTED (UNVERIFIED), SESSION: NO SESSION, signing disabled. Server correlation: the owner's prior session was revoked 32s after creation in the same window, and no active session for agent 1004 exists for the other wallet. Temporal correlation only: the store has no switch-specific event, so the revoke's cause (switch vs manual disconnect in the same window) is not causally proven |
 
 Notes:
 - The screenshot is operator evidence at capture time. Server correlation was
@@ -116,7 +116,8 @@ Notes:
 - Disconnect and reconnect are verified by the server-side event order
   (revoke of the prior session, then creation of a new session id seconds
   later), not by the screenshot alone.
-- Account switch remains NOT TESTED: the server store records only
-  created/revoked/superseded events, so a switch-triggered revoke cannot be
-  distinguished from a manual disconnect revoke without a screenshot showing
-  the unrelated account selected.
+- Account switch: the UI behavior (wrong_signer, NO SESSION, signing
+  disabled for the unrelated account) is verified by the operator screenshot.
+  Server-side causal attribution remains PARTIAL: the owner's session was
+  revoked in the same time window, but the store records no switch-specific
+  event, so temporal correlation is not causal proof.
