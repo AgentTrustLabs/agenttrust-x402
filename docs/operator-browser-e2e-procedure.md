@@ -60,3 +60,36 @@ must never be reported as real-extension evidence.
 Record: browser + extension version, date/time, each step's observed result
 (screenshot or status text), and any deviation. Report this procedure
 separately from the mock-extension automated test.
+
+## Session continuation (do not repeat the ownership proof)
+
+Provider detection, account matching, challenge signing, and server-side
+signature verification for the ownership-proof flow are already proven
+(evidence reconciliation). The only remaining gap is the application session
+on `app.html`. Starting point: the same browser, extension still connected
+to the owner account. Do NOT redo the ownership-proof page.
+
+Minimum operator actions, in order:
+
+1. Open `http://127.0.0.1:8877/app.html` (via the SSH tunnel above) in the
+   browser that already has the extension connected to the owner account.
+2. Click **Connect Wallet**. The app requests a fresh re-authentication
+   challenge from the server (this is the app's own challenge, not the
+   ownership proof). Read the registered signer and expiry on the page.
+3. Click **Confirm** on the page, then approve the signature request in the
+   extension. This signs only the app re-authentication message — no payment
+   or transaction signing is involved.
+4. Confirm the wallet status reaches the validated session-active state and
+   the header shows the owner account (`4dWn...`). The owner remains the
+   authorization identity; the Agent Wallet sender (`32Vs...`) is unchanged.
+5. Report back: the wallet status text after approval, and whether the
+   header account matches the owner. A screenshot of the session-active
+   header state is sufficient evidence for this step.
+6. Only if step 5 succeeds: Disconnect (status must clear), reconnect
+   (fresh challenge required), then switch the extension account to an
+   unrelated account and confirm the site does not keep the old session for
+   the new account.
+
+If the extension session from the earlier proof is no longer connected, just
+connect the owner account in the extension first (normal extension connect;
+no ownership-proof page needed), then continue at step 2.
