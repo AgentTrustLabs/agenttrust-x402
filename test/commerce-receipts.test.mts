@@ -178,6 +178,21 @@ await test('07. preflight plan reports unsigned/signed=false/broadcast=false/set
   assert.ok(plan.blockers.some((b) => b.startsWith('sender_missing') || b.startsWith('balance_unavailable')));
 });
 
+await test('08a. preflight reports real wiring evidence, not caller flags', async () => {
+  const token = sessionFor(OWNER_A, '1004');
+  const res = await fetch(`${base}/api/commerce/preflight`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ recipient: OWNER_A, amountMicroCcd: '1' }),
+  });
+  assert.equal(res.status, 200);
+  const body = (await res.json()) as Record<string, unknown>;
+  // This fixture wires no policy engine and no vault: the response says so
+  // instead of echoing a CLI flag.
+  assert.equal(body['policyEngineWired'], false);
+  assert.equal(body['vaultLocked'], null);
+});
+
 await test('08. preflight validates recipient and amount', async () => {
   const token = sessionFor(OWNER_A, '1004');
   for (const bad of [{ recipient: 'nope', amountMicroCcd: '1' }, { recipient: OWNER_A, amountMicroCcd: 'x' }, { amountMicroCcd: '1' }]) {

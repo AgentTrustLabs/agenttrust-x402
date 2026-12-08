@@ -37,7 +37,7 @@ export interface PreflightInput {
   permission: PreflightPermission;
   /** True when the facilitator supports the exact scheme for this network. */
   facilitatorSupports: boolean | null;
-  /** True when the runtime/policy boundary is configured in this deployment. */
+  /** True only when an ACTIVE payment.authorize policy exists for the agent. */
   policyBoundaryConfigured: boolean;
 }
 
@@ -83,7 +83,7 @@ export function buildCommercePreflight(input: PreflightInput): CommercePreflight
   if (input.senderBalanceMicroCcd === null) {
     blockers.push('balance_unavailable: chain balance could not be read');
   }
-  if (!input.policyBoundaryConfigured) blockers.push('policy_boundary_unconfigured: the deployment has no policy engine wired');
+  if (!input.policyBoundaryConfigured) blockers.push('policy_boundary_unconfigured: no active payment.authorize policy for this agent (evaluation denies fail-closed until one is defined)');
   if (input.facilitatorSupports === false) blockers.push('facilitator_does_not_support_exact_ccd_on_testnet');
   else if (input.facilitatorSupports === null) notes.push('facilitator support not probed in this run');
 

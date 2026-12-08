@@ -21,6 +21,7 @@ import { PermissionManager } from '../src/pairing/permissions.js';
 import { SqlitePermissionBackend } from '../src/pairing/permissionsSqlite.js';
 import { WalletStore } from '../src/pairing/walletStore.js';
 import { buildCommercePreflight, type PreflightPermission } from '../src/pairing/commercePreflight.js';
+import { DatabaseSync } from 'node:sqlite';
 import { estimateDeploymentFeeMicroCcd } from '../src/pairing/agentCredentialDeployment.js';
 
 const NETWORK = 'ccd:4221332d34e1694168c2a0c0b3fd0f27';
@@ -107,17 +108,32 @@ async function main(): Promise<number> {
     recipientAllowlist: null,
   };
 
+  // Policy boundary evidence comes from the actual policy store: an
+  // ACTIVE payment.authorize policy for this agent must exist. A missing
+  // or unreadable store blocks the plan (fail closed) — the engine is
+  // wired in the launcher, but with no active policy every evaluated
+  // action is denied.
+  let policyBoundaryConfigured = false;
+  let activePaymentPolicies = 0;
+  try {
+    const db = new DatabaseSync(stateDb, { readOnly: true });
+    const rows = db.prepare(
+      `SELECT COUNT(*) AS n FROM policies WHERE status = 'active' AND action = 'payment.authorize' AND agent_id = ?`,
+    ).get(agentId) as { n: number };
+    activePaymentPolicies = rows.n;
+    db.close();
+  } catch {
+    activePaymentPolicies = 0;
+  }
+  policyBoundaryConfigured = activePaymentPolicies > 0;
   const plan = buildCommercePreflight({
     agentId, network: NETWORK, amountMicroCcd: amount, recipient,
     senderAccount, senderBalanceMicroCcd: balance, estimatedFeeMicroCcd: estimatedFee,
     permission: permView,
     facilitatorSupports,
-    // The pairing launcher wires the policy engine; a standalone preflight
-    // run cannot prove that, so it reports the boundary as configured when
-    // the operator passes --policy-wired.
-    policyBoundaryConfigured: process.argv.includes('--policy-wired'),
+    policyBoundaryConfigured,
   });
-  console.log(JSON.stringify({ ...plan, unsigned: true, signed: false, broadcast: false, settled: false }, null, 2));
+  console.log(JSON.stringify({ ...plan, activePaymentAuthorizePolicies: activePaymentPolicies, unsigned: true, signed: false, broadcast: false, settled: false }, null, 2));
   return plan.verdict === 'READY' ? 0 : 2;
 }
 

@@ -1576,6 +1576,11 @@ function createApiHandler(deps: PairingServerDeps) {
       runtimeJson(res, 200, {
         ok: true,
         plan,
+        // Wiring evidence from this process, not from caller-supplied flags:
+        // whether the policy engine is actually wired into this handler and
+        // whether the vault is locked (status read only, never an unlock).
+        policyEngineWired: deps.policy !== undefined,
+        vaultLocked: deps.vault ? !deps.vault.isUnlocked() : null,
         // Stated explicitly so a plan is never mistaken for an executed payment.
         unsigned: true, signed: false, broadcast: false, settled: false,
       });
