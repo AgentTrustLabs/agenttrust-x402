@@ -9989,7 +9989,7 @@
       const say = (m) => { if (statusEl) statusEl.textContent = m; };
       let res;
       try {
-        res = await apiJsonTimeout('/api/vault/lock', { method: 'POST' }, 8000);
+        res = await walletApiJson('/api/vault/lock', { method: 'POST' }, 8000);
       } catch (err) {
         say('Lock failed — ' + errText(err));
         return;
@@ -10010,7 +10010,7 @@
       if (!passphrase) { say('Enter the vault passphrase first.'); return; }
       let res;
       try {
-        res = await apiJsonTimeout('/api/vault/unlock', {
+        res = await walletApiJson('/api/vault/unlock', {
           method: 'POST',
           headers: { 'content-type': 'application/json' },
           body: JSON.stringify({ passphrase }),

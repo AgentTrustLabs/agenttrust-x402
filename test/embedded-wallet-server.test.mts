@@ -33,6 +33,7 @@ import { OWNER_PRIMARY_WALLET } from '../src/core/walletRoles.js';
 import { deriveCredentialSigningKey } from '../src/pairing/hdDerivation.js';
 import { AgenticWalletManager, createWalletChallenge } from '../src/pairing/agenticWallet.js';
 import { WalletSession } from '../src/pairing/walletSession.js';
+import { SessionManager } from '../src/pairing/sessions.js';
 import { createPairingHandler } from '../src/pairing/server.js';
 import { createEmbeddedWalletContext, managerSignerPort } from '../src/pairing/embeddedWalletContext.js';
 
@@ -95,10 +96,10 @@ async function startServer(deps: Parameters<typeof createPairingHandler>[0]): Pr
   return { port, close: () => new Promise<void>((r) => server.close(() => r())) };
 }
 
-async function api(port: number, path: string, body?: unknown): Promise<{ status: number; json: any }> {
+async function api(port: number, path: string, body?: unknown, extraHeaders?: Record<string, string>): Promise<{ status: number; json: any }> {
   const res = await fetch(`http://127.0.0.1:${port}${path}`, {
     method: body === undefined ? 'GET' : 'POST',
-    headers: body === undefined ? undefined : { 'content-type': 'application/json' },
+    headers: body === undefined ? extraHeaders : { 'content-type': 'application/json', ...(extraHeaders ?? {}) },
     body: body === undefined ? undefined : JSON.stringify(body),
   });
   const text = await res.text();
@@ -109,6 +110,12 @@ async function api(port: number, path: string, body?: unknown): Promise<{ status
     json = { raw: text };
   }
   return { status: res.status, json };
+}
+
+function makeVaultSession() {
+  const sessions = new SessionManager();
+  const { token } = sessions.createSession({ walletAddress: OWNER, agentId: '1004', network: CAIP2, pairingId: 'vault-test' });
+  return { sessions, vaultAuth: { authorization: `Bearer ${token}` } };
 }
 
 async function buildManager() {
@@ -218,7 +225,7 @@ async function buildVaultManager() {
   return { mgr, wallet, signingPublicKeyHex: wallet.signingPublicKeyHex, vault, pass, root };
 }
 
-async function buildVaultServer() {
+async function buildVaultServer(extraDeps: Record<string, unknown> = {}) {
   const { mgr, wallet, signingPublicKeyHex, vault, pass, root } = await buildVaultManager();
   const ctx = createEmbeddedWalletContext({
     allowedOrigins: [ORIGIN],
@@ -232,16 +239,19 @@ async function buildVaultServer() {
   });
   const session = new WalletSession();
   const store = new PairingStore({ now: () => NOW_MS });
+  const { sessions, vaultAuth } = makeVaultSession();
   const h = await startServer({
     store,
     session,
+    sessions,
     config: { network: CAIP2, defaultAgentId: '1004' },
     getAccountInfo: async () => null,
     verifyAgentIdentity: async () => ({ trusted: true, verdict: 'TRUSTED' }),
     vault,
+    ...extraDeps,
     agentWallet: { context: ctx },
   });
-  return { h, mgr, wallet, signingPublicKeyHex, vault, pass, root };
+  return { h, mgr, wallet, signingPublicKeyHex, vault, pass, root, vaultAuth };
 }
 
 test('01. request → approve → signed transaction, verified against the wallet key', async () => {
@@ -254,6 +264,8 @@ test('01. request → approve → signed transaction, verified against the walle
     eq(req.json.ok, true, 'request ok');
     eq(req.json.approvalRequired, true, 'approval required');
     eq(req.json.summary.energy, 635, 'summary energy');
+    eq(req.json.summary.feeEstimateMicroCcd, null, 'no fee provider wired -> estimate null, never a hardcoded rate');
+    eq(req.json.summary.feeEstimateSource, 'unavailable', 'fee source unavailable');
     ok(typeof req.json.approvalToken === 'string', 'token minted');
     const dec = await api(h.port, '/api/agent-wallet/decision', {
       approvalToken: req.json.approvalToken, decision: 'approve',
@@ -406,9 +418,11 @@ test('07. vault routes: status, unlock, lock — and fail closed without a vault
     const vault = new VaultKeyStore(root);
     const session = new WalletSession();
     const store = new PairingStore({ now: () => NOW_MS });
+    const { sessions, vaultAuth } = makeVaultSession();
     const h = await startServer({
       store,
       session,
+      sessions,
       config: { network: CAIP2, defaultAgentId: '1004' },
       getAccountInfo: async () => null,
       verifyAgentIdentity: async () => ({ trusted: true, verdict: 'TRUSTED' }),
@@ -418,14 +432,18 @@ test('07. vault routes: status, unlock, lock — and fail closed without a vault
       const before = await api(h.port, '/api/vault/status');
       eq(before.status, 200, 'status ok');
       eq(before.json.locked, true, 'starts locked');
-      const empty = await api(h.port, '/api/vault/unlock', { passphrase: '' });
+      const unauth = await api(h.port, '/api/vault/unlock', { passphrase: 'vault-test-passphrase' });
+      eq(unauth.status, 401, 'unlock without a session is refused');
+      const unauthLock = await api(h.port, '/api/vault/lock', {});
+      eq(unauthLock.status, 401, 'lock without a session is refused');
+      const empty = await api(h.port, '/api/vault/unlock', { passphrase: '' }, vaultAuth);
       eq(empty.status, 400, 'empty passphrase refused');
-      const unlocked = await api(h.port, '/api/vault/unlock', { passphrase: 'vault-test-passphrase' });
+      const unlocked = await api(h.port, '/api/vault/unlock', { passphrase: 'vault-test-passphrase' }, vaultAuth);
       eq(unlocked.status, 200, 'unlock ok');
       eq(unlocked.json.locked, false, 'unlocked');
       const after = await api(h.port, '/api/vault/status');
       eq(after.json.locked, false, 'status unlocked');
-      const locked = await api(h.port, '/api/vault/lock', {});
+      const locked = await api(h.port, '/api/vault/lock', {}, vaultAuth);
       eq(locked.status, 200, 'lock ok');
       eq(locked.json.locked, true, 'locked again');
     } finally {
@@ -501,9 +519,11 @@ test('09. vault unlock validates the passphrase against the sealed files', async
     const before = readFileSync(vaultFile, 'utf8');
     const session = new WalletSession();
     const store = new PairingStore({ now: () => NOW_MS });
+    const { sessions, vaultAuth } = makeVaultSession();
     const h = await startServer({
       store,
       session,
+      sessions,
       config: { network: CAIP2, defaultAgentId: '1004' },
       getAccountInfo: async () => null,
       verifyAgentIdentity: async () => ({ trusted: true, verdict: 'TRUSTED' }),
@@ -512,26 +532,26 @@ test('09. vault unlock validates the passphrase against the sealed files', async
     try {
       // Starts unlocked (seeded above): a wrong passphrase is refused
       // and the vault stays unlocked with the sealed key intact.
-      const denied = await api(h.port, '/api/vault/unlock', { passphrase: wrong });
+      const denied = await api(h.port, '/api/vault/unlock', { passphrase: wrong }, vaultAuth);
       eq(denied.status, 422, 'wrong passphrase refused while unlocked');
       eq(denied.json.error, 'vault_unlock_failed', 'reason');
       const stillOpen = await api(h.port, '/api/vault/status');
       eq(stillOpen.json.locked, false, 'still unlocked after refused unlock');
       eq(readFileSync(vaultFile, 'utf8'), before, 'vault file bytes unchanged');
       // Locked: a wrong passphrase is refused and the vault stays locked.
-      const locked = await api(h.port, '/api/vault/lock', {});
+      const locked = await api(h.port, '/api/vault/lock', {}, vaultAuth);
       eq(locked.status, 200, 'lock ok');
       eq(locked.json.locked, true, 'locked');
-      const deniedLocked = await api(h.port, '/api/vault/unlock', { passphrase: wrong });
+      const deniedLocked = await api(h.port, '/api/vault/unlock', { passphrase: wrong }, vaultAuth);
       eq(deniedLocked.status, 422, 'wrong passphrase refused while locked');
       const stillLocked = await api(h.port, '/api/vault/status');
       eq(stillLocked.json.locked, true, 'stays locked after refused unlock');
       // Repeated wrong attempts do not damage the sealed file.
-      const deniedAgain = await api(h.port, '/api/vault/unlock', { passphrase: randomBytes(16).toString('hex') });
+      const deniedAgain = await api(h.port, '/api/vault/unlock', { passphrase: randomBytes(16).toString('hex') }, vaultAuth);
       eq(deniedAgain.status, 422, 'second wrong passphrase refused');
       eq(readFileSync(vaultFile, 'utf8'), before, 'vault file bytes unchanged after repeated refusals');
       // The right passphrase still opens the vault afterwards.
-      const reopened = await api(h.port, '/api/vault/unlock', { passphrase: pass });
+      const reopened = await api(h.port, '/api/vault/unlock', { passphrase: pass }, vaultAuth);
       eq(reopened.status, 200, 'correct passphrase unlocks');
       eq(reopened.json.locked, false, 'unlocked');
       const after = await api(h.port, '/api/vault/status');
@@ -545,7 +565,7 @@ test('09. vault unlock validates the passphrase against the sealed files', async
 });
 
 test('10. vault-backed signing: unlock signs, lock refuses, unlock restores', async () => {
-  const { h, mgr, wallet, signingPublicKeyHex, vault, pass, root } = await buildVaultServer();
+  const { h, mgr, wallet, signingPublicKeyHex, vault, pass, root, vaultAuth } = await buildVaultServer();
   try {
     const signedBefore = await api(h.port, '/api/vault/status');
     eq(signedBefore.json.locked, false, 'starts unlocked (builder unlocked it to provision)');
@@ -573,7 +593,7 @@ test('10. vault-backed signing: unlock signs, lock refuses, unlock restores', as
     eq(direct.ok, true, 'manager signs while unlocked');
     const signedWhileUnlocked = mgr.events(wallet.walletId).filter((e) => e.event === 'wallet_signed').length;
     // Lock: status flips and every signing path refuses.
-    const locked = await api(h.port, '/api/vault/lock', {});
+    const locked = await api(h.port, '/api/vault/lock', {}, vaultAuth);
     eq(locked.status, 200, 'lock ok');
     eq(locked.json.locked, true, 'lock reports locked');
     const statusLocked = await api(h.port, '/api/vault/status');
@@ -596,7 +616,7 @@ test('10. vault-backed signing: unlock signs, lock refuses, unlock restores', as
     eq(dec2.json.response.reason, 'vault_locked', 'decision reason');
     eq(mgr.events(wallet.walletId).filter((e) => e.event === 'wallet_signed').length, signedWhileUnlocked, 'no new signing event while locked');
     // Unlock restores signing with the same key — no half-open state.
-    const unlocked = await api(h.port, '/api/vault/unlock', { passphrase: pass });
+    const unlocked = await api(h.port, '/api/vault/unlock', { passphrase: pass }, vaultAuth);
     eq(unlocked.status, 200, 'unlock ok');
     eq(unlocked.json.locked, false, 'unlock reports unlocked');
     const statusUnlocked = await api(h.port, '/api/vault/status');
@@ -616,7 +636,7 @@ test('10. vault-backed signing: unlock signs, lock refuses, unlock restores', as
 });
 
 test('11. an approval token minted before the lock cannot sign after it', async () => {
-  const { h, mgr, wallet, root } = await buildVaultServer();
+  const { h, mgr, wallet, root, vaultAuth } = await buildVaultServer();
   try {
     const req = await api(h.port, '/api/agent-wallet/request', {
       origin: ORIGIN, requestId: 'req-1', sessionId: SESSION, nonce: 'nonce-1', txJson: validTx(),
@@ -624,7 +644,7 @@ test('11. an approval token minted before the lock cannot sign after it', async 
     eq(req.status, 200, 'request ok');
     const token = req.json.approvalToken as string;
     ok(typeof token === 'string' && token.length > 0, 'token minted while unlocked');
-    const locked = await api(h.port, '/api/vault/lock', {});
+    const locked = await api(h.port, '/api/vault/lock', {}, vaultAuth);
     eq(locked.json.locked, true, 'locked');
     const dec = await api(h.port, '/api/agent-wallet/decision', { approvalToken: token, decision: 'approve' });
     eq(dec.status, 200, 'decision answers');
@@ -644,11 +664,11 @@ test('11. an approval token minted before the lock cannot sign after it', async 
 });
 
 test('12. wrong passphrase via the API fails without leaking anything', async () => {
-  const { h, mgr, wallet, signingPublicKeyHex, pass, root } = await buildVaultServer();
+  const { h, mgr, wallet, signingPublicKeyHex, pass, root, vaultAuth } = await buildVaultServer();
   try {
     const wrong = randomBytes(16).toString('hex');
     // Wrong passphrase while unlocked: refused, stays unlocked.
-    const denied = await api(h.port, '/api/vault/unlock', { passphrase: wrong });
+    const denied = await api(h.port, '/api/vault/unlock', { passphrase: wrong }, vaultAuth);
     eq(denied.status, 422, 'wrong passphrase refused while unlocked');
     eq(denied.json.error, 'vault_unlock_failed', 'reason');
     const deniedBody = JSON.stringify(denied.json);
@@ -658,8 +678,8 @@ test('12. wrong passphrase via the API fails without leaking anything', async ()
     const stillOpen = await api(h.port, '/api/vault/status');
     eq(stillOpen.json.locked, false, 'still unlocked after refused unlock');
     // Wrong passphrase while locked: refused, stays locked.
-    await api(h.port, '/api/vault/lock', {});
-    const deniedLocked = await api(h.port, '/api/vault/unlock', { passphrase: wrong });
+    await api(h.port, '/api/vault/lock', {}, vaultAuth);
+    const deniedLocked = await api(h.port, '/api/vault/unlock', { passphrase: wrong }, vaultAuth);
     eq(deniedLocked.status, 422, 'wrong passphrase refused while locked');
     const stillLocked = await api(h.port, '/api/vault/status');
     eq(stillLocked.json.locked, true, 'stays locked');
@@ -669,12 +689,37 @@ test('12. wrong passphrase via the API fails without leaking anything', async ()
     });
     eq((directLocked as { reason?: string }).reason, 'vault_locked', 'signing still refused');
     // Right passphrase still opens afterwards.
-    const unlocked = await api(h.port, '/api/vault/unlock', { passphrase: pass });
+    const unlocked = await api(h.port, '/api/vault/unlock', { passphrase: pass }, vaultAuth);
     eq(unlocked.status, 200, 'right passphrase opens after refusals');
     eq(unlocked.json.locked, false, 'unlocked');
   } finally {
     await h.close();
     rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('13. approval fee estimate comes from live chain parameters; a failing provider is unavailable, never a guess', async () => {
+  const params = { euroPerEnergy: { numerator: '1', denominator: '100000' }, microGTUPerEuro: { numerator: '250000', denominator: '1' } };
+  const live = await buildVaultServer({ getChainParameters: async () => params });
+  try {
+    const req = await api(live.h.port, '/api/agent-wallet/request', { origin: ORIGIN, requestId: 'req-fee', sessionId: SESSION, nonce: 'nonce-fee', txJson: validTx() });
+    eq(req.status, 200, 'request ok');
+    // energy 635 NRG: 635 * (1/100000 EUR/NRG) * 250000 microCCD/EUR = 1587.5 -> ceil 1588
+    eq(req.json.summary.feeEstimateMicroCcd, '1588', 'live-parameter fee estimate');
+    eq(req.json.summary.feeEstimateSource, 'live-chain-parameters', 'fee source named');
+  } finally {
+    await live.h.close();
+    rmSync(live.root, { recursive: true, force: true });
+  }
+  const dead = await buildVaultServer({ getChainParameters: async () => { throw new Error('node down'); } });
+  try {
+    const req = await api(dead.h.port, '/api/agent-wallet/request', { origin: ORIGIN, requestId: 'req-fee2', sessionId: SESSION, nonce: 'nonce-fee2', txJson: validTx() });
+    eq(req.status, 200, 'request still answers when the fee read fails');
+    eq(req.json.summary.feeEstimateMicroCcd, null, 'estimate null on node failure');
+    eq(req.json.summary.feeEstimateSource, 'unavailable', 'source unavailable on node failure');
+  } finally {
+    await dead.h.close();
+    rmSync(dead.root, { recursive: true, force: true });
   }
 });
 

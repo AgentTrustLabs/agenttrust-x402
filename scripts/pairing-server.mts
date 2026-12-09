@@ -141,6 +141,8 @@ import { createPairingHandler } from '../src/pairing/server.js';
 import { A2ATaskStore } from '../src/a2a/taskStore.js';
 import { promptHidden } from '../src/pairing/ttyPrompt.js';
 import { GrpcAccountInfoProvider } from '../services/facilitator/src/grpcAccountInfoProvider.js';
+import { ConcordiumGRPCNodeClient } from '@concordium/web-sdk/nodejs';
+import { credentials } from '@grpc/grpc-js';
 import { AgentRegistryMcp } from '../src/registry/mcpClient.js';
 import { isLoopbackHost, isLoopbackPeerAddress } from '../services/facilitator/src/loopback.js';
 
@@ -399,6 +401,14 @@ async function main(): Promise<void> {
   const accountProvider = new GrpcAccountInfoProvider({ host: NODE_HOST, port: NODE_PORT, network: NETWORK });
   await accountProvider.verifyNode();
 
+  // Live chain parameters for the approval-page fee estimate
+  // (euroPerEnergy x microGTUPerEuro). Read-only; a failed read makes
+  // the estimate unavailable, never a guessed rate.
+  const chainParametersClient = new ConcordiumGRPCNodeClient(
+    NODE_HOST, NODE_PORT,
+    NODE_HOST_RAW.startsWith('http://') ? credentials.createInsecure() : credentials.createSsl(),
+  );
+
   const registry = new AgentRegistryMcp(REGISTRY_URL, NETWORK === TESTNET.caip2 ? 'testnet' : 'mainnet');
   const verifyAgentIdentity = createAgentIdentityVerifier({
     discoverAgent: async (_network, tokenId) => {
@@ -414,6 +424,7 @@ async function main(): Promise<void> {
       sessions: stores.sessions,
       config: { network: NETWORK, defaultAgentId: DEFAULT_AGENT_ID, host: HOST, port: PORT, genesisHash: TESTNET_GENESIS_HASH, ownerPrimaryAccount: (process.env.AGENTTRUST_OWNER_PRIMARY_ACCOUNT ?? '').trim() || OWNER_PRIMARY_WALLET },
       getAccountInfo: (address) => accountProvider.getAccountInfo(address, NETWORK),
+      getChainParameters: () => chainParametersClient.getBlockChainParameters(),
       verifyAgentIdentity,
       permissions,
       a2aTasks,

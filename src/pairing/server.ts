@@ -25,6 +25,7 @@ import { AccountAddress } from '@concordium/web-sdk';
 import { PairingStore, verifyOwnership, type AgentIdentityVerification } from './pairing.js';
 import type { SessionManager, SessionRecord } from './sessions.js';
 import { createWalletChallenge } from './agenticWallet.js';
+import { estimateDeploymentFeeMicroCcd } from './agentCredentialDeployment.js';
 import { microCcdToCcd } from '../payments/x402.js';
 import { OWNER_PRIMARY_WALLET } from '../core/walletRoles.js';
 import { WalletSkills } from './walletSkills.js';
@@ -72,6 +73,12 @@ export interface PairingServerDeps {
    * Throwing is a node/RPC failure and is reported as such.
    */
   getAccountInfo: (address: string) => Promise<AccountInfo | null>;
+  /**
+   * Live chain parameters (euroPerEnergy / microGTUPerEuro) for the
+   * approval-page fee estimate. Optional; when absent or failing, the
+   * estimate is null/unavailable — never a hardcoded fallback rate.
+   */
+  getChainParameters?: () => Promise<unknown>;
   /** CIS-8004 identity + Agent Card verification. */
   verifyAgentIdentity: (agentId: string, network: string) => Promise<AgentIdentityVerification>;
   /** Permission manager. Optional; when absent, permission routes fail closed. */
@@ -415,6 +422,12 @@ function createApiHandler(deps: PairingServerDeps) {
         json(res, 503, { ok: false, error: 'vault_unavailable' });
         return;
       }
+      // Operator gate: only a live owner-paired bearer session may open
+      // the signing vault. Loopback binding alone is not access control
+      // (the site proxy forwards any local caller), so an unauthenticated
+      // request is refused before the body is even parsed — no online
+      // passphrase guessing without a session, and no lock/unlock DoS.
+      if (!requireBearerSession(req, res)) return;
       const body = await readJson(req);
       const passphrase = body?.['passphrase'];
       if (typeof passphrase !== 'string' || passphrase.length === 0) {
@@ -436,6 +449,9 @@ function createApiHandler(deps: PairingServerDeps) {
         json(res, 503, { ok: false, error: 'vault_unavailable' });
         return;
       }
+      // Same operator gate as unlock: a live owner-paired bearer session
+      // is required before the vault state may be changed at all.
+      if (!requireBearerSession(req, res)) return;
       deps.vault.lock();
       json(res, 200, { ok: true, locked: true });
       return;
@@ -972,7 +988,18 @@ function createApiHandler(deps: PairingServerDeps) {
         json(res, 422, { ok: false, error: result.reason });
         return;
       }
-      json(res, 200, result);
+      // Live fee estimate from chain parameters — never a hardcoded
+      // rate. Without a provider, or when the node read fails, the
+      // estimate is explicitly unavailable; the page must not show a
+      // fabricated number, and the estimate never gates signing.
+      let feeEstimateMicroCcd: string | null = null;
+      if (deps.getChainParameters) {
+        try {
+          const est = estimateDeploymentFeeMicroCcd(BigInt(result.summary.energy), await deps.getChainParameters());
+          if (est.ok) feeEstimateMicroCcd = est.fee.toString();
+        } catch { feeEstimateMicroCcd = null; }
+      }
+      json(res, 200, { ...result, summary: { ...result.summary, feeEstimateMicroCcd, feeEstimateSource: feeEstimateMicroCcd !== null ? 'live-chain-parameters' : 'unavailable' } });
       return;
     }
 
