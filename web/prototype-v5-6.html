@@ -10631,10 +10631,22 @@
     // discarded, so a disconnect can never leave a stale balance on
     // screen. The stored wallet-record balance is never shown here.
     let walletBalanceSeq = 0;
+
+    /* Balance account for the owner field: the session signer, not the
+       extension's currently selected account. After an account switch
+       to the delegate or the owner, the extension selection changes
+       but the session still names the account it was issued for — the
+       balance must keep reading that account. Pure: ctx -> address. */
+    function sessionBalanceAccount(ctx) {
+      if (!ctx || typeof ctx !== 'object') return null;
+      if (typeof ctx.sessionAccount === 'string' && ctx.sessionAccount) return ctx.sessionAccount;
+      return ctx.wallet && typeof ctx.wallet.account === 'string' && ctx.wallet.account ? ctx.wallet.account : null;
+    }
+
     async function refreshOwnerBalance(state, ctx) {
       const fBalance = document.getElementById('wallet-field-balance');
       if (!fBalance) return;
-      const account = ctx.wallet ? ctx.wallet.account : null;
+      const account = sessionBalanceAccount(ctx);
       if (state !== 'session-active' || !account) {
         fBalance.textContent = 'Not available';
         return;
@@ -10849,6 +10861,23 @@
         else if (route === 'permissions') loadPermissionsPage();
       },
     });
+
+    // Session expiry polling: re-validate the session every 60 s and
+    // whenever the tab becomes visible again, so an expired or revoked
+    // session surfaces without waiting for the next user action. Only
+    // while a credential exists, and never overlapping: a slow
+    // validation is not re-entered.
+    let sessionRefreshInFlight = false;
+    async function pollWalletSession() {
+      if (!walletConnection || sessionRefreshInFlight) return;
+      let ctx = null;
+      try { ctx = walletConnection.getContext(); } catch { return; }
+      if (!ctx || !ctx.hasCredential) return;
+      sessionRefreshInFlight = true;
+      try { await walletConnection.refreshSession(); } catch { /* refreshSession reports through state; the next poll retries */ } finally { sessionRefreshInFlight = false; }
+    }
+    setInterval(pollWalletSession, 60000);
+    document.addEventListener('visibilitychange', () => { if (!document.hidden) void pollWalletSession(); });
 
     // Popover open/close. The menu button (connected) and the warning
     // button (unconfirmed) both toggle it; a click outside or Escape

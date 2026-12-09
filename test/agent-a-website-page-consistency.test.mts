@@ -164,6 +164,7 @@ const pageSession = new CapabilityFreeSession({
     extractFunctionSource('formatMicroCcd'),
     extractFunctionSource('ccdscanTxUrl'),
     extractFunctionSource('errText'),
+    extractFunctionSource('sessionBalanceAccount'),
   ],
   exports: [
     'enrichLiveTxRows', 'shortAddr', 'formatLiveAmount', 'formatLiveFee',
@@ -174,6 +175,7 @@ const pageSession = new CapabilityFreeSession({
     'confirmedAccountAddress', 'provisioningHtml', 'recoveryGuaranteeHtml',
     'walletReadinessHtml', 'escapeHtml', 'formatMicroCcd', 'ccdscanTxUrl',
     'errText',
+    'sessionBalanceAccount',
   ],
   data: { TESTNET_NETWORK_LABELS, READINESS_MISSING_PLAIN },
   free: ['apiJsonTimeout', 'liveTxDetailCache'],
@@ -243,6 +245,7 @@ const page = {
   provisioningHtml: (w: unknown) => pageCallSync('provisioningHtml', w).value as string,
   recoveryGuaranteeHtml: (w: unknown) => pageCallSync('recoveryGuaranteeHtml', w).value as string,
   walletReadinessHtml: (w: unknown) => pageCallSync('walletReadinessHtml', w).value as string,
+  sessionBalanceAccount: (ctx: unknown) => pageCallSync('sessionBalanceAccount', ctx).value as string | null,
 };
 
 /** The API-shaped wallet object the page consumes (as `serialiseWallet` returns it). */
@@ -485,6 +488,19 @@ test('24. dashboard metrics come from the live list only; empty and error states
   const dashEnd = html.indexOf('id="page-providers"', dashStart);
   const dash = html.slice(dashStart, dashEnd);
   notOk(/stat-value">\d/.test(dash), 'no hardcoded stat values in the dashboard markup');
+});
+
+test('56. owner balance reads the session signer, not the switched extension account', () => {
+  const OWNER = '4dWn8miA4PB7qE7mQpAPtG71JNWz5BBsNJPuq98znRF5evZg4d';
+  const DELEGATE = '3o2gp4jwrDA7ctB2pwp4dqXVuxqboEYVPAuyn2RnQUuVi9y2Zf';
+  eq(page.sessionBalanceAccount({ sessionAccount: DELEGATE, wallet: { account: OWNER } }), DELEGATE, 'session signer wins over the switched extension account');
+  eq(page.sessionBalanceAccount({ sessionAccount: OWNER, wallet: { account: DELEGATE } }), OWNER, 'session signer wins when the extension switched the other way');
+  eq(page.sessionBalanceAccount({ sessionAccount: null, wallet: { account: OWNER } }), OWNER, 'no session signer falls back to the extension account');
+  eq(page.sessionBalanceAccount({ wallet: { account: OWNER } }), OWNER, 'absent sessionAccount falls back to the extension account');
+  eq(page.sessionBalanceAccount({ sessionAccount: '', wallet: { account: OWNER } }), OWNER, 'empty session signer falls back');
+  eq(page.sessionBalanceAccount({ sessionAccount: null, wallet: { account: null } }), null, 'no account anywhere reads null');
+  eq(page.sessionBalanceAccount(null), null, 'no context reads null');
+  ok(extractFunctionSource('refreshOwnerBalance').includes('const account = sessionBalanceAccount(ctx);'), 'owner balance read uses the session signer');
 });
 
 // ═══ runner ═════════════════════════════════════════════════════════════
