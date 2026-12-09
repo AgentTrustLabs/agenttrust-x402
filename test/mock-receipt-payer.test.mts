@@ -38,7 +38,7 @@ const SPONSOR = SPONSOR_FEE_PAYER;
 function requirements() {
   return buildPaymentRequirements({
     payTo: PAY_TO,
-    amountMicroCcd: '250000',
+    amountMicroCcd: '1',
     resourceUrl: 'https://example.com/protected',
     network: CAIP2,
     feePayer: SPONSOR,
@@ -59,7 +59,7 @@ function payloadWithSender(sender: string | undefined) {
           numSignatures: 1,
           sponsor: { account: SPONSOR, numSignatures: 1 },
         },
-        payload: { type: 'transfer', toAddress: PAY_TO, amount: '250000' },
+        payload: { type: 'transfer', toAddress: PAY_TO, amount: '1' },
         signatures: { sender: { 0: { 0: '00' } }, sponsor: {} },
       },
     },
