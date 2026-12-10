@@ -155,9 +155,9 @@ export function createExternalDiscovery(deps: ExternalDiscoveryDeps): ExternalDi
   const cache = new Map<string, { at: number; value: ExternalDiscoveryResult }>();
 
   async function search(args: { q: string; limit?: number; cursor?: string }): Promise<ExternalDiscoveryResult> {
-    const q = args.q;
-    if (typeof q !== 'string' || q.trim().length === 0 || q.length > 200) {
-      return { ok: false, error: 'invalid_query', reason: 'q must be a non-empty string (max 200 chars)' };
+    const q = typeof args.q === 'string' ? args.q : '';
+    if (q.length > 200) {
+      return { ok: false, error: 'invalid_query', reason: 'q must be a string of at most 200 chars (empty browses the registry)' };
     }
     const limit = args.limit ?? 10;
     if (!Number.isSafeInteger(limit) || limit < 1 || limit > EXTERNAL_DISCOVERY_MAX_LIMIT) {

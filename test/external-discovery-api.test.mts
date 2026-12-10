@@ -279,8 +279,9 @@ test('09. GET /api/discovery/agents serves the verified list; registry down is 5
     eq(good.body.agents.length, 1, 'one agent');
     eq(good.body.agents[0].tokenId, 1804, '1804 served');
     const noQ = await get(port, '/api/discovery/agents');
-    eq(noQ.status, 400, 'empty q is 400');
-    eq(noQ.body.error, 'invalid_query', 'names the error');
+    eq(noQ.status, 200, 'no q browses the registry (the UI list has no search box)');
+    eq(noQ.body.agents.length, 1, 'browse serves the same verified list');
+    eq(noQ.body.agents[0].tokenId, 1804, 'browse serves 1804');
     const badLimit = await get(port, '/api/discovery/agents?q=shopbot&limit=99');
     eq(badLimit.status, 400, 'limit 99 is 400');
     const badCursor = await get(port, '/api/discovery/agents?q=shopbot&cursor=!!!');

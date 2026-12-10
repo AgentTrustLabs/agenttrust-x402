@@ -6300,7 +6300,7 @@
     async function fetchExternalAgents(force) {
       const now = Date.now();
       if (!force && externalAgentsCache && now - externalAgentsCache.at < 30000) return externalAgentsCache.agents;
-      const { status, body } = await apiJsonTimeout('/api/discovery/agents', undefined, 10000);
+      const { status, body } = await apiJsonTimeout('/api/discovery/agents', undefined, 60000);
       if (status !== 200) throw new Error('discovery_http_' + status);
       if (!body || body.ok !== true || !Array.isArray(body.agents)) throw new Error('discovery_malformed');
       externalAgentsCache = { at: now, agents: body.agents };
