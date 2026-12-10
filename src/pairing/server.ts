@@ -302,6 +302,37 @@ export interface PairingHandlerOptions {
  * The pairing request handler. Composed into an `http.createServer` by the wiring
  * layer so the static page and the API share one origin (no CORS, no second port).
  */
+/**
+ * Rebuild the in-memory session view from the durable pairing store.
+ *
+ * The durable store is authoritative for pairing state; the in-memory
+ * view is a single-wallet mirror of it. Called at startup (the wiring
+ * layer) and by GET /api/status when the view is empty, so a restart —
+ * or any path that never touched the view — never reports "disconnected"
+ * while an ACTIVE pairing exists for the configured agent.
+ *
+ * A view already paired to the same pairing is left alone (idempotent);
+ * a view paired to a different pairing is never overwritten — the most
+ * recent pairing action owns the view, and only an explicit unlink or
+ * disconnect clears it. Returns false when there is no ACTIVE pairing
+ * for (agentId, network) or the view cannot take it (wrong network).
+ */
+export function restoreSessionFromPairingStore(
+  store: PairingStore,
+  session: WalletSession,
+  agentId: string,
+  network: string,
+): boolean {
+  const pairing = store.findPaired(agentId, network);
+  if (!pairing) return false;
+  const current = session.snapshot();
+  if (current.agentPaired && current.pairingId === pairing.id) return true;
+  if (current.agentPaired) return false;
+  if (!session.connect(pairing.walletAddress, network).ok) return false;
+  session.markOwnershipVerified();
+  return session.markAgentPaired(pairing.id, pairing.agentId, pairing.walletAddress);
+}
+
 export function createPairingHandler(
   deps: PairingServerDeps,
   opts: PairingHandlerOptions = {},
@@ -497,7 +528,26 @@ function createApiHandler(deps: PairingServerDeps) {
     }
 
     if (method === 'GET' && url === '/api/status') {
-      json(res, 200, { ok: true, session: session.snapshot() });
+      // The durable store is authoritative: rebuild an empty view from it
+      // before answering, so a restart never reports "disconnected" while
+      // an ACTIVE pairing exists for the configured agent.
+      if (!session.snapshot().agentPaired) {
+        restoreSessionFromPairingStore(store, session, config.defaultAgentId, config.network);
+      }
+      // The in-memory view forgets grants on restart: a durable
+      // permission still exists in the store, so report it from the
+      // store instead of the empty view. A permission is keyed by the
+      // provisioning authorizer, not by the pairing signer, so the
+      // lookup is by (agent, network) over the durable rows — any live
+      // (enabled, not revoked) grant for this agent counts.
+      const snap = session.snapshot();
+      let permissionGranted = snap.permissionGranted;
+      if (!permissionGranted && snap.agentPaired && snap.agentId !== null && deps.permissions) {
+        permissionGranted = deps.permissions.listPermissions().some(
+          (p) => p.agentId === snap.agentId && p.network === config.network && p.enabled && !p.revoked,
+        );
+      }
+      json(res, 200, { ok: true, session: { ...snap, permissionGranted } });
       return;
     }
 
