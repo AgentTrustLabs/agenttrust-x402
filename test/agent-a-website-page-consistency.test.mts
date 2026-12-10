@@ -157,6 +157,8 @@ const pageSession = new CapabilityFreeSession({
     extractFunctionSource('readinessStateLabel'),
     extractFunctionSource('readinessDetailHtml'),
     extractFunctionSource('confirmedAccountAddress'),
+    extractFunctionSource('fundedEvidence'),
+    extractFunctionSource('noAccountProven'),
     extractFunctionSource('provisioningHtml'),
     extractFunctionSource('recoveryGuaranteeHtml'),
     extractFunctionSource('walletReadinessHtml'),
@@ -172,7 +174,7 @@ const pageSession = new CapabilityFreeSession({
     'liveRowStateBadge', 'liveProofProgress', 'renderLiveProofProgress',
     'formatBlockTimeWib', 'formatLiveTxTime', 'buildLiveTxTableHTML',
     'liveTxTableSignature', 'readinessStateLabel', 'readinessDetailHtml',
-    'confirmedAccountAddress', 'provisioningHtml', 'recoveryGuaranteeHtml',
+    'confirmedAccountAddress', 'fundedEvidence', 'noAccountProven', 'provisioningHtml', 'recoveryGuaranteeHtml',
     'walletReadinessHtml', 'escapeHtml', 'formatMicroCcd', 'ccdscanTxUrl',
     'errText',
     'sessionBalanceAccount',
@@ -242,9 +244,13 @@ const page = {
   readinessStateLabel: (v: unknown) => pageCallSync('readinessStateLabel', v).value as string,
   readinessDetailHtml: (w: unknown) => pageCallSync('readinessDetailHtml', w).value as string,
   confirmedAccountAddress: (w: unknown) => pageCallSync('confirmedAccountAddress', w).value as string | null,
+  fundedEvidence: (w: unknown) => pageCallSync('fundedEvidence', w).value as boolean,
+  noAccountProven: (w: unknown) => pageCallSync('noAccountProven', w).value as boolean,
   provisioningHtml: (w: unknown) => pageCallSync('provisioningHtml', w).value as string,
   recoveryGuaranteeHtml: (w: unknown) => pageCallSync('recoveryGuaranteeHtml', w).value as string,
-  walletReadinessHtml: (w: unknown) => pageCallSync('walletReadinessHtml', w).value as string,
+  walletReadinessHtml: (w: unknown, gate?: unknown) => gate === undefined
+    ? pageCallSync('walletReadinessHtml', w).value as string
+    : pageCallSync('walletReadinessHtml', w, gate).value as string,
   sessionBalanceAccount: (ctx: unknown) => pageCallSync('sessionBalanceAccount', ctx).value as string | null,
 };
 
@@ -488,6 +494,62 @@ test('24. dashboard metrics come from the live list only; empty and error states
   const dashEnd = html.indexOf('id="page-providers"', dashStart);
   const dash = html.slice(dashStart, dashEnd);
   notOk(/stat-value">\d/.test(dash), 'no hardcoded stat values in the dashboard markup');
+});
+
+
+// ── My Agents: live wallet record without provisioning fields ────────────
+
+test('25. live 1004 record: funded address confirmed, readiness not reported without a panel gate', () => {
+  // The live GET /api/wallets record for agent 1004 (shape observed
+  // 2026-12-04): accountAddress + funded + stored balance, and NO
+  // provisioning / deploymentStatus / credentialIndex / threshold /
+  // paymentReady / paymentReadinessMissing fields at all. Undefined
+  // overrides drop those keys when the record crosses into the vm.
+  const live = pageWallet({
+    accountAddress: '32VsMpTYVive9NbxYWdZw8AE5YYxNbkxmXfqocvUJaU7XdDU2E',
+    fundingStatus: 'funded',
+    balanceMicroCcd: '18131047160',
+    provisioning: undefined, deploymentStatus: undefined,
+    credentialIndex: undefined, threshold: undefined,
+    paymentReady: undefined, paymentReadinessMissing: undefined,
+    paymentReadiness: undefined, recoveryCredentialStatus: undefined,
+  });
+  eq(page.confirmedAccountAddress(live), '32VsMpTYVive9NbxYWdZw8AE5YYxNbkxmXfqocvUJaU7XdDU2E', 'funded record address is the confirmed account');
+  notOk(page.noAccountProven(live), 'absent provisioning state proves no absence');
+  ok(page.provisioningHtml(live).includes('not reported'), 'provisioning line says not reported');
+  const out = page.walletReadinessHtml(live);
+  ok(out.includes('<span class="badge-inconclusive">NOT REPORTED</span>'), 'absent verdict reads NOT REPORTED');
+  notOk(out.includes('<span class="badge-inconclusive">NOT PAYMENT READY</span>'), 'no false not-ready badge');
+  const ready = page.walletReadinessHtml(live, { paymentReady: true, paymentReason: 'ready_expiry_unreported', permissionExpiryUnknown: true });
+  ok(ready.includes('<span class="badge-live">PAYMENT READY</span>'), 'panel-ready gate shows PAYMENT READY on the card');
+  notOk(ready.includes('NOT PAYMENT READY'), 'no contradicting verdict');
+});
+
+test('26. card templates never claim no account from absent provisioning data', () => {
+  // ACCOUNT lines: confirmed address, else proven-absence wording,
+  // else the honest reported wording.
+  eq(html.split("noAccountProven(w) ? 'No confirmed on-chain account yet' : 'No confirmed on-chain account reported'").length - 1, 3, 'three ACCOUNT lines use the proven-absence wording');
+  // Agents-list pending paragraph only when no account is proven.
+  ok(html.includes('${!confirmedAddress && noAccountProven(w) ?'), 'agents-list pending paragraph gated on proven absence');
+  ok(html.includes('No confirmed on-chain account reported — the API did not report a provisioning state, so account existence is not established from this record.'), 'agents-list honest fallback present');
+  // Wallet-page funding paragraph: same gate.
+  ok(html.includes(': noAccountProven(w)'), 'wallet-page funding paragraph gated on proven absence');
+  ok(html.includes('No confirmed on-chain account reported — the API did not report a provisioning state, so funding readiness is not established from this record.'), 'wallet-page honest fallback present');
+  // Readiness renders take the panel gate.
+  eq(html.split('walletReadinessHtml(w, panelPaymentGateFor(w.agentId))').length - 1, 3, 'three readiness renders take the panel gate');
+  // The panel refreshes the lists after the gates resolve.
+  const panel = extractFunctionSource('renderIdentityPanel');
+  ok(panel.includes('void loadAgentWallets()'), 'panel refreshes the wallet list');
+  ok(panel.includes('void loadAgentsPage()'), 'panel refreshes the agents list');
+  // Provisioning-flow messages for a genuinely new wallet keep the
+  // pending wording (that path is genuinely correct).
+  eq(html.split("No confirmed on-chain account yet — credential deployment pending.'));").length - 1, 3, 'three provision-flow messages keep the pending wording');
+});
+
+test('27. x402 pre-check refuses on an unconfirmed account without claiming none exists', () => {
+  ok(html.includes('has no confirmed on-chain account (status: '), 'pre-check names confirmation, not existence');
+  notOk(html.includes('has no on-chain account yet (status: '), 'old existence claim gone');
+  ok(html.includes('until its Concordium account is confirmed. No payment attempted.'), 'pre-check states the confirmation requirement');
 });
 
 test('56. owner balance reads the session signer, not the switched extension account', () => {

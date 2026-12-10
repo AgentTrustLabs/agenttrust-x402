@@ -68,7 +68,7 @@ const WRONG_OWNER = '4MyVHYbRkAU6fqQsoSDzni6mrVz1KEvhDJoMVmDmrCgPBD8b7S'; // val
 const FEE_PAYER = '3xRV448QMiTDyeAdiS9FfzZLWFUnKqTJZ2bx2aNd44zksrSxUK';
 const PAY_TO = '4EfgogKPXiP1PZpEE4YVZkU4KYFMyvtRKCQ8JEJLdhtaPdQuT5';
 const AGREED_PAY_TO = '4dWn8miA4PB7qE7mQpAPtG71JNWz5BBsNJPuq98znRF5evZg4d'; // PROVIDER_PAY_TO — the single agreed provider recipient
-const OWNER_PRIMARY = '3o2gp4jwrDA7ctB2pwp4dqXVuxqboEYVPAuyn2RnQUuVi9y2Zf';
+const OPERATOR_GRANTOR = '3o2gp4jwrDA7ctB2pwp4dqXVuxqboEYVPAuyn2RnQUuVi9y2Zf';
 const RETIRED_PAY_TO = '3dX7PEbUkmarXKhPo6HwRK6YWZtmAgJdDRt5UELd7k63AsUwUB';
 const PROVIDER_AGENT_ID = '1004';
 const REPO_ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
@@ -506,8 +506,8 @@ test('NEGATIVE — a different recipient (4Efgog…) is refused at startup', asy
   await expectPayToRefused(PAY_TO, 'different recipient');
 });
 
-test('NEGATIVE — owner-primary wallet (3o2g…) as payTo is refused at startup', async () => {
-  await expectPayToRefused(OWNER_PRIMARY, 'owner primary');
+test('NEGATIVE — operator-grantor account (3o2g…) as payTo is refused at startup', async () => {
+  await expectPayToRefused(OPERATOR_GRANTOR, 'operator grantor');
 });
 
 test('NEGATIVE — sponsor fee payer (3xRV…) as payTo is refused at startup', async () => {

@@ -4479,7 +4479,7 @@
             <div class="card-header">
               <div>
                 <span class="eyebrow-label">IDENTITY ATTESTATION</span>
-                <h3 class="card-title">Agent passport #1004</h3>
+                <h3 class="card-title"><svg class="at-sec-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="5" width="20" height="14" rx="2"/><path d="M2 10h20"/></svg><span id="identity-trust-heading">Agent passport #…</span></h3>
               </div>
               <span class="badge-inconclusive">NO SCORE</span>
             </div>
@@ -4487,7 +4487,7 @@
             <div class="dossier-top-row">
               <div style="padding:14px 16px;border:1px solid var(--border-hairline);border-radius:var(--radius-xs);background:var(--bg-subtle);">
                 <div style="font-weight:700;font-size:14px;">Trust score — not available</div>
-                <div style="font-size:12.5px;color:var(--text-secondary);margin-top:4px;">No trust score exists for token #1004 yet — <code>verifyAgent</code> is still pending in production, and no real scoring source feeds this page. Nothing is shown in place of a score.</div>
+                <div style="font-size:12.5px;color:var(--text-secondary);margin-top:4px;" id="identity-no-score-line">No trust score exists for this token yet — <code>verifyAgent</code> is still pending in production, and no real scoring source feeds this page. Nothing is shown in place of a score.</div>
               </div>
             </div>
 
@@ -4506,13 +4506,13 @@
                   <span class="profile-row-title">CIS-8004 Identity</span>
                   <span class="profile-row-sub">Concordium Testnet <a href="https://ccdexplorer.io/testnet/contract/12802/0" target="_blank" rel="noopener" class="text-link">Contract 12802 · 0</a></span>
                 </div>
-                <span style="font-family:var(--font-mono);font-size:11.5px;font-weight:700;">#1004 <span class="badge-live">LIVE</span></span>
+                <span style="font-family:var(--font-mono);font-size:11.5px;font-weight:700;"><span id="identity-l2-token">#…</span> <span class="badge-live">LIVE</span></span>
               </div>
               <div class="attestation-layer live-layer">
                 <span class="layer-num">L3</span>
                 <div class="profile-row-left">
                   <span class="profile-row-title">Agent Card SHA-256</span>
-                  <span class="profile-row-sub">3f614404...4aeab564 (2,777 B)</span>
+                  <span class="profile-row-sub" id="identity-l3-hash">not verified</span>
                 </div>
                 <span style="font-family:var(--font-mono);font-size:11.5px;font-weight:700;">Match <span class="badge-live">LIVE</span></span>
               </div>
@@ -4985,6 +4985,18 @@
               </div>
             </div>
 
+            <!-- Dual identity: pairing signer, registry owner,
+                 provisioning authorizer (delegate) and payment sender are
+                 shown as separate roles with separate gates. State comes
+                 from GET /api/config, the live registry, GET
+                 /api/owner/authorization (one record per identity) and
+                 GET /api/permission — never from local browser state. -->
+            <div id="identity-panel" hidden style="margin-top:12px;padding:10px 12px;border:1px solid var(--border-hairline);border-radius:var(--radius-xs);background:var(--bg-subtle);">
+              <div style="font-size:12px;color:var(--text-secondary);margin-bottom:6px;">Identities (resolved from the registry, the session, server config and the agent wallet record)</div>
+              <div id="identity-roles" style="font-size:12.5px;"></div>
+              <div id="identity-gates" style="font-size:12.5px;margin-top:6px;"></div>
+            </div>
+
             <!-- Separate owner authorization. Visible only when the wallet
                  actually connected to this site is the configured owner
                  account on Testnet. State comes from GET
@@ -5284,21 +5296,21 @@
           <div class="vc-top-bar">
             <div class="section-title-group">
               <span class="eyebrow-label">07 // ON-CHAIN IDENTITY DOSSIER</span>
-              <h1 class="card-title" style="font-size:20px;">AgentTrust Gateway &middot; Token #1004</h1>
+              <h1 class="card-title" style="font-size:20px;"><span class="at-sec-num" aria-hidden="true">04</span><svg class="at-sec-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22s8-3.6 8-10V5.2L12 2 4 5.2V12c0 6.4 8 10 8 10Z"/><path d="m8.8 11.8 2.2 2.2 4.2-4.4"/></svg><span id="identity-title-name">AgentTrust Gateway</span> &middot; <span id="identity-title-token">Token #…</span></h1>
               <span class="badge-live">LIVE - TESTNET</span>
               <span class="badge-pending">PRODUCTION VERIFICATION PENDING</span>
             </div>
 
-            <p class="at-summary-line" style="max-width:56ch;">Registered on Concordium Testnet &middot; Agent Card hash matches &middot; Production verification pending. No trust score exists for token #1004.</p>
+            <p class="at-summary-line" id="identity-summary-line" style="max-width:56ch;">Registered on Concordium Testnet · Production verification pending. No trust score is shown until the token identity loads.</p>
           </div>
 
           <div class="vc-main-grid">
-            <!-- Left: CIS-8004 Token 1004 Identity Passport with Copy Buttons -->
+            <!-- Left: CIS-8004 Token Identity Passport with Copy Buttons -->
             <div class="identity-panel">
               <div class="card-header">
                 <div>
                   <span class="eyebrow-label">TOKEN DETAILS</span>
-                  <h2 class="card-title" style="margin-top:2px;">CIS-8004 Agent Identity #1004</h2>
+                  <h2 class="card-title" style="margin-top:2px;"><svg class="at-sec-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22s8-3.6 8-10V5.2L12 2 4 5.2V12c0 6.4 8 10 8 10Z"/><path d="m8.8 11.8 2.2 2.2 4.2-4.4"/></svg><span id="identity-passport-heading">CIS-8004 Agent Identity #…</span></h2>
                 </div>
                 <span class="badge-live">LIVE - TESTNET</span>
               </div>
@@ -5319,21 +5331,21 @@
                 </div>
                 <div class="kv-row">
                   <span class="kv-label">Registry Status</span>
-                  <span class="kv-val" style="font-weight:700;">Active (Live card still reads 'AgentTrust Gateway')</span>
+                  <span class="kv-val" style="font-weight:700;" id="identity-registry-status-value">not verified</span>
                 </div>
                 <div class="kv-row">
                   <div class="kv-label-line">
                     <span class="kv-label">Agent Card URI (On-Chain Metadata)</span>
-                    <button type="button" class="copy-pill-btn" data-copy="https://api.sabokun.my.id/agenttrust/.well-known/agent-card.json">Copy</button>
+                    <button type="button" class="copy-pill-btn" id="identity-card-uri-copy"><svg class="at-btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>Copy</button>
                   </div>
-                  <span class="kv-val kv-val-break">https://api.sabokun.my.id/agenttrust/.well-known/agent-card.json</span>
+                  <span class="kv-val kv-val-break" id="identity-card-uri-value">not verified</span>
                 </div>
                 <div class="kv-row">
                   <div class="kv-label-line">
-                    <span class="kv-label">Card Hash (SHA-256 · 2,777 bytes)</span>
-                    <button type="button" class="copy-pill-btn" data-copy="3f6144046d843b7bae1b071f279e26c4dc0c4711a30b925220c1dbf94aeab564">Copy</button>
+                    <span class="kv-label" id="identity-card-hash-label">Card Hash (SHA-256)</span>
+                    <button type="button" class="copy-pill-btn" id="identity-card-hash-copy"><svg class="at-btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>Copy</button>
                   </div>
-                  <span class="kv-val kv-val-break">3f6144046d843b7bae1b071f279e26c4dc0c4711a30b925220c1dbf94aeab564</span>
+                  <span class="kv-val kv-val-break" id="identity-card-hash-value">not verified</span>
                 </div>
                 </div>
               </details>
@@ -5355,7 +5367,7 @@
                   </div>
                   <span class="badge-inconclusive" id="identity-live-card-badge">LOADING</span>
                 </div>
-                <p id="identity-live-card-status" role="status" aria-live="polite" style="font-size:12.5px;color:var(--text-secondary);">Fetching the live gateway Agent Card…</p>
+                <p id="identity-live-card-status" role="status" aria-live="polite" style="font-size:12.5px;color:var(--text-secondary);">Loading agent identity…</p>
                 <div id="identity-live-card-body" hidden>
                   <div class="kv-list" id="identity-live-card-fields"></div>
                   <div class="kv-list" id="identity-live-card-hash" style="margin-top:8px;"></div>
@@ -5752,6 +5764,7 @@
   <script type="module">
     import * as THREE from 'three';
     import { bindWalletUI, headerWalletView } from './wallet-connect.mjs';
+    import { resolveAgentIdentities, evaluateIdentityGates, identityRoleRows } from './agent-identity.mjs';
     import { resolveApiConfig, apiUrlForPath, fetchJsonForPath } from './api-routing.mjs';
     import {
       fetchAgentCard, fetchGatewayCardRaw, sha256HexText, listA2ATasks, getA2ATask,
@@ -5992,30 +6005,75 @@
     //   deploymentStatus: 'not_deployed' | 'step1_deployed' | 'step2_deployed' | 'failed'
     //   credentialIndex: number | null
     //   threshold: number | null
-    //   paymentReady: boolean (computed at read time)
+    //   paymentReady: boolean (the wallet record's own verdict, when
+    //     the backend reports one — the live record carries no such
+    //     field, so an absent field is NEVER a not-ready verdict)
     //   paymentReadinessMissing: string[]
-    // A field that is absent (pre-B API) renders as "not available" —
-    // never invented. A wallet is shown PAYMENT READY only when
-    // paymentReady === true; anything else is NOT PAYMENT READY, with
-    // the missing prerequisites listed when the API provides them.
-    // Confirmed-only account address (Workstream A rule, Workstream E):
+    // A field that is absent renders as "not available" — never
+    // invented. PAYMENT: the record's own verdict when the backend
+    // reports a paymentReady boolean; otherwise the identity panel's
+    // permission gate for the same agent, when the panel has resolved
+    // it; otherwise NOT REPORTED. An absent verdict is unknown, not
+    // not-ready.
+    // Confirmed-only account address:
     // the provisioning summary reports an address ONLY for `confirmed`
     // / `payment_ready`. A `prepared` build carries an *expected*
     // address, not an account — it is never shown as if it were one.
-    // Older API responses without `provisioning` fall back to the
-    // record address, but only when the deployment status is a deployed
-    // one (the deploy script records the address together with
-    // step1_deployed, i.e. only after on-chain confirmation).
+    // When the provisioning summary carries no address, the record
+    // address is used, but only when the deployment status is a
+    // deployed one (the deploy script records the address together
+    // with step1_deployed, i.e. only after on-chain confirmation),
+    // or when the record itself carries funding evidence for that
+    // address (fundedEvidence): a funded address is an on-chain
+    // account, not an expectation. Without either, the record address
+    // proves nothing and no account is shown.
+    // Funding evidence for the record address: the backend observed a
+    // positive on-chain balance at this address (fundingStatus
+    // `funded`, set only when the observed balance is > 0) or the
+    // record carries a positive stored balance. Either proves the
+    // account exists on chain — a transfer to a nonexistent account
+    // cannot land.
+    function fundedEvidence(w) {
+      if (!w || typeof w !== 'object') return false;
+      if (w.fundingStatus === 'funded') return true;
+      const b = w.balanceMicroCcd;
+      if (typeof b === 'number') return b > 0;
+      if (typeof b === 'string') return /[1-9]/.test(b);
+      return false;
+    }
+
     function confirmedAccountAddress(w) {
       if (!w || typeof w !== 'object') return null;
       const p = w.provisioning;
-      if (p && typeof p === 'object') {
-        return typeof p.accountAddress === 'string' && p.accountAddress ? p.accountAddress : null;
+      if (p && typeof p === 'object' && typeof p.accountAddress === 'string' && p.accountAddress) {
+        return p.accountAddress;
       }
       if (w.deploymentStatus === 'step1_deployed' || w.deploymentStatus === 'step2_deployed') {
         return typeof w.accountAddress === 'string' && w.accountAddress ? w.accountAddress : null;
       }
+      if (typeof w.accountAddress === 'string' && w.accountAddress && fundedEvidence(w)) return w.accountAddress;
       return null;
+    }
+
+    // True only when the API REPORTS a state that means no on-chain
+    // account exists yet for this wallet: provisioning `not_started` /
+    // `prepared` (nothing submitted), or the older deployment status
+    // `not_deployed`. A missing provisioning/deployment state is NOT
+    // proof of absence — it only means the API did not report one —
+    // and a `submitted` / `failed` state leaves the outcome unknown.
+    // Only this may justify "no confirmed account yet" / "funding is
+    // not possible until the account exists".
+    function noAccountProven(w) {
+      if (!w || typeof w !== 'object') return false;
+      if (fundedEvidence(w)) return false;
+      const p = w.provisioning && typeof w.provisioning === 'object' ? w.provisioning : null;
+      if (p && typeof p.state === 'string' && p.state) {
+        return p.state === 'not_started' || p.state === 'prepared';
+      }
+      if (typeof w.deploymentStatus === 'string' && w.deploymentStatus) {
+        return w.deploymentStatus === 'not_deployed';
+      }
+      return false;
     }
 
     // Provisioning state line for one agent wallet. The state comes
@@ -6029,7 +6087,7 @@
     function provisioningHtml(w) {
       const p = w && w.provisioning && typeof w.provisioning === 'object' ? w.provisioning : null;
       if (!p || typeof p.state !== 'string' || !p.state) {
-        return '<div><span style="color:var(--text-muted)">PROVISIONING:</span> not available — the API did not report a provisioning state. Nothing is assumed provisioned.</div>';
+        return '<div><span style="color:var(--text-muted)">PROVISIONING:</span> not reported — the API did not report a provisioning state. Nothing is assumed provisioned.</div>';
       }
       const label = p.state === 'not_started' ? 'not started — no provisioning attempt recorded'
         : p.state === 'prepared' ? 'prepared — build ready, nothing submitted, no account yet'
@@ -6141,7 +6199,7 @@
       return '<div><span style="color:var(--text-muted)">RECOVERY GUARANTEE:</span> none — no verified owner recovery credential. The owner cannot drain or contain a compromised agent key on chain.</div>';
     }
 
-    function walletReadinessHtml(w) {
+    function walletReadinessHtml(w, panelGate) {
       const rec = w.recoveryCredentialStatus;
       const recLabel = rec === 'verified' ? 'verified'
         : rec === 'installed' ? 'installed — not verified'
@@ -6160,12 +6218,31 @@
         : 'not available';
       const idx = typeof w.credentialIndex === 'number' ? String(w.credentialIndex) : 'not available';
       const thr = typeof w.threshold === 'number' ? String(w.threshold) : 'not available';
-      const ready = w.paymentReady === true;
-      const missing = Array.isArray(w.paymentReadinessMissing) ? w.paymentReadinessMissing.filter(m => typeof m === 'string' && m.length) : [];
-      const readyBadge = ready
+      // PAYMENT: the wallet record's own verdict when the backend
+      // reports a paymentReady boolean; otherwise the identity
+      // panel's permission gate for this same agent (panelGate),
+      // when the panel has resolved it; otherwise NOT REPORTED. An
+      // absent verdict is unknown, never not-ready: a definite NOT
+      // PAYMENT READY needs a reported false, or a panel gate that
+      // says so. The backend does not currently report paymentReady
+      // on the wallet record, so without a panel gate this line
+      // stays NOT REPORTED instead of contradicting the panel.
+      const backendReady = typeof w.paymentReady === 'boolean' ? w.paymentReady : null;
+      const gate = panelGate && typeof panelGate === 'object' ? panelGate : null;
+      const gateReady = gate && typeof gate.paymentReady === 'boolean' ? gate.paymentReady : null;
+      const gateReason = gate && typeof gate.paymentReason === 'string' ? gate.paymentReason : null;
+      const ready = backendReady !== null ? backendReady : gateReady;
+      const readyBadge = ready === true
         ? '<span class="badge-live">PAYMENT READY</span>'
-        : '<span class="badge-inconclusive">NOT PAYMENT READY</span>';
-      const missingLine = !ready && missing.length
+        : ready === false
+          ? '<span class="badge-inconclusive">NOT PAYMENT READY</span>'
+          : '<span class="badge-inconclusive">NOT REPORTED</span>';
+      const readyNote = backendReady !== null ? ''
+        : gateReady !== null
+          ? ' (' + escapeHtml(gateReason || 'unknown') + (gate.permissionExpiryUnknown === true ? ' — the server does not report the permission expiry, so expiry is enforced at payment time, not shown here' : '') + ')'
+          : ' (not reported — the wallet API did not report a payment-readiness verdict; the identity panel permission gate is the payment verdict for this agent)';
+      const missing = backendReady === false && Array.isArray(w.paymentReadinessMissing) ? w.paymentReadinessMissing.filter(m => typeof m === 'string' && m.length) : [];
+      const missingLine = backendReady === false && missing.length
         ? '<div style="margin-top:4px;font-size:12.5px;color:var(--text-secondary);">Why not ready:<ul style="margin:4px 0 0;padding-left:18px;">' + missing.map(m => '<li>' + escapeHtml(READINESS_MISSING_PLAIN[m] || ('Unmet prerequisite: ' + m)) + ' <code>' + escapeHtml(m) + '</code></li>').join('') + '</ul></div>'
         : '';
       return `
@@ -6173,9 +6250,36 @@
             <div><span style="color:var(--text-muted)">RECOVERY:</span> ${escapeHtml(recLabel)} ${recBadge}</div>
             ${typeof recoveryGuaranteeHtml === 'function' ? recoveryGuaranteeHtml(w) : ''}
             <div><span style="color:var(--text-muted)">DEPLOYMENT:</span> ${escapeHtml(depLabel)} · Credential index: ${escapeHtml(idx)} · Threshold: ${escapeHtml(thr)}</div>
-            <div><span style="color:var(--text-muted)">PAYMENT:</span> ${readyBadge}</div>
+            <div><span style="color:var(--text-muted)">PAYMENT:</span> ${readyBadge}${readyNote}</div>
             ${readinessDetailHtml(w)}
             ${missingLine}`;
+    }
+
+    // Dual-identity display (pure — no DOM reads, no fetch). `rows` is
+    // the identityRoleRows() output, `gates` the
+    // evaluateIdentityGates() output. Each role and each gate is shown
+    // under its own label, so a single presented account can never
+    // borrow another role's state on screen.
+    function identityRolesHtml(rows) {
+      const list = Array.isArray(rows) ? rows : [];
+      const items = list.map(r => {
+        const account = r && typeof r.account === 'string' && r.account ? escapeHtml(r.account) : 'not resolved';
+        const role = r && typeof r.role === 'string' ? escapeHtml(r.role) : 'unknown role';
+        return '<div><span style="color:var(--text-muted)">' + role + ':</span> <code>' + account + '</code></div>';
+      }).join('');
+      return items || '<div>No identities resolved.</div>';
+    }
+
+    function identityGatesHtml(gates) {
+      const g = gates && typeof gates === 'object' ? gates : {};
+      const badge = (on, onText, offText) => on
+        ? '<span class="badge-live">' + onText + '</span>'
+        : '<span class="badge-inconclusive">' + offText + '</span>';
+      const sessionLine = '<div><span style="color:var(--text-muted)">SESSION:</span> ' + badge(g.sessionActive === true, 'SESSION ACTIVE', 'NO SESSION') + ' <span style="font-size:12px;color:var(--text-secondary)">(' + escapeHtml(String(g.sessionReason || 'unknown')) + ' — evaluated against the pairing signer only)</span></div>';
+      const ownerLine = '<div><span style="color:var(--text-muted)">OWNER AUTHORIZATION:</span> ' + badge(g.ownerAuthorized === true, 'AUTHORIZED', 'NOT AUTHORIZED') + ' <span style="font-size:12px;color:var(--text-secondary)">(' + escapeHtml(String(g.ownerReason || 'unknown')) + ' — evaluated against the registry owner only; the delegate grant never counts here)</span></div>';
+      const delegateLine = '<div><span style="color:var(--text-muted)">DELEGATE AUTHORIZATION:</span> ' + badge(g.delegateAuthorized === true, 'AUTHORIZED', 'NOT AUTHORIZED') + ' <span style="font-size:12px;color:var(--text-secondary)">(' + escapeHtml(String(g.delegateReason || 'unknown')) + ' — provisioning authorizer, the live provisioning/permission gate key)</span></div>';
+      const paymentLine = '<div><span style="color:var(--text-muted)">PAYMENT:</span> ' + badge(g.paymentReady === true, 'PAYMENT READY', 'NOT PAYMENT READY') + ' <span style="font-size:12px;color:var(--text-secondary)">(' + escapeHtml(String(g.paymentReason || 'unknown')) + (g.permissionExpiryUnknown === true ? ' — the server does not report the permission expiry, so expiry is enforced at payment time, not shown here' : '') + ')</span></div>';
+      return sessionLine + ownerLine + delegateLine + paymentLine;
     }
 
     // Sign a server-issued challenge message with the connected Browser
@@ -6201,6 +6305,168 @@
       }
     }
 
+    // Dual-identity resolution for one agent, from verified sources
+    // only — never from an address literal:
+    //   registry owner: the CIS-8004 owner for the token, primarily
+    //     from GET /api/agent (registry.ownerAccount, accepted only
+    //     when the response names this token), falling back to the
+    //     live registry services listing (provider.ownerAccount);
+    //   pairing signer: the account the live session names, else the
+    //     connected account;
+    //   provisioning authorizer (delegate / operator): the registry
+    //     owner for the token, resolved per token by the launcher
+    //     from GET /api/config?agentId=<token> (provisioningAuthorizer).
+    //     The live provisioning/permission gate keys on this account,
+    //     so that keying stays — it is shown as a separate delegate
+    //     row because the permission gate reads the delegate's record,
+    //     even though for this token it names the same account as the
+    //     registry owner;
+    //   payment sender: the agent wallet's own account from
+    //     GET /api/wallets.
+    // Concordium account addresses are case-sensitive base58: the
+    // resolved identities are normalized (lowercased) for display and
+    // comparison only, so every API query below uses the raw addresses
+    // — a lowercased address fails the server's address validation and
+    // reads back as no record.
+    // Authorization is fetched once per identity — one account's grant
+    // is never reused for another. The resolved identities are handed
+    // to the wallet state machine so its account-switch rule can tell
+    // a known identity from an unrelated account.
+    let latestAgentIdentities = null;
+    let latestIdentityGates = null;
+
+    // Registry owner for one token, from verified sources only —
+    // never from an address literal:
+    //   primary: GET /api/agent (serves the default agent — accepted
+    //     only when body.agentId names this token, so a response for
+    //     another agent never resolves this token's owner);
+    //   fallback: the live registry services listing
+    //     (provider.ownerAccount for the token).
+    // Null when neither source names an owner — never guessed.
+    async function fetchRegistryOwner(targetAgentId) {
+      try {
+        const res = await apiJsonTimeout('/api/agent', undefined, 10000);
+        const body = res && res.body ? res.body : null;
+        if (body && body.ok === true && String(body.agentId) === String(targetAgentId)
+            && body.registry && typeof body.registry.ownerAccount === 'string' && body.registry.ownerAccount) {
+          return body.registry.ownerAccount;
+        }
+      } catch { /* fall through to the listing */ }
+      try {
+        const services = await fetchRegistryServices();
+        const svc = Array.isArray(services)
+          ? services.find(s => s && s.provider && Number(s.provider.tokenId) === Number(targetAgentId))
+          : undefined;
+        if (svc && typeof svc.provider.ownerAccount === 'string' && svc.provider.ownerAccount) return svc.provider.ownerAccount;
+      } catch { /* registry owner stays unresolved — never guessed */ }
+      return null;
+    }
+
+    async function resolvePageIdentities(targetAgentId, ctx) {
+      const cfgRes = await apiJsonTimeout('/api/config?agentId=' + encodeURIComponent(targetAgentId));
+      if (!cfgRes.body || !cfgRes.body.ok) throw new Error('config unavailable');
+      const cfg = cfgRes.body;
+      const delegate = typeof cfg.provisioningAuthorizer === 'string' ? cfg.provisioningAuthorizer : null;
+      const registryOwner = await fetchRegistryOwner(targetAgentId);
+      const signer = ctx && ctx.session && typeof ctx.session.walletAddress === 'string' ? ctx.session.walletAddress
+        : ctx && ctx.wallet && typeof ctx.wallet.account === 'string' ? ctx.wallet.account : null;
+      let sender = null;
+      try {
+        const wallets = await fetchOwnerWallets();
+        const w = Array.isArray(wallets) ? wallets.find(x => String(x.agentId) === String(targetAgentId)) : undefined;
+        if (w && typeof w.accountAddress === 'string' && w.accountAddress) sender = w.accountAddress;
+      } catch { /* payment sender stays unresolved without a session */ }
+      const identities = resolveAgentIdentities({
+        tokenId: String(targetAgentId),
+        registryOwner,
+        pairingSigner: signer,
+        configuredAuthorizer: delegate,
+        paymentSender: sender,
+      });
+      const fetchAuth = async (account) => {
+        if (!account) return null;
+        const r = await apiJsonTimeout('/api/owner/authorization?walletAddress=' + encodeURIComponent(account) + '&agentId=' + encodeURIComponent(targetAgentId));
+        return r.body && r.body.ok ? r.body : null;
+      };
+      const ownerAuth = await fetchAuth(registryOwner);
+      const delegateAuth = await fetchAuth(delegate);
+      let permission = null;
+      try {
+        if (delegate) {
+          const pr = await apiJsonTimeout('/api/permission?wallet=' + encodeURIComponent(delegate) + '&agent=' + encodeURIComponent(targetAgentId), undefined, 10000);
+          if (pr.status === 200 && pr.body && pr.body.ok) permission = pr.body.permission;
+        }
+      } catch { /* permission stays null — payment-ready reads not ready */ }
+      const session = ctx && ctx.session
+        ? { active: latestWalletState === 'session-active' || ctx.session.status === 'active', walletAddress: ctx.session.walletAddress }
+        : null;
+      const gates = evaluateIdentityGates(identities, { session, ownerAuthorization: ownerAuth, delegateAuthorization: delegateAuth, permission });
+      latestAgentIdentities = identities;
+      latestIdentityGates = gates;
+      if (walletConnection) walletConnection.setAgentIdentities(identities);
+      return { identities, gates, ownerAuth, delegateAuth, permission, cfg };
+    }
+
+    // The identity panel's payment gate for one wallet's agent, when
+    // the panel has resolved gates for that same agent — the
+    // permission evidence the panel and the wallet card must agree
+    // on. Null when the panel has not resolved, or resolved another
+    // agent: the card then reports its own verdict as not reported,
+    // never as not ready.
+    function panelPaymentGateFor(agentId) {
+      if (!latestIdentityGates || !latestAgentIdentities) return null;
+      const panelAgent = latestAgentIdentities.tokenId;
+      if (typeof panelAgent !== 'string' || !panelAgent) return null;
+      if (panelAgent !== String(agentId ?? '')) return null;
+      return latestIdentityGates;
+    }
+
+    // The role of the connected account under the resolved identities,
+    // for honest status wording. Falls back to 'this account' when the
+    // identities have not resolved yet.
+    function roleNameFor(account) {
+      if (!account || !latestAgentIdentities) return 'this account';
+      const id = latestAgentIdentities;
+      if (typeof account === 'string' && id.owner && account.toLowerCase() === id.owner) return 'registry owner';
+      if (typeof account === 'string' && id.delegate && account.toLowerCase() === id.delegate) return 'provisioning authorizer (delegate)';
+      if (typeof account === 'string' && id.signer && account.toLowerCase() === id.signer) return 'pairing signer';
+      if (typeof account === 'string' && id.sender && account.toLowerCase() === id.sender) return 'payment sender';
+      return 'this account';
+    }
+
+    // Render the identity panel (roles + split gates) on the Wallet
+    // page from SERVER state. Never infer any gate from the browser
+    // connection alone: session-active comes from the session record,
+    // owner authorization from the registry owner's record, payment
+    // readiness from the delegate's record plus the delegate-keyed
+    // permission.
+    async function renderIdentityPanel(state, ctx) {
+      const panel = document.getElementById('identity-panel');
+      const rolesEl = document.getElementById('identity-roles');
+      const gatesEl = document.getElementById('identity-gates');
+      if (!panel || !rolesEl || !gatesEl) return;
+      if (!ctx || !ctx.wallet || state === 'disconnected' || state === 'connecting') {
+        panel.hidden = true;
+        return;
+      }
+      const targetAgentId = formAgentId() || String(ctx.wallet.agentId || '');
+      try {
+        const { identities, gates } = await resolvePageIdentities(targetAgentId, ctx);
+        panel.hidden = false;
+        rolesEl.innerHTML = identityRolesHtml(identityRoleRows(identities));
+        gatesEl.innerHTML = identityGatesHtml(gates);
+        // The wallet cards read the panel's payment gate for the same
+        // agent (one verdict per agent, not two): re-render the lists
+        // now that the gates have resolved, so a card rendered before
+        // the panel no longer shows its verdict as not reported.
+        const route = (window.location.hash || '').replace(/^#\/?/, '').split('/')[0] || 'dashboard';
+        if (route === 'wallet') void loadAgentWallets();
+        else if (route === 'agents') void loadAgentsPage();
+      } catch {
+        panel.hidden = true;
+      }
+    }
+
     // Owner authorization is separate from provider pairing: request the
     // owner account directly from the Browser Wallet, sign the launcher's
     // challenge, and store only that grant. No provider identity is touched.
@@ -6221,7 +6487,10 @@
       let cfgRes;
       let authRes;
       try {
-        cfgRes = await apiJsonTimeout('/api/config');
+        // Per-token config read: the authorizer for the target agent,
+        // never the default agent's — a bare /api/config would report
+        // the wrong owner for any other token.
+        cfgRes = await apiJsonTimeout('/api/config?agentId=' + encodeURIComponent(targetAgentId));
         authRes = await apiJsonTimeout('/api/owner/authorization?walletAddress=' + encodeURIComponent(ctx.wallet.account) + '&agentId=' + encodeURIComponent(targetAgentId));
       } catch {
         panel.hidden = true;
@@ -6276,7 +6545,9 @@
         return;
       }
       try {
-        const cfgRes = await apiJsonTimeout('/api/config');
+        // Per-token config read: the expected signer is the target
+        // token's provisioning authorizer, never the default agent's.
+        const cfgRes = await apiJsonTimeout('/api/config?agentId=' + encodeURIComponent(targetAgentId));
         if (!cfgRes.body || !cfgRes.body.ok) throw new Error('config unavailable');
         const expected = String(cfgRes.body.ownerPrimaryAccount);
         const helpers = typeof window !== 'undefined' ? window.concordiumHelpers : undefined;
@@ -6355,17 +6626,33 @@
     }
 
     // GET /api/wallets?owner=<owner address> — the owner's agent wallets.
-    // Authenticated: the session bearer credential is sent by
-    // walletApiJson, but the server does not gate this route on the
-    // session (it answers unauthenticated reads too); a non-200 here
-    // is a server-side refusal, not proof a session expired.
+    // Session-free: the server does not gate this route on the session
+    // (it answers unauthenticated reads too); a non-200 here is a
+    // server-side refusal, not proof a session expired.
+    // GET /api/agents (PR3) — the ONE owner-scoped agent view. Identity
+    // (agent id), status channels and the selected agent come from the
+    // server aggregation; this page never derives its own ACTIVE flag.
+    // The wallet records are joined client-side from the owner-scoped
+    // wallet list so the existing card renderer keeps its full record.
+    let lastAgentAggregation = null;
     async function fetchOwnerWallets() {
       const owner = ownerIdentity();
       if (!owner) throw new Error('wallet_not_connected');
+      const agg = await walletApiJson('/api/agents', undefined, 15000);
+      if (agg.status !== 200) throw new Error('agents_http_' + agg.status + (agg.body && agg.body.error ? ': ' + agg.body.error : ''));
+      if (!agg.body || agg.body.ok !== true || !Array.isArray(agg.body.agents)) throw new Error('agents_malformed');
+      lastAgentAggregation = agg.body;
       const { status, body } = await walletApiJson('/api/wallets?owner=' + encodeURIComponent(owner.account), undefined, 10000);
       if (status !== 200) throw new Error('wallets_http_' + status + (body && body.error ? ': ' + body.error : ''));
       if (!body || body.ok !== true || !Array.isArray(body.wallets)) throw new Error('wallets_malformed');
-      return body.wallets;
+      // Join the unified status onto each wallet record (by agent id). A
+      // wallet whose agent has no aggregation row keeps status undefined
+      // → the renderer shows an explicit unknown, never ACTIVE.
+      const byAgent = new Map((agg.body.agents || []).map(a => [String(a.agentId), a]));
+      return body.wallets.map(w => {
+        const a = byAgent.get(String(w.agentId));
+        return a ? Object.assign({}, w, { unifiedStatus: a.status }) : Object.assign({}, w, { unifiedStatus: null });
+      });
     }
 
     // GET /api/config — network + default agent id. Cached for the session.
@@ -8223,7 +8510,7 @@
       }
       const senderAddress = confirmedAccountAddress(wallet);
       if (!senderAddress) {
-        openModalHtml('Pay with x402 — ' + svc.name, '<p>Agent wallet <code>' + escapeHtml(wallet.walletId) + '</code> has no on-chain account yet (status: ' + escapeHtml(wallet.status) + '). It cannot receive or send CCD until credential deployment creates its Concordium account. No payment attempted.</p>', 'NOT PAID');
+        openModalHtml('Pay with x402 — ' + svc.name, '<p>Agent wallet <code>' + escapeHtml(wallet.walletId) + '</code> has no confirmed on-chain account (status: ' + escapeHtml(wallet.status) + '). It cannot receive or send CCD until its Concordium account is confirmed. No payment attempted.</p>', 'NOT PAID');
         return;
       }
       if (wallet.status === 'paused' || wallet.status === 'revoked') {
@@ -8716,7 +9003,7 @@
         if (!services.length) {
           /* State 2: AVAILABLE — EMPTY (HTTP 200 with 0 services) */
           if (panelEl) panelEl.setAttribute('data-registry-state', 'empty');
-          if (badgeSlotEl) badgeSlotEl.innerHTML = '<span class="badge-inconclusive">API ONLINE · 0 RESULTS</span>';
+          if (badgeSlotEl) badgeSlotEl.innerHTML = '<span class="badge-inconclusive"><svg class="at-status-ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M22 12h-6l-2 3h-4l-2-3H2"/><path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"/></svg>API RESPONDED · 0 RESULTS</span>';
           if (discoverBadgeEl) { discoverBadgeEl.textContent = 'EMPTY'; discoverBadgeEl.className = 'badge-inconclusive'; }
           if (providersH1BadgeEl) { providersH1BadgeEl.textContent = 'EMPTY'; providersH1BadgeEl.className = 'badge-inconclusive'; }
           listEl.innerHTML = `
@@ -8925,37 +9212,28 @@
       return parts[0] === 'agents' && parts[1] ? parts[1] : null;
     }
 
-    // Owner authorization and provider identity are DIFFERENT roles. This
-    // summary never labels the provider as owner or the owner as a sender.
+    // The four identities are DIFFERENT roles, shown under their own
+    // labels with their own gates. The registry owner comes from the
+    // live registry (per-agent lookup by token id), the pairing signer
+    // from the session, the provisioning authorizer from server config,
+    // and the payment sender from the agent wallet record — never from
+    // a config field or a literal, and never relabeled as each other.
+    // The delegate's grant is the live provisioning/permission gate's
+    // key; it is never presented as the owner's authorization.
     async function renderAgentRoleSummary(owner, wallets) {
       const el = document.getElementById('agent-role-summary');
       if (!el) return;
       try {
         const targetAgentId = formAgentId() || String(owner.agentId || '');
-        const cfgRes = await apiJsonTimeout('/api/config');
-        const authRes = await apiJsonTimeout('/api/owner/authorization?walletAddress=' + encodeURIComponent(owner.account) + '&agentId=' + encodeURIComponent(targetAgentId));
-        if (!cfgRes.body || !cfgRes.body.ok || !authRes.body || !authRes.body.ok) throw new Error('role summary unavailable');
-        const cfg = cfgRes.body;
-        const primary = String(cfg.ownerPrimaryAccount ?? owner.account);
-        const authorized = authRes.body.authorized === true;
-        // Provider identity comes from the live registry (per-agent
-        // lookup by token id), never from a config field or a literal:
-        // /api/config carries no provider account by design.
-        let provider = 'not configured';
-        try {
-          const services = await fetchRegistryServices();
-          const svc = Array.isArray(services)
-            ? services.find(s => s && s.provider && Number(s.provider.tokenId) === Number(targetAgentId))
-            : undefined;
-          if (svc && typeof svc.provider.ownerAccount === 'string' && svc.provider.ownerAccount) {
-            provider = svc.provider.ownerAccount;
-          }
-        } catch { /* provider stays 'not configured' */ }
-        const agentA = Array.isArray(wallets) ? wallets.find(w => String(w.agentId) === String(targetAgentId) && String(w.ownerWalletAddress || w.owner) === owner.account) : undefined;
+        const ctx = { wallet: { account: owner.account, agentId: targetAgentId, network: owner.network }, session: owner.session || null };
+        const { identities, gates } = await resolvePageIdentities(targetAgentId, ctx);
+        const agentWallet = Array.isArray(wallets)
+          ? wallets.find(w => String(w.agentId) === String(targetAgentId) && String(w.ownerWalletAddress || w.owner) === owner.account)
+          : undefined;
         el.innerHTML =
-          'Provider identity (CIS-8004 #' + escapeHtml(targetAgentId) + '): <code>' + escapeHtml(provider) + '</code> — identity/payment recipient, not the owner. ' +
-          'Owner authorization (agent #' + escapeHtml(targetAgentId) + '): <span class="' + (authorized ? 'badge-live' : 'badge-inconclusive') + '">' + (authorized ? 'AUTHORIZED' : 'NOT AUTHORIZED') + '</span> <code>' + escapeHtml(primary) + '</code>. ' +
-          'Agent #' + escapeHtml(targetAgentId) + ' wallet: ' + (agentA ? '<code>' + escapeHtml(String(agentA.walletId)) + '</code> (dedicated account)' : 'not provisioned') + '.';
+          identityRolesHtml(identityRoleRows(identities)) +
+          identityGatesHtml(gates) +
+          '<div><span style="color:var(--text-muted)">Agent #' + escapeHtml(targetAgentId) + ' wallet:</span> ' + (agentWallet ? '<code>' + escapeHtml(String(agentWallet.walletId)) + '</code> (dedicated account)' : 'not provisioned') + '.</div>';
       } catch {
         el.textContent = 'Role summary unavailable. Provider identity, owner authorization and Agent A wallet state are shown separately when the launcher reports them.';
       }
@@ -9077,16 +9355,16 @@
             <span class="badge-live">LIVE</span>
           </div>
           <div class="runtime-pipeline-bar">
-            <div><span style="color:var(--text-muted)">ACCOUNT:</span> ${confirmedAddress ? '<code>' + escapeHtml(confirmedAddress) + '</code>' : 'No confirmed on-chain account yet'}</div>
+            <div><span style="color:var(--text-muted)">ACCOUNT:</span> ${confirmedAddress ? '<code>' + escapeHtml(confirmedAddress) + '</code>' : (noAccountProven(w) ? 'No confirmed on-chain account yet' : 'No confirmed on-chain account reported')}</div>
             <div><span style="color:var(--text-muted)">FUNDING:</span> ${escapeHtml(w.fundingStatus)} · Balance: <span data-live-balance-for="${escapeHtml(w.walletId)}">Loading live balance…</span></div>
             <div><span style="color:var(--text-muted)">SIGNING KEY:</span> <code>${escapeHtml(shortKeyHex(w.signingPublicKeyHex))}</code></div>
             <div><span style="color:var(--text-muted)">CREATED:</span> ${w.createdAt ? escapeHtml(new Date(w.createdAt).toLocaleString()) : 'not recorded'}</div>
-            ${walletReadinessHtml(w)}
+            ${walletReadinessHtml(w, panelPaymentGateFor(w.agentId))}
           </div>
           ${confirmedAddress ? `<div style="margin-top:8px;font-size:12.5px;color:var(--text-secondary);">Receive: <code>${escapeHtml(confirmedAddress)}</code> · <a target="_blank" rel="noopener" href="${escapeHtml(explorerAccountUrl(confirmedAddress))}">View account on CCDExplorer →</a></div>` : ''}
           ${w.status === 'recovery_required' ? '<p style="font-size:12.5px;color:var(--text-secondary);">Recovery requires a backend re-provision path — not yet available. This wallet cannot pay until the backend provides one.</p>' : ''}
           ${w.status === 'revoked' ? '<p style="font-size:12.5px;color:var(--text-secondary);">This wallet was revoked. It cannot pay. Recovery requires a backend re-provision path — not yet available.</p>' : ''}
-          ${!confirmedAddress ? '<p style="font-size:12.5px;color:var(--text-secondary);">No confirmed on-chain account yet — credential deployment pending. NEXT ACTION: run the step-1 dry run then the step-1 broadcast for wallet <code>' + escapeHtml(String(w.walletId)) + '</code> with scripts/deploy-agent-credential.mts; funding is impossible until the account exists on chain.</p>' : ''}
+          ${!confirmedAddress && noAccountProven(w) ? '<p style="font-size:12.5px;color:var(--text-secondary);">No confirmed on-chain account yet — credential deployment pending. NEXT ACTION: run the step-1 dry run then the step-1 broadcast for wallet <code>' + escapeHtml(String(w.walletId)) + '</code> with scripts/deploy-agent-credential.mts; funding is impossible until the account exists on chain.</p>' : !confirmedAddress ? '<p style="font-size:12.5px;color:var(--text-secondary);">No confirmed on-chain account reported — the API did not report a provisioning state, so account existence is not established from this record.</p>' : ''}
           <div class="disc-bottom" style="padding-top:8px;">
             ${canControl && w.status === 'paused' ? `<button type="button" class="btn-sm-accent agent-control-btn" data-wallet="${escapeHtml(w.walletId)}" data-agent="${escapeHtml(String(w.agentId))}" data-action="resume">Resume</button>` : ''}
             ${canControl && w.status !== 'paused' ? `<button type="button" class="btn-sm-ghost agent-control-btn" data-wallet="${escapeHtml(w.walletId)}" data-agent="${escapeHtml(String(w.agentId))}" data-action="pause">Pause</button>` : ''}
@@ -9127,6 +9405,26 @@
     // never rendered here. No private key material is ever shown: the
     // API carries public keys only, and this view shows the short public
     // key, never a secret.
+    /* Audit events for one wallet, rendered inside Advanced / Security.
+       Pure: events -> html. Each event carries its own
+       ownerWalletAddress (the record owner at event time) — it is shown
+       labelled as the event owner, never bare: an event owner (e.g.
+       3o2g…) is a different account from the record owner (4dWn…), and
+       an unlabelled address would read as the record owner. When the caller
+       passes the record's current owner as the second argument, an event
+       whose owner differs from it is marked 'historical owner at event
+       time': the event is history, not a live authorization. */
+    function shortAccountAddress(address) {
+      if (typeof address !== 'string' || !address) return 'not available';
+      return address.length > 16 ? address.slice(0, 8) + '…' + address.slice(-6) : address;
+    }
+
+    function auditEventsHtml(events, currentOwner) {
+      const list = Array.isArray(events) ? events : [];
+      if (!list.length) return '<div style="display:flex;align-items:center;gap:12px;font-size:12.5px;color:var(--text-secondary);">' + '<svg class="at-empty-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M22 12h-6l-2 3h-4l-2-3H2"/><path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"/></svg>' + '<span>No audit events recorded for this wallet.</span></div>';
+      return '<div style="margin-top:12px;"><div style="font-weight:700;font-size:13px;margin-bottom:6px;"><svg class="at-sec-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 6h13"/><path d="M8 12h13"/><path d="M8 18h13"/><path d="M3 6h.01"/><path d="M3 12h.01"/><path d="M3 18h.01"/></svg>Audit events (' + list.length + ')</div><ul style="margin:0;padding-left:18px;font-size:12.5px;color:var(--text-secondary);">' + list.map(e => '<li>' + escapeHtml(e.event || 'event') + (typeof e.ownerWalletAddress === 'string' && e.ownerWalletAddress ? ' · owner <code title="' + escapeHtml(e.ownerWalletAddress) + '">' + escapeHtml(shortAccountAddress(e.ownerWalletAddress)) + '</code>' : '') + (typeof e.ownerWalletAddress === 'string' && e.ownerWalletAddress && typeof currentOwner === 'string' && currentOwner && e.ownerWalletAddress !== currentOwner ? ' · historical owner at event time' : '') + (e.detail ? ' — ' + escapeHtml(String(e.detail)) : '') + (typeof e.at === 'number' ? ' · ' + escapeHtml(new Date(e.at * 1000).toLocaleString()) : '') + '</li>').join('') + '</ul></div>';
+    }
+
     async function showAgentWalletDetail(walletId) {
       const panel = document.getElementById('agent-wallet-detail-panel');
       const statusEl = document.getElementById('agent-wallet-detail-status');
@@ -9161,17 +9459,15 @@
       const confirmedAddress = confirmedAccountAddress(w);
       const canControl = w.status !== 'revoked' && w.status !== 'recovery_required';
       const events = Array.isArray(data.events) ? data.events : [];
-      const eventsHtml = events.length
-        ? '<div style="margin-top:12px;"><div style="font-weight:700;font-size:13px;margin-bottom:6px;">Audit events (' + events.length + ')</div><ul style="margin:0;padding-left:18px;font-size:12.5px;color:var(--text-secondary);">' + events.map(e => '<li>' + escapeHtml(e.event || 'event') + (e.detail ? ' — ' + escapeHtml(String(e.detail)) : '') + (typeof e.at === 'number' ? ' · ' + escapeHtml(new Date(e.at * 1000).toLocaleString()) : '') + '</li>').join('') + '</ul></div>'
-        : '<p style="font-size:12.5px;color:var(--text-secondary);">No audit events recorded for this wallet.</p>';
+      const eventsHtml = auditEventsHtml(events, w.ownerWalletAddress);
       bodyEl.innerHTML = `
         <div class="runtime-pipeline-bar">
-          <div><span style="color:var(--text-muted)">ACCOUNT:</span> ${confirmedAddress ? '<code>' + escapeHtml(confirmedAddress) + '</code>' : 'No confirmed on-chain account yet'}</div>
+          <div><span style="color:var(--text-muted)">ACCOUNT:</span> ${confirmedAddress ? '<code>' + escapeHtml(confirmedAddress) + '</code>' : (noAccountProven(w) ? 'No confirmed on-chain account yet' : 'No confirmed on-chain account reported')}</div>
           <div><span style="color:var(--text-muted)">STATUS:</span> ${escapeHtml(w.status)} · <span style="color:var(--text-muted)">FUNDING:</span> ${escapeHtml(w.fundingStatus)} · Balance: <span data-live-balance-for="${escapeHtml(w.walletId)}">Loading live balance…</span></div>
           <div><span style="color:var(--text-muted)">SIGNING KEY (public):</span> <code>${escapeHtml(shortKeyHex(w.signingPublicKeyHex))}</code></div>
           <div><span style="color:var(--text-muted)">RECOVERY PUBLIC KEY:</span> <code>${escapeHtml(shortKeyHex(w.recoveryPublicKeyHex))}</code></div>
           <div><span style="color:var(--text-muted)">CREATED:</span> ${w.createdAt ? escapeHtml(new Date(w.createdAt).toLocaleString()) : 'not recorded'}</div>
-          ${walletReadinessHtml(w)}
+          ${walletReadinessHtml(w, panelPaymentGateFor(w.agentId))}
         </div>
         ${confirmedAddress ? `<div style="margin-top:8px;font-size:12.5px;color:var(--text-secondary);">Receive: <code>${escapeHtml(confirmedAddress)}</code> · <a target="_blank" rel="noopener" href="${escapeHtml(explorerAccountUrl(confirmedAddress))}">View account on CCDExplorer →</a></div>` : ''}
         ${confirmedAddress && w.status === 'active' ? `
@@ -9771,33 +10067,115 @@
       if (note) note.textContent = 'Polling task status (every ' + (A2A_POLL_MS / 1000) + 's)… The A2A server has no live push bus, so this page polls the task record.';
     }
 
-    /* Identity page — live gateway Agent Card + SHA-256 integrity check.
-       The card JSON is fetched from the resource server as raw text; the
-       hash of the exact fetched bytes is compared against the on-chain
-       metadata hash (3f614404…aeab564). A match proves the served card
-       is the registered one; a mismatch or a fetch failure is shown
-       honestly, never as a passing badge. */
-    const GATEWAY_CARD_EXPECTED_SHA256 = '3f6144046d843b7bae1b071f279e26c4dc0c4711a30b925220c1dbf94aeab564';
-    const GATEWAY_CARD_EXPECTED_BYTES = 2777;
-    let identityCardLoaded = false;
+    /* Identity page — per-token live Agent Card + SHA-256 integrity check.
+       The token comes from #/identity?tokenId=<id>, else the configured
+       default agent. The identity facts (owner, status, on-chain
+       metadata hash, registered card URI) come from GET
+       /api/agent/identity?tokenId= — never from a hardcoded token. The
+       card JSON is fetched as raw text and hashed over the exact bytes:
+       the default token's card comes from the resource server, any
+       other token's card from GET /api/agent/card (the server fetches
+       the registry-named URI over its pinned transport; the browser
+       cannot fetch a foreign card host directly). A match proves the
+       served card is the registered one; a mismatch, a missing on-chain
+       hash, or a fetch failure is shown honestly, never as a passing
+       badge. */
+    let identityCardLoadedFor = null;
 
-    async function loadIdentityCard() {
+    // Fill the identity-page copy that names the token, from the
+    // resolved identity. The static #1004 copy is only the initial
+    // paint before the first load.
+    function renderIdentityTokenCopy(identity) {
+      const setText = (id, text) => { const el = document.getElementById(id); if (el) el.textContent = text; };
+      setText('identity-title-token', 'Token #' + identity.tokenId);
+      setText('identity-passport-heading', 'CIS-8004 Agent Identity #' + identity.tokenId);
+      setText('identity-trust-heading', 'Agent passport #' + identity.tokenId);
+      setText('identity-l2-token', '#' + identity.tokenId);
+      setText('identity-no-score-line', 'No trust score exists for token #' + identity.tokenId + ' yet — verifyAgent is still pending in production, and no real scoring source feeds this page. Nothing is shown in place of a score.');
+      setText('identity-summary-line', 'Registered on Concordium Testnet · Production verification pending. No trust score exists for token #' + identity.tokenId + '.');
+      setText('identity-registry-status-value', identity.status || 'not recorded');
+      const uriEl = document.getElementById('identity-card-uri-value');
+      if (uriEl) uriEl.textContent = identity.agentUri || 'not recorded';
+      const uriCopy = document.getElementById('identity-card-uri-copy');
+      if (uriCopy) {
+        if (identity.agentUri) uriCopy.dataset.copy = identity.agentUri;
+        else uriCopy.removeAttribute('data-copy');
+      }
+      const hashEl = document.getElementById('identity-card-hash-value');
+      if (hashEl) hashEl.textContent = identity.metadataHashHex || 'not recorded';
+      const hashCopy = document.getElementById('identity-card-hash-copy');
+      if (hashCopy) {
+        if (identity.metadataHashHex) hashCopy.dataset.copy = identity.metadataHashHex;
+        else hashCopy.removeAttribute('data-copy');
+      }
+      const l3 = document.getElementById('identity-l3-hash');
+      if (l3) l3.textContent = identity.metadataHashHex ? identity.metadataHashHex.slice(0, 8) + '...' + identity.metadataHashHex.slice(-8) : 'hash not recorded';
+    }
+
+    async function loadIdentityCard(routeTokenId) {
       const statusEl = document.getElementById('identity-live-card-status');
       const bodyEl = document.getElementById('identity-live-card-body');
       const fieldsEl = document.getElementById('identity-live-card-fields');
       const hashEl = document.getElementById('identity-live-card-hash');
       const badgeEl = document.getElementById('identity-live-card-badge');
-      if (!statusEl || identityCardLoaded) return;
-      identityCardLoaded = true;
-      statusEl.textContent = 'Fetching the live gateway Agent Card…';
+      if (!statusEl) return;
+      // Token: the route query wins, else the configured default agent.
+      // No token anywhere means no identity to render — never a
+      // hardcoded fallback.
+      let tokenId = routeTokenId || null;
+      if (!tokenId) {
+        try {
+          const cfg = await fetchPairingConfig();
+          if (cfg && cfg.defaultAgentId) tokenId = String(cfg.defaultAgentId);
+        } catch { /* config unavailable: no token to load */ }
+      }
+      if (!tokenId || !/^[1-9]\d*$/.test(tokenId)) {
+        statusEl.textContent = 'No agent token selected and no default agent is configured — identity cannot be loaded.';
+        if (badgeEl) { badgeEl.textContent = 'UNAVAILABLE'; badgeEl.className = 'badge-failed'; }
+        return;
+      }
+      if (identityCardLoadedFor === tokenId) return;
+      identityCardLoadedFor = tokenId;
+      statusEl.textContent = 'Loading agent identity for token #' + tokenId + '…';
+      let identity;
+      try {
+        const res = await apiJsonTimeout('/api/agent/identity?tokenId=' + encodeURIComponent(tokenId), undefined, 10000);
+        if (res.status !== 200 || !res.body || res.body.ok !== true) throw new Error(res.body && res.body.error ? res.body.error : 'identity_http_' + res.status);
+        identity = res.body;
+      } catch (err) {
+        statusEl.innerHTML = 'Agent identity unavailable — ' + escapeHtml(errText(err)) + ' No identity data shown.';
+        if (badgeEl) { badgeEl.textContent = 'UNAVAILABLE'; badgeEl.className = 'badge-failed'; }
+        identityCardLoadedFor = null;
+        return;
+      }
+      renderIdentityTokenCopy(identity);
+      livePassportIdentity.tokenId = String(identity.tokenId);
+      if (typeof identity.ownerAccount === 'string' && identity.ownerAccount) {
+        livePassportIdentity.providerAccount = identity.ownerAccount;
+      }
+      populatePassportIdentity();
+      // Card fetch: the default token's card from the resource server,
+      // any other token's card from the pairing server (which fetches
+      // the registry-named URI over its pinned transport).
+      let isDefault = false;
+      try {
+        const cfg = await fetchPairingConfig();
+        isDefault = !!(cfg && String(cfg.defaultAgentId) === String(tokenId));
+      } catch { isDefault = false; }
+      statusEl.textContent = 'Fetching the live Agent Card…';
       let fetched;
       try {
-        fetched = await fetchGatewayCardRaw(fetch, a2aConfigOrThrow());
+        if (isDefault) {
+          fetched = await fetchGatewayCardRaw(fetch, a2aConfigOrThrow());
+        } else {
+          const res = await apiJsonTimeout('/api/agent/card?tokenId=' + encodeURIComponent(tokenId), undefined, 10000);
+          if (res.status !== 200 || !res.body || res.body.ok !== true) throw new Error(res.body && res.body.error ? res.body.error : 'card_http_' + res.status);
+          fetched = { card: res.body.card, rawText: res.body.rawText };
+        }
       } catch (err) {
         statusEl.innerHTML = 'Live Agent Card unavailable — ' + escapeHtml(errText(err)) + ' The reference values above are the on-chain record, not a live fetch.';
-        /* T1.1: the header badge ends here too — never LIVE next to an
-           unavailable card. */
         if (badgeEl) { badgeEl.textContent = 'UNAVAILABLE'; badgeEl.className = 'badge-failed'; }
+        identityCardLoadedFor = null;
         return;
       }
       const { card, rawText } = fetched;
@@ -9807,16 +10185,21 @@
       } catch (err) {
         statusEl.innerHTML = 'Live Agent Card fetched, but the integrity check could not run — ' + escapeHtml(errText(err));
       }
-      const match = digest === GATEWAY_CARD_EXPECTED_SHA256;
+      // A match needs an on-chain hash to match against: a record with
+      // no metadata hash can never report MATCH.
+      const expectedHash = typeof identity.metadataHashHex === 'string' ? identity.metadataHashHex : null;
+      const match = !!digest && !!expectedHash && digest === expectedHash;
       const byteCount = new TextEncoder().encode(rawText).length;
       statusEl.innerHTML = digest
-        ? (match ? 'Live Agent Card fetched — SHA-256 matches the on-chain metadata hash.' : 'Live Agent Card fetched — SHA-256 DOES NOT match the on-chain metadata hash. The served card is not the registered one.')
+        ? (!expectedHash
+          ? 'Live Agent Card fetched — the on-chain record names no metadata hash, so integrity cannot be verified.'
+          : (match ? 'Live Agent Card fetched — SHA-256 matches the on-chain metadata hash.' : 'Live Agent Card fetched — SHA-256 DOES NOT match the on-chain metadata hash. The served card is not the registered one.'))
         : 'Live Agent Card fetched.';
-      /* T1.1: LIVE only when the fetched card is the registered one
+      /* LIVE only when the fetched card is the registered one
          (hash match). A mismatch is MISMATCH, and an uncomputed digest
-         is UNVERIFIED — never a passing badge. */
+         or a missing on-chain hash is UNVERIFIED — never a passing badge. */
       if (badgeEl) {
-        if (!digest) { badgeEl.textContent = 'UNVERIFIED'; badgeEl.className = 'badge-inconclusive'; }
+        if (!digest || !expectedHash) { badgeEl.textContent = 'UNVERIFIED'; badgeEl.className = 'badge-inconclusive'; }
         else if (match) { badgeEl.textContent = 'LIVE'; badgeEl.className = 'badge-live'; }
         else { badgeEl.textContent = 'MISMATCH'; badgeEl.className = 'badge-failed'; }
       }
@@ -9824,11 +10207,21 @@
       // matches the on-chain metadata (a mismatched card is not the
       // registered one, so its account claim is not shown as the
       // provider). The card's agentWallet is the registry owner account
-      // for the default agent.
+      // for the token.
       if (match && typeof card.agentWallet === 'string' && card.agentWallet) {
         livePassportIdentity.providerAccount = card.agentWallet;
         populatePassportIdentity();
       }
+      // The card name is the token's display name once the card is
+      // fetched and hash-verified; before that the static title stays.
+      if (match && typeof card.name === 'string' && card.name) {
+        const nameEl = document.getElementById('identity-title-name');
+        if (nameEl) nameEl.textContent = card.name;
+      }
+      const hashLabel = document.getElementById('identity-card-hash-label');
+      if (hashLabel) hashLabel.textContent = 'Card Hash (SHA-256 · ' + byteCount.toLocaleString() + ' bytes)';
+      const l3 = document.getElementById('identity-l3-hash');
+      if (l3 && expectedHash) l3.textContent = expectedHash.slice(0, 8) + '...' + expectedHash.slice(-8) + ' (' + byteCount.toLocaleString() + ' B)';
       if (bodyEl) bodyEl.hidden = false;
       if (fieldsEl) {
         fieldsEl.innerHTML =
@@ -9840,10 +10233,10 @@
       }
       if (hashEl) {
         hashEl.innerHTML =
-          a2aKvRow('Fetched bytes', String(byteCount) + (byteCount === GATEWAY_CARD_EXPECTED_BYTES ? ' (matches the expected 2,777)' : ' (expected 2,777)')) +
+          a2aKvRow('Fetched bytes', String(byteCount)) +
           a2aKvRow('SHA-256 (fetched bytes)', '<code>' + escapeHtml(digest || 'not computed') + '</code>') +
-          a2aKvRow('SHA-256 (on-chain metadata)', '<code>' + GATEWAY_CARD_EXPECTED_SHA256 + '</code>') +
-          a2aKvRow('Integrity', match ? '<span class="badge-live">MATCH</span>' : '<span class="badge-failed">MISMATCH</span>');
+          a2aKvRow('SHA-256 (on-chain metadata)', '<code>' + escapeHtml(expectedHash || 'not recorded') + '</code>') +
+          a2aKvRow('Integrity', match ? '<span class="badge-live">MATCH</span>' : (!digest || !expectedHash ? '<span class="badge-inconclusive">NOT VERIFIED</span>' : '<span class="badge-failed">MISMATCH</span>'));
       }
     }
 
@@ -9909,7 +10302,9 @@
       let cfgRes;
       let authRes;
       try {
-        cfgRes = await apiJsonTimeout('/api/config');
+        // Per-token config read: the authorizer check is against the
+        // target token's registry owner, never the default agent's.
+        cfgRes = await apiJsonTimeout('/api/config?agentId=' + encodeURIComponent(targetAgentId));
         authRes = await apiJsonTimeout('/api/owner/authorization?walletAddress=' + encodeURIComponent(owner.account) + '&agentId=' + encodeURIComponent(targetAgentId));
       } catch {
         return { ok: false, reason: 'authorization_unavailable', agentId: targetAgentId };
@@ -10288,7 +10683,9 @@
         const confirmedAddress = confirmedAccountAddress(w);
         const funding = confirmedAddress
           ? `<div style="margin-top:8px;font-size:12.5px;color:var(--text-secondary);">Fund this wallet: request Testnet CCD from the faucet — <a target="_blank" rel="noopener" href="${escapeHtml(faucetUrlFor(confirmedAddress))}">faucet for ${escapeHtml(confirmedAddress.slice(0, 10))}…</a> — or transfer CCD to <code>${escapeHtml(confirmedAddress)}</code> from your owner wallet.</div>`
-          : `<div style="margin-top:8px;font-size:12.5px;color:var(--text-secondary);">No confirmed on-chain account yet — credential deployment pending. Funding is not possible until the account exists.</div>`;
+          : noAccountProven(w)
+            ? `<div style="margin-top:8px;font-size:12.5px;color:var(--text-secondary);">No confirmed on-chain account yet — credential deployment pending. Funding is not possible until the account exists.</div>`
+            : `<div style="margin-top:8px;font-size:12.5px;color:var(--text-secondary);">No confirmed on-chain account reported — the API did not report a provisioning state, so funding readiness is not established from this record.</div>`;
         const receive = confirmedAddress
           ? `<div style="margin-top:8px;font-size:12.5px;color:var(--text-secondary);">Receive: <code>${escapeHtml(confirmedAddress)}</code> · <a target="_blank" rel="noopener" href="${escapeHtml(explorerAccountUrl(confirmedAddress))}">View account on CCDExplorer →</a></div>`
           : '';
@@ -10305,10 +10702,10 @@
             <span class="badge-inconclusive">${escapeHtml(String(w.status).toUpperCase())}</span>
           </div>
           <div class="runtime-pipeline-bar">
-            <div><span style="color:var(--text-muted)">ACCOUNT:</span> ${confirmedAddress ? '<code>' + escapeHtml(confirmedAddress) + '</code>' : 'No confirmed on-chain account yet'}</div>
+            <div><span style="color:var(--text-muted)">ACCOUNT:</span> ${confirmedAddress ? '<code>' + escapeHtml(confirmedAddress) + '</code>' : (noAccountProven(w) ? 'No confirmed on-chain account yet' : 'No confirmed on-chain account reported')}</div>
             <div><span style="color:var(--text-muted)">FUNDING:</span> ${escapeHtml(w.fundingStatus)} · Balance: <span data-live-balance-for="${escapeHtml(w.walletId)}">Loading live balance…</span></div>
             <div><span style="color:var(--text-muted)">SIGNING KEY:</span> <code>${escapeHtml(shortKeyHex(w.signingPublicKeyHex))}</code></div>
-            ${walletReadinessHtml(w)}
+            ${walletReadinessHtml(w, panelPaymentGateFor(w.agentId))}
           </div>
           ${funding}
           ${receive}
@@ -11019,6 +11416,9 @@
       // Owner authorization is role-specific and server-derived. Refresh it
       // on every wallet state transition; the function hides the control
       // unless the connected account is the configured owner on Testnet.
+      // The identity panel shows the four roles and the split gates
+      // alongside it, from the same server state.
+      void renderIdentityPanel(state, ctx);
       void renderWalletOwnerAuthorization(state, ctx);
     }
 
@@ -11401,9 +11801,17 @@
     function handleRouteChange() {
       const rawHash = window.location.hash || '#/dashboard';
       const cleaned = rawHash.replace(/^#\/?/, '');
-      const parts = cleaned.split('/').filter(Boolean);
+      // A route may carry a query string (#/identity?tokenId=1500):
+      // strip it from the path inline — the path segments below must
+      // never see it — and keep the token id for the identity route.
+      const queryIndex = cleaned.indexOf('?');
+      const queryString = queryIndex >= 0 ? cleaned.slice(queryIndex + 1) : '';
+      const pathPart = queryIndex >= 0 ? cleaned.slice(0, queryIndex) : cleaned;
+      const parts = pathPart.split('/').filter(Boolean);
       const baseRoute = parts[0] || 'dashboard';
       const subParam = parts[1] || null;
+      const tokenIdMatch = /(?:^|&)tokenId=([^&]*)/.exec(queryString);
+      const routeTokenId = tokenIdMatch ? decodeURIComponent(tokenIdMatch[1]) : null;
 
       const legacyMap = {
         'top': 'dashboard',
@@ -11461,7 +11869,7 @@
         loadA2APage(subParam);
       }
       if (baseRoute === 'identity') {
-        loadIdentityCard();
+        loadIdentityCard(routeTokenId);
       }
       if (baseRoute === 'wallet') {
         loadAgentWallets();

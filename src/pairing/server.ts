@@ -27,10 +27,13 @@ import type { SessionManager, SessionRecord } from './sessions.js';
 import { createWalletChallenge } from './agenticWallet.js';
 import { receiptFromTaskRecord } from '../a2a/commerceReceipt.js';
 import { estimateDeploymentFeeMicroCcd } from './agentCredentialDeployment.js';
+import { validateCard } from '../verify/crossAgent.js';
+import { deriveAgentStatus, type AgentStatusView } from './agentStatus.js';
 import { microCcdToCcd } from '../payments/x402.js';
-import { OWNER_PRIMARY_WALLET } from '../core/walletRoles.js';
+import { agreedPayToProblem, isSameAccount } from '../core/walletRoles.js';
 import { WalletSkills } from './walletSkills.js';
 import { WalletSession } from './walletSession.js';
+import type { OwnerAuthorizationRow } from './ownerAuthorization.js';
 import type { ConcordiumWalletProvider } from './walletConnector.js';
 import { createA2ATasksHandler } from '../a2a/server.js';
 
@@ -47,12 +50,25 @@ export interface PairingServerConfig {
   /** Full genesis hash for the configured network. */
   genesisHash?: string;
   /**
-   * Owner primary account shown by the page (role summary, passport).
-   * Defaults to `OWNER_PRIMARY_WALLET`; the wiring layer may override
-   * it from the environment. It is a display/role value only —
-   * authorization always uses the pairing record's wallet address.
+   * Owner account shown by the page (role summary, passport). The
+   * wiring layer supplies the registry-resolved owner for the
+   * configured agent; when it is absent the value is unresolved
+   * (null in /api/config) rather than a static default. It is a
+   * display/role value only — authorization always uses the pairing
+   * record's wallet address.
    */
   ownerPrimaryAccount?: string;
+  /**
+   * Provisioning authorizer (delegate / operator) for the configured
+   * agent: the registry owner for that agent's token, resolved per
+   * token by the launcher from verified agent identity — never a
+   * global constant and never a default. It names the same account
+   * as the registry owner for the token (and the same account as
+   * `ownerPrimaryAccount` for the configured agent). When absent
+   * the config reports null and the page leaves the delegate
+   * unresolved (fail closed) rather than guessing an authorizer.
+   */
+  provisioningAuthorizer?: string;
 }
 
 /** Provisioning challenges issued by the wallet routes (short-lived, single-use). */
@@ -82,8 +98,66 @@ export interface PairingServerDeps {
   getChainParameters?: () => Promise<unknown>;
   /** CIS-8004 identity + Agent Card verification. */
   verifyAgentIdentity: (agentId: string, network: string) => Promise<AgentIdentityVerification>;
+  /**
+   * Resolve the provisioning authorizer (registry owner) for one
+   * agent token id. The production launcher wires the registry
+   * resolver; when absent, GET /api/config answers a non-default
+   * `agentId` with a null authorizer (fail closed) instead of
+   * reporting the default agent's authorizer for another token.
+   */
+  resolveProvisioningAuthorizer?: (agentId: string) => Promise<string | null>;
+  /**
+   * Registry owner resolution for one agent (the same `agent_of`
+   * record the identity verifier checks). Optional; when absent,
+   * GET /api/agent fails closed with `discovery_unavailable`. The
+   * launcher wires it from the registry client; tests inject a
+   * fixture. It never returns a guessed owner: an unreachable
+   * registry, a missing record, or a non-active record is
+   * `{ ok: false, reason }`.
+   */
+  resolveAgentOwner?: (
+    agentId: string,
+    network: string,
+  ) => Promise<
+    | { ok: true; ownerAccount: string; agentWallet: string | null; status: string | null; metadataHashHex: string | null; agentUri: string | null }
+    | { ok: false; reason: string }
+  >;
+  /**
+   * Fetch the registered Agent Card bytes for one agent URI, over the
+   * pinned transport (no loopback/private hosts, size-capped, timed
+   * out). Optional; when absent, GET /api/agent/card fails closed.
+   * The launcher wires it from fetchCardBytes; tests inject a fixture.
+   * The URI is always the one the registry names for the token — the
+   * client never supplies a URL, so this is not an open fetch proxy.
+   */
+  fetchRegisteredCard?: (
+    agentUri: string,
+  ) => Promise<
+    | { ok: true; rawText: string }
+    | { ok: false; reason: string }
+  >;
+  /**
+   * External agent discovery (read-only). Optional; when absent,
+   * GET /api/discovery/agents fails closed with
+   * `discovery_unavailable`. The discovery module itself is out of
+   * scope here; this field only types the shape the route consumes.
+   */
+  externalDiscovery?: {
+    search: (args: { q: string; limit?: number; cursor?: string }) => Promise<
+      | { ok: true; [key: string]: unknown }
+      | { ok: false; error: string; reason?: string }
+    >;
+  };
   /** Permission manager. Optional; when absent, permission routes fail closed. */
   permissions?: import('./permissions.js').PermissionManager;
+  /**
+   * Owner-authorization store. Optional; when absent, the owner routes
+   * fail closed with `owner_authorization_unavailable`. The production
+   * launcher wires `stores.ownerAuthorizations` (same state file as the
+   * pairings). Owner authorization is independent from provider pairing:
+   * authorizing an owner never creates or edits a pairing.
+   */
+  ownerAuthorizations?: import('./ownerAuthorization.js').OwnerAuthorizationStore;
   /** Agentic wallet manager. Optional; when absent, wallet routes fail closed. */
   walletManager?: import('./agenticWallet.js').AgenticWalletManager;
   /** Skills layer. Optional; when absent, skills routes fail closed. */
@@ -255,6 +329,37 @@ function publicSession(session: SessionRecord, nowSec: number) {
   };
 }
 
+/**
+ * Rebuild the in-memory session view from the durable pairing store.
+ *
+ * The durable store is authoritative for pairing state; the in-memory
+ * view is a single-wallet mirror of it. Called at startup (the wiring
+ * layer) and by GET /api/status when the view is empty, so a restart —
+ * or any path that never touched the view — never reports "disconnected"
+ * while an ACTIVE pairing exists for the configured agent.
+ *
+ * A view already paired to the same pairing is left alone (idempotent);
+ * a view paired to a different pairing is never overwritten — the most
+ * recent pairing action owns the view, and only an explicit unlink or
+ * disconnect clears it. Returns false when there is no ACTIVE pairing
+ * for (agentId, network) or the view cannot take it (wrong network).
+ */
+export function restoreSessionFromPairingStore(
+  store: PairingStore,
+  session: WalletSession,
+  agentId: string,
+  network: string,
+): boolean {
+  const pairing = store.findPaired(agentId, network);
+  if (!pairing) return false;
+  const current = session.snapshot();
+  if (current.agentPaired && current.pairingId === pairing.id) return true;
+  if (current.agentPaired) return false;
+  if (!session.connect(pairing.walletAddress, network).ok) return false;
+  session.markOwnershipVerified();
+  return session.markAgentPaired(pairing.id, pairing.agentId, pairing.walletAddress);
+}
+
 /** Resolve the signing context for a session id (per-session registry, else the single context). */
 function agentWalletContextFor(
   deps: PairingServerDeps,
@@ -350,6 +455,17 @@ function createApiHandler(deps: PairingServerDeps) {
   };
 
   /**
+   * Owner challenges issued by this handler, bound to their intended
+   * action. The permission manager holds the challenge itself (message
+   * + expiry + single-use consumption), but its stored challenge carries
+   * no action field — so this map is what stops a challenge issued for
+   * revocation from authorizing a grant (and vice versa). Entries are
+   * in-memory only, like every other challenge here: a restart
+   * invalidates them fail-closed.
+   */
+  const ownerChallenges = new Map<string, { action: 'owner_authorize' | 'owner_revoke'; expiresAt: number }>();
+
+  /**
    * Resolve the bearer session for this request, or null when there is
    * no session manager, no bearer token, or no live session. The
    * session record carries the agent the session is bound to, which is
@@ -419,14 +535,268 @@ function createApiHandler(deps: PairingServerDeps) {
     const method = req.method ?? 'GET';
 
     if (method === 'GET' && url === '/api/config') {
+      // Per-agent resolution: a caller asking for another token gets
+      // that token's registry owner as the authorizer (and owner),
+      // never the default agent's. Without a resolver, or when the
+      // resolution fails, the answer is null for that agent — fail
+      // closed, never the wrong agent's authorizer.
+      const query = new URL(req.url ?? '/', 'http://x').searchParams;
+      const requestedAgent = query.get('agentId');
+      let ownerPrimaryAccount = config.ownerPrimaryAccount ?? null;
+      let provisioningAuthorizer = config.provisioningAuthorizer ?? null;
+      if (requestedAgent !== null && requestedAgent !== config.defaultAgentId) {
+        const resolved = deps.resolveProvisioningAuthorizer
+          ? await deps.resolveProvisioningAuthorizer(requestedAgent).catch(() => null)
+          : null;
+        ownerPrimaryAccount = resolved;
+        provisioningAuthorizer = resolved;
+      }
       json(res, 200, {
         ok: true,
         network: config.network,
         defaultAgentId: config.defaultAgentId,
-        ownerPrimaryAccount: config.ownerPrimaryAccount ?? OWNER_PRIMARY_WALLET,
+        ownerPrimaryAccount,
+        provisioningAuthorizer,
         nodeConfigured: true,
         registryConfigured: true,
       });
+      return;
+    }
+
+    // ── Agent discovery (read-only) ──────────────────────────────────
+    // Resolve the configured default agent from verified sources and
+    // report every identity fact with its source. No configured value
+    // is ever presented as verified, and no mismatch is silently
+    // papered over with a fallback wallet:
+    //   registry  → owner account, agent wallet, record status
+    //               (CIS-8004 `agent_of`, via resolveAgentOwner)
+    //   wallet DB → provisioned sender account, status, funding
+    //               (agent_wallets via walletManager.findByAgent)
+    //   state DB  → pairing state for (agent, network)
+    //   x402      → live payment requirement (payTo / amount / feePayer)
+    // A registry that cannot be read is a 502 with the reason, never a
+    // served guess; a missing or ambiguous wallet record is reported
+    // as null with its reason, never resolved to another wallet. The
+    // paid-readiness flag mirrors the A2A server's own gate: a wallet
+    // record exists for the REGISTRY owner (not merely for the agent)
+    // and the configured payTo is the agreed recipient.
+    if (method === 'GET' && url === '/api/agent') {
+      const agentId = config.defaultAgentId;
+      const network = config.network;
+      const resolveOwner = deps.resolveAgentOwner;
+      if (!resolveOwner) {
+        json(res, 503, { ok: false, error: 'discovery_unavailable' });
+        return;
+      }
+      let resolution: Awaited<ReturnType<typeof resolveOwner>>;
+      try {
+        resolution = await resolveOwner(agentId, network);
+      } catch (e) {
+        json(res, 502, { ok: false, error: 'registry_unavailable', reason: (e as Error)?.message ?? 'registry lookup failed' });
+        return;
+      }
+      if (!resolution.ok) {
+        json(res, 502, { ok: false, error: 'registry_unavailable', reason: resolution.reason });
+        return;
+      }
+      const operatorGrantor = config.ownerPrimaryAccount ?? null;
+      let wallet: import('./walletStore.js').WalletRecord | null = null;
+      let walletReason: string | null = null;
+      if (!deps.walletManager) {
+        walletReason = 'wallet_manager_unavailable';
+      } else {
+        const found = deps.walletManager.findByAgent(agentId, network);
+        if (found.ok) wallet = found.wallet;
+        else walletReason = found.reason;
+      }
+      const paired = store.findPaired(agentId, network) ?? null;
+      let payment: { payTo: string; amountMicroCcd: string; feePayer: string | null } | null = null;
+      let paymentReason: string | null = null;
+      if (!deps.x402) {
+        paymentReason = 'x402_unavailable';
+      } else {
+        payment = readPaymentRequirement(deps.x402.provider.challenge());
+        if (!payment) paymentReason = 'requirement_unreadable';
+      }
+      const walletForRegistryOwner = wallet !== null && wallet.ownerWalletAddress === resolution.ownerAccount;
+      const payToAgreed = payment !== null && agreedPayToProblem(payment.payTo) === null;
+      const mismatches: string[] = [];
+      if (!wallet) mismatches.push(`no wallet record for agent ${agentId} (${walletReason ?? 'unknown'})`);
+      else if (!walletForRegistryOwner) mismatches.push(`wallet record for agent ${agentId} is keyed to grantor ${wallet.ownerWalletAddress}, not registry owner ${resolution.ownerAccount} — paid skills stay disabled on the A2A server`);
+      if (!payment) mismatches.push(`no payment requirement (${paymentReason ?? 'unknown'})`);
+      else if (!payToAgreed) mismatches.push(`payment payTo ${payment.payTo} is not the agreed provider recipient`);
+      if (operatorGrantor === null) mismatches.push('operator grantor is not configured (AGENTTRUST_OWNER_PRIMARY_ACCOUNT is empty) — the grantor for this agent is unknown');
+      else if (!isSameAccount(operatorGrantor, resolution.ownerAccount)) mismatches.push(`configured operator grantor ${operatorGrantor} is not the registry owner ${resolution.ownerAccount} for agent ${agentId} — set AGENTTRUST_OWNER_PRIMARY_ACCOUNT to the registry owner`);
+      json(res, 200, {
+        ok: true,
+        agentId,
+        network,
+        sources: {
+          agentId: 'server config (AGENTTRUST_PAIRING_AGENT_ID, default 1004)',
+          registry: 'registry agent_of (CIS-8004) via resolveAgentOwner',
+          wallet: 'wallets.db agent_wallets via walletManager.findByAgent',
+          pairing: 'state DB pairings via store.findPaired',
+          payment: 'live x402 requirement via provider.challenge()',
+        },
+        registry: { ownerAccount: resolution.ownerAccount, agentWallet: resolution.agentWallet, status: resolution.status },
+        wallet: wallet
+          ? {
+              walletId: wallet.walletId,
+              accountAddress: wallet.accountAddress,
+              status: wallet.status,
+              fundingStatus: wallet.fundingStatus,
+              ownerWalletAddress: wallet.ownerWalletAddress,
+            }
+          : null,
+        walletReason,
+        walletForRegistryOwner,
+        pairing: paired ? { pairingId: paired.id, state: paired.state, walletAddress: paired.walletAddress } : null,
+        payment,
+        paymentReason,
+        roles: {
+          owner: resolution.ownerAccount,
+          operatorGrantor,
+          sender: wallet?.accountAddress ?? null,
+          sponsorFeePayer: payment?.feePayer ?? null,
+          payTo: payment?.payTo ?? null,
+        },
+        paidReady: walletForRegistryOwner && payToAgreed,
+        mismatches,
+      });
+      return;
+    }
+
+    // ── Per-token agent identity (read-only) ────────────────────────
+    // GET /api/agent/identity?tokenId=<id> — the `agent_of` record for
+    // one token: registry owner, agent wallet, record status, the
+    // on-chain metadata hash, and the registered card URI. The
+    // identity page renders from this, never from a hardcoded token.
+    // Fail-closed like /api/agent: 503 with no resolver, 400 for a bad
+    // token id, 502 when the registry cannot be read.
+    if (method === 'GET' && url === '/api/agent/identity') {
+      const resolveOwner = deps.resolveAgentOwner;
+      if (!resolveOwner) {
+        json(res, 503, { ok: false, error: 'discovery_unavailable' });
+        return;
+      }
+      const params = new URL(req.url ?? '/', 'http://x').searchParams;
+      const tokenIdRaw = params.get('tokenId') ?? '';
+      const tokenId = Number(tokenIdRaw);
+      if (!/^[1-9]\d*$/.test(tokenIdRaw) || !Number.isSafeInteger(tokenId) || tokenId < 1 || tokenId > 0xffffffff) {
+        json(res, 400, { ok: false, error: 'invalid_token_id' });
+        return;
+      }
+      let resolution: Awaited<ReturnType<typeof resolveOwner>>;
+      try {
+        resolution = await resolveOwner(String(tokenId), config.network);
+      } catch (e) {
+        json(res, 502, { ok: false, error: 'registry_unavailable', reason: (e as Error)?.message ?? 'registry lookup failed' });
+        return;
+      }
+      if (!resolution.ok) {
+        json(res, 502, { ok: false, error: 'registry_unavailable', reason: resolution.reason });
+        return;
+      }
+      json(res, 200, {
+        ok: true,
+        tokenId,
+        ownerAccount: resolution.ownerAccount,
+        agentWallet: resolution.agentWallet,
+        status: resolution.status,
+        metadataHashHex: resolution.metadataHashHex,
+        agentUri: resolution.agentUri,
+      });
+      return;
+    }
+
+    // ── Per-token registered card (read-only) ─────────────────────────
+    // GET /api/agent/card?tokenId=<id> — the Agent Card bytes for one
+    // token, fetched server-side from the card URI the registry names
+    // for that token, over the pinned transport. The browser cannot
+    // fetch a foreign card host directly (no CORS), and the client
+    // never supplies a URL here, so this is not an open fetch proxy:
+    // the only fetchable URI is the registry's own `agent_uri`. The
+    // card is validated (required A2A fields) before it is returned;
+    // the caller hashes `rawText` against the metadata hash from
+    // GET /api/agent/identity. 503 with no resolver or no card fetch,
+    // 400 for a bad token id, 502 when the registry or the card host
+    // cannot be read, or the served bytes are not a valid card.
+    if (method === 'GET' && url === '/api/agent/card') {
+      const resolveOwner = deps.resolveAgentOwner;
+      const fetchCard = deps.fetchRegisteredCard;
+      if (!resolveOwner || !fetchCard) {
+        json(res, 503, { ok: false, error: 'discovery_unavailable' });
+        return;
+      }
+      const params = new URL(req.url ?? '/', 'http://x').searchParams;
+      const tokenIdRaw = params.get('tokenId') ?? '';
+      const tokenId = Number(tokenIdRaw);
+      if (!/^[1-9]\d*$/.test(tokenIdRaw) || !Number.isSafeInteger(tokenId) || tokenId < 1 || tokenId > 0xffffffff) {
+        json(res, 400, { ok: false, error: 'invalid_token_id' });
+        return;
+      }
+      let resolution: Awaited<ReturnType<typeof resolveOwner>>;
+      try {
+        resolution = await resolveOwner(String(tokenId), config.network);
+      } catch (e) {
+        json(res, 502, { ok: false, error: 'registry_unavailable', reason: (e as Error)?.message ?? 'registry lookup failed' });
+        return;
+      }
+      if (!resolution.ok) {
+        json(res, 502, { ok: false, error: 'registry_unavailable', reason: resolution.reason });
+        return;
+      }
+      if (typeof resolution.agentUri !== 'string' || !resolution.agentUri) {
+        json(res, 502, { ok: false, error: 'card_unavailable', reason: 'registry record names no agent card URI' });
+        return;
+      }
+      let fetched: Awaited<ReturnType<typeof fetchCard>>;
+      try {
+        fetched = await fetchCard(resolution.agentUri);
+      } catch (e) {
+        json(res, 502, { ok: false, error: 'card_unavailable', reason: (e as Error)?.message ?? 'card fetch failed' });
+        return;
+      }
+      if (!fetched.ok) {
+        json(res, 502, { ok: false, error: 'card_unavailable', reason: fetched.reason });
+        return;
+      }
+      const checked = validateCard(new TextEncoder().encode(fetched.rawText));
+      if (!checked.ok || !checked.json) {
+        json(res, 502, { ok: false, error: 'card_invalid', reason: (checked.errors ?? ['served bytes are not a valid agent card']).join('; ') });
+        return;
+      }
+      json(res, 200, { ok: true, tokenId, agentUri: resolution.agentUri, rawText: fetched.rawText, card: checked.json });
+      return;
+    }
+
+    // ── External agent discovery (read-only) ─────────────────────────
+    // GET /api/discovery/agents?q=&limit=&cursor= — agents registered
+    // by OTHER operators, verified end to end (see
+    // src/discovery/externalAgents.ts): only candidates that pass
+    // `agent_of` Active + TRUSTED card verification + SHA-256 + badge
+    // owner + a public https A2A endpoint are returned. A registry
+    // that cannot be read is 502 with the reason, never an empty
+    // list passed off as "no agents".
+    if (method === 'GET' && url === '/api/discovery/agents') {
+      const discovery = deps.externalDiscovery;
+      if (!discovery) {
+        json(res, 503, { ok: false, error: 'discovery_unavailable' });
+        return;
+      }
+      const params = new URL(req.url ?? '/', 'http://x').searchParams;
+      const limitRaw = params.get('limit');
+      const result = await discovery.search({
+        q: params.get('q') ?? '',
+        ...(limitRaw === null ? {} : { limit: Number(limitRaw) }),
+        ...(params.get('cursor') === null ? {} : { cursor: params.get('cursor') as string }),
+      });
+      if (!result.ok) {
+        const status = result.error === 'registry_unavailable' ? 502 : 400;
+        json(res, status, { ok: false, error: result.error, reason: result.reason });
+        return;
+      }
+      json(res, 200, result);
       return;
     }
 
@@ -499,7 +869,26 @@ function createApiHandler(deps: PairingServerDeps) {
     }
 
     if (method === 'GET' && url === '/api/status') {
-      json(res, 200, { ok: true, session: session.snapshot() });
+      // The durable store is authoritative: rebuild an empty view from it
+      // before answering, so a restart never reports "disconnected" while
+      // an ACTIVE pairing exists for the configured agent.
+      if (!session.snapshot().agentPaired) {
+        restoreSessionFromPairingStore(store, session, config.defaultAgentId, config.network);
+      }
+      // The in-memory view forgets grants on restart: a durable
+      // permission still exists in the store, so report it from the
+      // store instead of the empty view. A permission is keyed by the
+      // provisioning authorizer, not by the pairing signer, so the
+      // lookup is by (agent, network) over the durable rows — any live
+      // (enabled, not revoked) grant for this agent counts.
+      const snap = session.snapshot();
+      let permissionGranted = snap.permissionGranted;
+      if (!permissionGranted && snap.agentPaired && snap.agentId !== null && deps.permissions) {
+        permissionGranted = deps.permissions.listPermissions().some(
+          (p) => p.agentId === snap.agentId && p.network === config.network && p.enabled && !p.revoked,
+        );
+      }
+      json(res, 200, { ok: true, session: { ...snap, permissionGranted } });
       return;
     }
 
@@ -587,6 +976,12 @@ function createApiHandler(deps: PairingServerDeps) {
       if (!result.ok) {
         json(res, 422, { ok: false, error: result.reason ?? 'verification_failed' });
         return;
+      }
+      // Ownership is now proven for this address: reflect it in the
+      // session view unless a pairing is already recorded — a verified
+      // pairing must never be dropped by a later verification.
+      if (!session.snapshot().agentPaired) {
+        if (session.connect(walletAddress, config.network).ok) session.markOwnershipVerified();
       }
       json(res, 200, { ok: true, verified: true });
       return;
@@ -775,6 +1170,18 @@ function createApiHandler(deps: PairingServerDeps) {
         json(res, status, { ok: false, error: result.reason });
         return;
       }
+      // A successful pairing is verified ownership bound to a trusted
+      // agent: the session view must reflect it, or /api/status reports
+      // a pairing that exists as "disconnected". The pairing itself has
+      // already succeeded — a view failure here is logged, never fatal.
+      if (session.connect(result.pairing.walletAddress, config.network).ok) {
+        session.markOwnershipVerified();
+        if (!session.markAgentPaired(result.pairing.id, agentId, result.pairing.walletAddress)) {
+          console.error(`session view population failed for pairing ${result.pairing.id}`);
+        }
+      } else {
+        console.error(`session view population failed for pairing ${result.pairing.id}`);
+      }
       // A successful pairing is a session a signing context can bind to:
       // build it now so the agent-wallet routes work before the first
       // signing request (the registry also builds lazily on first use).
@@ -901,8 +1308,165 @@ function createApiHandler(deps: PairingServerDeps) {
       return;
     }
 
-    // ── Permission routes ──────────────────────────────────────
+    // ── Owner authorization routes ─────────────────────────────
+    // Separate from provider pairing: these record which primary account
+    // may manage provisioning + permissions for an agent. Authorizing an
+    // owner never creates or edits a pairing; unlinking a pairing never
+    // revokes owner authorization. Every grant and revocation needs a
+    // fresh signed owner challenge (challenge → authorize / revoke), the
+    // signature is verified against the node account, and the challenge
+    // is single-use. The store enforces the 90-day grant TTL and the
+    // configured primary-account allowlist (when the wiring layer passes
+    // one); an expired grant authorizes nothing until re-authorized.
+    const ownerAuthz = deps.ownerAuthorizations;
     const perms = deps.permissions;
+
+    if (method === 'GET' && url === '/api/owner/authorization') {
+      if (!ownerAuthz) {
+        json(res, 503, { ok: false, error: 'owner_authorization_unavailable' });
+        return;
+      }
+      const q = new URL(req.url ?? '/', 'http://x').searchParams;
+      const walletAddress = q.get('walletAddress');
+      const agentId = q.get('agentId');
+      if (!validAddress(walletAddress) || !agentId || agentId.length > 64) {
+        json(res, 400, { ok: false, error: 'walletAddress and agentId query params required' });
+        return;
+      }
+      const active = ownerAuthz.getActive(walletAddress, agentId, config.network);
+      const expired = active === null ? ownerAuthz.getExpired(walletAddress, agentId, config.network) : null;
+      const revoked = active === null && expired === null ? ownerAuthz.getRevoked(walletAddress, agentId, config.network) : null;
+      const superseded = active === null && expired === null && revoked === null
+        ? ownerAuthz.getSuperseded(walletAddress, agentId, config.network)
+        : null;
+      const row = active ?? expired ?? revoked ?? superseded;
+      json(res, 200, {
+        ok: true,
+        authorized: active !== null,
+        walletAddress,
+        agentId,
+        network: config.network,
+        state: active ? 'active' : expired ? 'expired' : revoked ? 'revoked' : superseded ? 'superseded' : 'none',
+        authorizedAt: row?.authorizedAt ?? null,
+        expiresAt: row?.expiresAt ?? null,
+        scope: row?.scope ?? null,
+        expired: expired !== null,
+        revoked: revoked !== null,
+        revokedAt: row?.revokedAt ?? null,
+        superseded: superseded !== null,
+        supersededAt: superseded?.supersededAt ?? null,
+        supersededBy: superseded?.supersededBy ?? null,
+      });
+      return;
+    }
+
+    if (method === 'POST' && url === '/api/owner/challenge') {
+      if (!ownerAuthz) {
+        json(res, 503, { ok: false, error: 'owner_authorization_unavailable' });
+        return;
+      }
+      if (!perms) {
+        json(res, 503, { ok: false, error: 'permission_store_unavailable' });
+        return;
+      }
+      const body = await readJson(req);
+      const ownerWalletAddress = body?.['ownerWalletAddress'];
+      const agentId = body?.['agentId'];
+      const action = body?.['action'];
+      if (
+        !validAddress(ownerWalletAddress) || typeof agentId !== 'string' || agentId.length < 1 || agentId.length > 64 ||
+        (action !== 'authorize' && action !== 'revoke')
+      ) {
+        json(res, 400, { ok: false, error: 'invalid ownerWalletAddress, agentId, or action' });
+        return;
+      }
+      const ownerAction = action === 'revoke' ? 'owner_revoke' as const : 'owner_authorize' as const;
+      const c = perms.issueChallenge({ walletAddress: ownerWalletAddress, agentId, network: config.network, action: ownerAction });
+      ownerChallenges.set(c.id, { action: ownerAction, expiresAt: c.expiresAt });
+      json(res, 200, { ok: true, challengeId: c.id, message: c.message, network: c.network, expiresAt: c.expiresAt });
+      return;
+    }
+
+    if (method === 'POST' && (url === '/api/owner/authorize' || url === '/api/owner/revoke')) {
+      if (!ownerAuthz) {
+        json(res, 503, { ok: false, error: 'owner_authorization_unavailable' });
+        return;
+      }
+      if (!perms) {
+        json(res, 503, { ok: false, error: 'permission_store_unavailable' });
+        return;
+      }
+      const body = await readJson(req);
+      const ownerWalletAddress = body?.['ownerWalletAddress'];
+      const agentId = body?.['agentId'];
+      const challengeId = body?.['challengeId'];
+      if (!validAddress(ownerWalletAddress) || typeof agentId !== 'string' || agentId.length < 1 || agentId.length > 64 || !validId(challengeId)) {
+        json(res, 400, { ok: false, error: 'invalid ownerWalletAddress, agentId, or challengeId' });
+        return;
+      }
+      const expectedAction = url === '/api/owner/revoke' ? 'owner_revoke' : 'owner_authorize';
+      const bound = ownerChallenges.get(challengeId);
+      if (!bound || bound.action !== expectedAction) {
+        json(res, 422, { ok: false, error: 'challenge_action_mismatch' });
+        return;
+      }
+      const challenge = perms.getChallenge(challengeId);
+      if (!challenge) {
+        json(res, 404, { ok: false, error: 'unknown challenge' });
+        return;
+      }
+      const accountInfo = await loadAccount(deps, ownerWalletAddress, res);
+      if (accountInfo === undefined) return;
+      const owned = await verifyOwnership({
+        walletAddress: ownerWalletAddress,
+        challenge,
+        signature: body?.['signature'],
+        accountInfo,
+        network: config.network,
+        nowSeconds: perms.nowSecondsPublic(),
+      });
+      if (!owned.ok) {
+        json(res, 403, { ok: false, error: owned.reason ?? 'invalid_signature' });
+        return;
+      }
+      if (!perms.consumeChallenge(challengeId)) {
+        json(res, 409, { ok: false, error: 'challenge_used' });
+        return;
+      }
+      ownerChallenges.delete(challengeId);
+      if (url === '/api/owner/authorize') {
+        // No displacement: a live grant for another wallet still blocks
+        // a new grant (`owner_already_authorized`). A superseded grant
+        // does not block — after the owner record is re-keyed the old
+        // grant reads `superseded`, so the new owner records here.
+        const result = ownerAuthz.authorize({
+          walletAddress: ownerWalletAddress,
+          agentId,
+          network: config.network,
+          challengeId,
+        });
+        if (!result.ok) {
+          json(res, 422, { ok: false, error: result.reason });
+          return;
+        }
+        json(res, 200, { ok: true, authorization: serialiseOwnerAuthorization(result.record), idempotent: result.idempotent });
+        return;
+      }
+      const revoked = ownerAuthz.revoke(ownerWalletAddress, agentId, config.network);
+      // Report the grant's resulting state: a superseded row is not
+      // revoked by this call and must read as superseded, never active.
+      const state = revoked.changed
+        ? 'revoked'
+        : ownerAuthz.getSuperseded(ownerWalletAddress, agentId, config.network) !== null
+          ? 'superseded'
+          : ownerAuthz.getRevoked(ownerWalletAddress, agentId, config.network) !== null
+            ? 'revoked'
+            : 'none';
+      json(res, 200, { ok: true, revoked: revoked.changed, state });
+      return;
+    }
+
+    // ── Permission routes ──────────────────────────────────────
 
     if (method === 'GET' && url === '/api/permission') {
       if (!perms) {
@@ -1268,17 +1832,229 @@ function createApiHandler(deps: PairingServerDeps) {
     // ── Agentic wallet routes ──────────────────────────────────
     const wallets = deps.walletManager;
 
-    // Wallet reads stay unauthenticated query-param reads (documented
-    // limitation — do not "fix" by gating without a separate decision):
-    // (signing-site/pair.html) reads /api/wallets + /api/wallet after a
-    // plain wallet connect, with no bearer session at all, and the
-    // prototype dashboard's owner-balance read sends no bearer either.
-    // The prototype dashboard does send a bearer on these reads via
-    // authenticatedJson, but the server does not require it. Gating
-    // them would break the served page's wallet panel. These reads
-    // expose no key material (signing keys stay in the vault) and the
-    // balance read is public chain data; payment and signing routes
-    // keep their own pairing + owner_mismatch gates regardless.
+    // Owner scoping (PR1): every wallet / activity read below requires a live
+    // pairing bearer session and answers only for the owner bound to it. The
+    // session's walletAddress IS the owner account (the pairing signer); the
+    // `owner`, `wallet`, `walletId`, `address`, `agentId`, `agent` query
+    // parameters are request hints only, never authority. A hint naming a
+    // different owner is refused with 403 owner_mismatch; a hint naming a
+    // resource that does not exist under the session owner is 404
+    // wallet_not_found (identical for "belongs to someone else" and "does not
+    // exist", so the route never confirms another owner's data). Missing or
+    // invalid session is 401. There is no default owner or default agent.
+    const ownerScoped = (req: IncomingMessage, res: ServerResponse): SessionRecord | null => {
+      const session = requireBearerSession(req, res);
+      if (!session) return null;
+      return session;
+    };
+    // True when a request hint (if present) names the session owner.
+    const hintMatchesOwner = (hint: string | null, session: SessionRecord): boolean =>
+      hint === null || hint === '' || hint === session.walletAddress;
+    const refuseForeignHint = (res: ServerResponse): void => {
+      json(res, 403, { ok: false, error: 'owner_mismatch' });
+    };
+    const walletForSession = (walletId: string, session: SessionRecord) => {
+      const w = wallets?.get(walletId);
+      if (!w || w.ownerWalletAddress !== session.walletAddress) return null;
+      return w;
+    };
+
+    // ── Unified agent registry (PR3) ───────────────────────────
+    // One owner-scoped view of the session owner's agents:
+    //   identity  pairing-store agent ids for this owner (a durable record,
+    //             never a browser-supplied id)
+    //   registry  resolveAgentOwner (CIS-8004 agent_of) when wired
+    //   verify    verifyAgentIdentity (registry record + card + hash)
+    //   wallet    agent_wallets for THIS owner (owner+agent keyed, never a
+    //             singleton)
+    //   funding   wallet record's authoritative fundingStatus
+    // Status channels stay separate (see agentStatus.ts); runtime is never
+    // claimed. Public registry discovery is a different surface
+    // (/api/discovery/*, /api/services) and never appears here.
+    const AGENT_ID_MAX = 64;
+    const agentAggregation = async (agentIdHint: string | null, res: ServerResponse): Promise<void> => {
+      const session = requireBearerSession(req, res);
+      if (!session) return;
+      if (!wallets) {
+        json(res, 503, { ok: false, error: 'wallet_store_unavailable' });
+        return;
+      }
+      if (agentIdHint !== null && agentIdHint !== '' && !/^\d+$/.test(agentIdHint)) {
+        json(res, 400, { ok: false, error: 'invalid_agentId' });
+        return;
+      }
+      const ownerWalletAddress = session.walletAddress;
+      const ownerWallets = wallets.listByOwner(ownerWalletAddress);
+      const pairedAgentIds = store
+        .listPairings()
+        .filter((p) => p.walletAddress === ownerWalletAddress && p.state === 'paired')
+        .map((p) => String(p.agentId));
+      const agentIds = [...new Set([...ownerWallets.map((w) => String(w.agentId)), ...pairedAgentIds])].sort();
+      // The session agent is the selected one when no explicit hint is given:
+      // it is the agent the bearer was issued for, not a configured default.
+      const selected = agentIdHint !== null && agentIdHint !== '' ? agentIdHint : session.agentId;
+      if (agentIdHint !== null && agentIdHint !== '' && !agentIds.includes(agentIdHint)) {
+        // Unknown or another owner's agent: same answer for both, so the
+        // route never confirms another owner's agent exists.
+        json(res, 404, { ok: false, error: 'agent_not_found' });
+        return;
+      }
+      const agents: Array<{ agentId: string; walletId: string | null; selected: boolean; identity: { source: string }; status: AgentStatusView }> = [];
+      for (const agentId of agentIds) {
+        const wallet = ownerWallets.find((w) => String(w.agentId) === agentId) ?? null;
+        let registry: { status: string | null } | null = null;
+        if (deps.resolveAgentOwner) {
+          try {
+            const r = await deps.resolveAgentOwner(agentId, config.network);
+            if (r.ok) registry = { status: r.status };
+          } catch {
+            registry = null; // unreadable registry is 'unknown', never a guess
+          }
+        }
+        let verification: { trusted: boolean; verdict?: 'TRUSTED' | 'REJECTED' | 'INCONCLUSIVE'; reason?: string } | null = null;
+        try {
+          const v = await deps.verifyAgentIdentity(agentId, config.network);
+          verification = { trusted: v.trusted, ...(v.verdict !== undefined ? { verdict: v.verdict } : {}), ...(v.reason !== undefined ? { reason: v.reason } : {}) };
+        } catch {
+          verification = null; // failed verification attempt is 'unknown'
+        }
+        agents.push({
+          agentId,
+          walletId: wallet ? wallet.walletId : null,
+          selected: agentId === selected,
+          identity: { source: 'pairing store (agent id) + agent_wallets (owner keyed) + CIS-8004 agent_of' },
+          status: deriveAgentStatus({
+            registry,
+            verification,
+            wallet: wallet ? { status: wallet.status, fundingStatus: wallet.fundingStatus } : null,
+          }),
+        });
+      }
+      json(res, 200, {
+        ok: true,
+        network: config.network,
+        ownerWalletAddress,
+        selectedAgentId: selected,
+        agents,
+        sources: {
+          identity: 'pairing store + agent_wallets + CIS-8004 agent_of',
+          session: 'bearer session (owner = session.walletAddress, agent = session.agentId)',
+          funding: 'agent_wallets funding_status (authoritative record flag)',
+          runtime: 'none in this release (no heartbeat)',
+        },
+      });
+    };
+
+    if (method === 'GET' && url === '/api/agents') {
+      const hint = new URL(req.url ?? '/', 'http://x').searchParams.get('agentId');
+      await agentAggregation(hint, res);
+      return;
+    }
+
+    // Owner-scoped recent activity across the sources that can be attributed
+    // to this owner: permission/payment log (PermissionManager.activity),
+    // wallet events (agent_wallets), and pairing audit events. Each row keeps
+    // its source id; the same (kind, at, agentId, detail) from two sources is
+    // collapsed once. Payment lifecycle rows are labelled by state: reserved
+    // or prepared is NOT settled.
+    if (method === 'GET' && url === '/api/activity/recent') {
+      const session = requireBearerSession(req, res);
+      if (!session) return;
+      if (!perms) {
+        json(res, 503, { ok: false, error: 'permission_store_unavailable' });
+        return;
+      }
+      const q = new URL(req.url ?? '/', 'http://x').searchParams;
+      const ownerHint = q.get('wallet');
+      if (ownerHint !== null && ownerHint !== '' && ownerHint !== session.walletAddress) {
+        json(res, 403, { ok: false, error: 'owner_mismatch' });
+        return;
+      }
+      const agentHint = q.get('agentId');
+      if (agentHint !== null && agentHint !== '' && agentHint !== session.agentId) {
+        json(res, 403, { ok: false, error: 'agent_mismatch' });
+        return;
+      }
+      const limitRaw = Number(q.get('limit') ?? '50');
+      const limit = Number.isSafeInteger(limitRaw) && limitRaw > 0 && limitRaw <= 200 ? limitRaw : 50;
+      const owner = session.walletAddress;
+      const rows: Array<{ at: number; category: string; kind: string; agentId: string; source: string; sourceId: string; detail: string; settled: boolean | null }> = [];
+      // 1. Permission/payment activity log (already owner-filterable).
+      const PAYMENT_KINDS = new Set(['payment_reserved', 'payment_released', 'payment_retained', 'payment_finalized', 'payment_reconciled', 'reservation_expired', 'payment_denied']);
+      for (const e of perms.activity(200)) {
+        if (e.walletAddress !== owner) continue;
+        const payment = PAYMENT_KINDS.has(e.kind);
+        rows.push({
+          at: e.at,
+          category: payment ? 'payment' : e.kind.startsWith('approval_') ? 'approval' : 'administrative',
+          kind: e.kind,
+          agentId: String(e.agentId),
+          source: 'permission-log',
+          sourceId: `${e.kind}:${e.at}:${e.agentId}:${e.detail}`,
+          detail: e.detail,
+          // Only an explicit finalization is settled; reserved/prepared is not.
+          settled: payment ? e.kind === 'payment_finalized' : null,
+        });
+      }
+      // 2. Wallet events for this owner's wallets.
+      if (wallets) {
+        for (const w of wallets.listByOwner(owner)) {
+          for (const ev of wallets.events(w.walletId, 100)) {
+            if (ev.ownerWalletAddress !== owner) continue;
+            rows.push({
+              at: ev.at,
+              category: 'wallet',
+              kind: ev.event,
+              agentId: String(ev.agentId),
+              source: 'wallet-events',
+              sourceId: `${ev.walletId}:${ev.event}:${ev.at}`,
+              detail: ev.detail,
+              settled: null,
+            });
+          }
+        }
+      }
+      // 3. Pairing audit events for this owner.
+      for (const p of store.listPairings()) {
+        if (p.walletAddress !== owner) continue;
+        for (const ev of store.audit().filter((a) => a.pairingId === p.id)) {
+          rows.push({
+            at: Math.floor(ev.at / 1000),
+            category: 'administrative',
+            kind: `pairing_${ev.action}`,
+            agentId: String(p.agentId),
+            source: 'pairing-audit',
+            sourceId: `pairing:${ev.pairingId}:${ev.action}:${ev.at}`,
+            detail: `pairing ${ev.action}`,
+            settled: null,
+          });
+        }
+      }
+      // Deduplicate: the same logical event seen through two sources.
+      const seen = new Set<string>();
+      const deduped = rows
+        .sort((a, b) => b.at - a.at)
+        .filter((r) => {
+          const k = `${r.kind}|${r.at}|${r.agentId}|${r.detail}`;
+          if (seen.has(k)) return false;
+          seen.add(k);
+          return true;
+        })
+        .slice(0, limit);
+      json(res, 200, {
+        ok: true,
+        network: config.network,
+        ownerWalletAddress: owner,
+        events: deduped,
+        sources: ['permission-log', 'wallet-events', 'pairing-audit'],
+        limitations: [
+          'permission-log rows are the in-process activity journal; older rows are not replayed from a separate table',
+          'payment rows: only payment_finalized is settled; reserved/prepared/released rows are not settlement',
+        ],
+      });
+      return;
+    }
+
     if (method === 'GET' && url === '/api/wallets') {
       if (!wallets) {
         json(res, 503, { ok: false, error: 'wallet_store_unavailable' });
@@ -1890,6 +2666,42 @@ function accountBalanceMicroCcd(info: AccountInfo): string | null {
     return null;
   };
   return unwrap(amount);
+}
+
+/**
+ * Read the payment routing out of a live x402 challenge body, or null
+ * when the shape is unreadable. A null here is reported as
+ * `requirement_unreadable`, never patched up with a configured
+ * address: the requirement is the live source of payTo / amount /
+ * feePayer, and an unreadable one carries no routing fact at all.
+ */
+function readPaymentRequirement(challenge: unknown): { payTo: string; amountMicroCcd: string; feePayer: string | null } | null {
+  if (!challenge || typeof challenge !== 'object') return null;
+  const accepts = (challenge as Record<string, unknown>)['accepts'];
+  if (!Array.isArray(accepts) || accepts.length === 0) return null;
+  const first = accepts[0];
+  if (!first || typeof first !== 'object') return null;
+  const entry = first as Record<string, unknown>;
+  const payTo = entry['payTo'];
+  const amount = entry['amount'];
+  if (typeof payTo !== 'string' || payTo.length === 0) return null;
+  if (typeof amount !== 'string' || !/^\d+$/.test(amount)) return null;
+  const extra = entry['extra'];
+  const feePayer = extra && typeof extra === 'object' ? (extra as Record<string, unknown>)['feePayer'] : null;
+  return { payTo, amountMicroCcd: amount, feePayer: typeof feePayer === 'string' ? feePayer : null };
+}
+
+/** Serialise an owner-authorization record for the wire: no challenge id, no internals. */
+function serialiseOwnerAuthorization(r: OwnerAuthorizationRow) {
+  return {
+    walletAddress: r.walletAddress,
+    agentId: r.agentId,
+    network: r.network,
+    state: r.state,
+    authorizedAt: r.authorizedAt,
+    expiresAt: r.expiresAt,
+    scope: r.scope,
+  };
 }
 
 /** Serialise a wallet record for the wire: BigInt → decimal string. */

@@ -88,11 +88,12 @@
  *                                loopback http://127.0.0.1:<port> and
  *                                http://localhost:<port>.
  *   AGENTTRUST_OWNER_PRIMARY_ACCOUNT
- *                                default OWNER_PRIMARY_WALLET (3o2g…) — the
- *                                owner primary account shown by the page.
+ *                                the owner primary account shown by the page.
  *                                Display/role value only; authorization
  *                                always uses the pairing record's wallet
- *                                address.
+ *                                address. When unset, /api/config reports
+ *                                no owner (null, fail closed) instead of
+ *                                a static default.
  *   AGENTTRUST_VAULT_DIR         default <repo>/agent-vault — the encrypted
  *                                key vault root (0700). Never a shared or
  *                                world-readable directory.
@@ -133,11 +134,11 @@ import { extname, join, normalize } from 'node:path';
 import { TESTNET } from '../src/core/types.js';
 import { createPersistentStores, resolveStateDbPath } from '../src/pairing/persistentStores.js';
 import { TESTNET_GENESIS_HASH, WalletSession } from '../src/pairing/walletSession.js';
-import { createAgentIdentityVerifier } from '../src/pairing/agentTrust.js';
+import { createAgentIdentityVerifier, resolveRegistryOwner } from '../src/pairing/agentTrust.js';
 import { AgenticWalletManager, resolveSponsorReadiness, type SponsorReadinessState } from '../src/pairing/agenticWallet.js';
 import { WalletStore } from '../src/pairing/walletStore.js';
 import { VaultKeyStore } from '../src/pairing/embeddedVault.js';
-import { OWNER_PRIMARY_WALLET, assertAgreedPayTo } from '../src/core/walletRoles.js';
+import { assertAgreedPayTo, ownerAccountForAgent } from '../src/core/walletRoles.js';
 import { resolveMaxSinglePaymentMicroCcd } from '../src/payments/paymentLimits.js';
 import { WalletSkills } from '../src/pairing/walletSkills.js';
 import { createWalletPaymentExecutor } from '../src/pairing/walletPaymentPipeline.js';
@@ -160,6 +161,7 @@ import { GrpcAccountInfoProvider } from '../services/facilitator/src/grpcAccount
 import { ConcordiumGRPCNodeClient } from '@concordium/web-sdk/nodejs';
 import { credentials } from '@grpc/grpc-js';
 import { AgentRegistryMcp } from '../src/registry/mcpClient.js';
+import { fetchCardBytes } from '../src/verify/crossAgent.js';
 import { isLoopbackHost, isLoopbackPeerAddress } from '../services/facilitator/src/loopback.js';
 
 const HOST = process.env.AGENTTRUST_PAIRING_HOST ?? '127.0.0.1';
@@ -252,7 +254,15 @@ async function main(): Promise<void> {
   // either unless the vault is unlocked again — signing stays
   // blocked until then.
   const stateDbPath = resolveStateDbPath(join(STATIC_ROOT, '..'));
-  const stores = createPersistentStores(join(STATIC_ROOT, '..'));
+  // Owner-authorization gate default: the operator-supplied env value,
+  // else the default agent's owner from the per-token table. The old
+  // fallback named the operator grantor, which owns #1500 — not the
+  // default agent — so a fresh #1004 grant by its owner was refused
+  // whenever the env var was unset.
+  const configuredOwnerAuth = (process.env.AGENTTRUST_OWNER_PRIMARY_ACCOUNT ?? '').trim();
+  const stores = createPersistentStores(join(STATIC_ROOT, '..'), {
+    ownerAuthorizationAllowedOwner: configuredOwnerAuth !== '' ? configuredOwnerAuth : (ownerAccountForAgent(DEFAULT_AGENT_ID) ?? undefined),
+  });
   const store = stores.store;
   // Durable A2A task store on the SAME state DB file the standalone A2A
   // server writes to (WAL + busy_timeout, mirroring the pairing stores):
@@ -476,23 +486,53 @@ async function main(): Promise<void> {
   );
 
   const registry = new AgentRegistryMcp(REGISTRY_URL, NETWORK === TESTNET.caip2 ? 'testnet' : 'mainnet');
-  const verifyAgentIdentity = createAgentIdentityVerifier({
-    discoverAgent: async (_network, tokenId) => {
-      const record = await registry.callToolRaw<Record<string, unknown>>('agent_of', { token_id: tokenId });
-      return { agents: [record] };
-    },
-  });
+  // One registry read path for both the pairing verifier and the
+  // discovery endpoint: the same `agent_of` record answers both, so
+  // the two can never disagree about who owns the configured agent.
+  const discoverAgent = async (_network: string, tokenId: number): Promise<unknown> => {
+    const record = await registry.callToolRaw<Record<string, unknown>>('agent_of', { token_id: tokenId });
+    return { agents: [record] };
+  };
+  const verifyAgentIdentity = createAgentIdentityVerifier({ discoverAgent });
+
+  // The configured owner for the default agent: the operator-supplied
+  // env value, or nothing — never a static default. An empty value
+  // reports null in /api/config (fail closed) instead of naming
+  // another account as the owner.
+  const configuredOwner = (process.env.AGENTTRUST_OWNER_PRIMARY_ACCOUNT ?? '').trim();
 
   const handler = createPairingHandler(
     {
       store,
       session,
       sessions: stores.sessions,
-      config: { network: NETWORK, defaultAgentId: DEFAULT_AGENT_ID, host: HOST, port: PORT, genesisHash: TESTNET_GENESIS_HASH, ownerPrimaryAccount: (process.env.AGENTTRUST_OWNER_PRIMARY_ACCOUNT ?? '').trim() || OWNER_PRIMARY_WALLET },
+      config: { network: NETWORK, defaultAgentId: DEFAULT_AGENT_ID, host: HOST, port: PORT, genesisHash: TESTNET_GENESIS_HASH, ownerPrimaryAccount: configuredOwner || undefined, provisioningAuthorizer: configuredOwner || undefined },
       getAccountInfo: (address) => accountProvider.getAccountInfo(address, NETWORK),
       getChainParameters: () => chainParametersClient.getBlockChainParameters(),
       verifyAgentIdentity,
+      resolveAgentOwner: (agentId, network) => resolveRegistryOwner(discoverAgent, agentId, network),
+      // Registered card fetch for GET /api/agent/card: the pinned
+      // transport only (no loopback/private hosts, size-capped,
+      // timed out). The route only ever passes the URI the registry
+      // names for the token, never a client-supplied URL.
+      fetchRegisteredCard: async (agentUri) => {
+        const fetched = await fetchCardBytes(agentUri, undefined, {});
+        if (!fetched.ok || !fetched.bytes) return { ok: false, reason: fetched.error ?? `card_http_${fetched.status}` };
+        return { ok: true, rawText: new TextDecoder().decode(fetched.bytes) };
+      },
+      // Per-agent authorizer resolution for GET /api/config?agentId=:
+      // the authorizer for a token is its registry owner, resolved
+      // live from the same `agent_of` record the discovery endpoint
+      // reads. The default agent answers from the configured owner;
+      // any other token resolves here, fail-closed (null) when the
+      // registry cannot name an owner for it.
+      resolveProvisioningAuthorizer: async (agentId) => {
+        if (agentId === DEFAULT_AGENT_ID) return configuredOwner || null;
+        const resolved = await resolveRegistryOwner(discoverAgent, agentId, NETWORK);
+        return resolved.ok ? resolved.ownerAccount : null;
+      },
       permissions,
+      ownerAuthorizations: stores.ownerAuthorizations,
       a2aTasks,
       walletManager,
       vault,

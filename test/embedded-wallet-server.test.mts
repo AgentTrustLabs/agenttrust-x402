@@ -29,7 +29,6 @@ import { PermissionManager } from '../src/pairing/permissions.js';
 import { WalletStore } from '../src/pairing/walletStore.js';
 import { InMemoryWalletKeyStore } from '../src/pairing/walletSigner.js';
 import { VaultKeyStore } from '../src/pairing/embeddedVault.js';
-import { OWNER_PRIMARY_WALLET } from '../src/core/walletRoles.js';
 import { deriveCredentialSigningKey } from '../src/pairing/hdDerivation.js';
 import { AgenticWalletManager, createWalletChallenge } from '../src/pairing/agenticWallet.js';
 import { WalletSession } from '../src/pairing/walletSession.js';
@@ -381,7 +380,7 @@ test('05. the approval page is served', async () => {
   }
 });
 
-test('06. /api/config carries the owner primary account (default + override)', async () => {
+test('06. /api/config carries the owner primary account (null when unconfigured + override)', async () => {
   const { h } = await buildServer();
   try {
     const cfg = await api(h.port, '/api/config');
@@ -389,7 +388,9 @@ test('06. /api/config carries the owner primary account (default + override)', a
     eq(cfg.json.ok, true, 'config ok');
     eq(cfg.json.network, CAIP2, 'network');
     eq(cfg.json.defaultAgentId, '1004', 'default agent id');
-    eq(cfg.json.ownerPrimaryAccount, OWNER_PRIMARY_WALLET, 'owner primary account defaults to the server constant');
+    // No static default: an unconfigured owner is null (fail closed),
+    // never another account reported as the owner.
+    eq(cfg.json.ownerPrimaryAccount, null, 'owner primary account is null when unconfigured');
     // A config override wins over the default.
     const session = new WalletSession();
     const store = new PairingStore({ now: () => NOW_MS });

@@ -150,6 +150,8 @@ const pageSession = new CapabilityFreeSession({
     extractFunctionSource('readinessStateLabel'),
     extractFunctionSource('readinessDetailHtml'),
     extractFunctionSource('confirmedAccountAddress'),
+    extractFunctionSource('fundedEvidence'),
+    extractFunctionSource('noAccountProven'),
     extractFunctionSource('provisioningHtml'),
     extractFunctionSource('recoveryGuaranteeHtml'),
     extractFunctionSource('walletReadinessHtml'),
@@ -163,7 +165,7 @@ const pageSession = new CapabilityFreeSession({
     'liveRowStateBadge', 'liveProofProgress', 'renderLiveProofProgress',
     'formatBlockTimeWib', 'formatLiveTxTime', 'buildLiveTxTableHTML',
     'liveTxTableSignature', 'readinessStateLabel', 'readinessDetailHtml',
-    'confirmedAccountAddress', 'provisioningHtml', 'recoveryGuaranteeHtml',
+    'confirmedAccountAddress', 'fundedEvidence', 'noAccountProven', 'provisioningHtml', 'recoveryGuaranteeHtml',
     'walletReadinessHtml', 'escapeHtml', 'formatMicroCcd', 'ccdscanTxUrl',
   ],
   data: { TESTNET_NETWORK_LABELS, READINESS_MISSING_PLAIN },
@@ -227,9 +229,13 @@ const page = {
   readinessStateLabel: (v: unknown) => pageCallSync('readinessStateLabel', v).value as string,
   readinessDetailHtml: (w: unknown) => pageCallSync('readinessDetailHtml', w).value as string,
   confirmedAccountAddress: (w: unknown) => pageCallSync('confirmedAccountAddress', w).value as string | null,
+  fundedEvidence: (w: unknown) => pageCallSync('fundedEvidence', w).value as boolean,
+  noAccountProven: (w: unknown) => pageCallSync('noAccountProven', w).value as boolean,
   provisioningHtml: (w: unknown) => pageCallSync('provisioningHtml', w).value as string,
   recoveryGuaranteeHtml: (w: unknown) => pageCallSync('recoveryGuaranteeHtml', w).value as string,
-  walletReadinessHtml: (w: unknown) => pageCallSync('walletReadinessHtml', w).value as string,
+  walletReadinessHtml: (w: unknown, gate?: unknown) => gate === undefined
+    ? pageCallSync('walletReadinessHtml', w).value as string
+    : pageCallSync('walletReadinessHtml', w, gate).value as string,
 };
 
 // ── fixtures ─────────────────────────────────────────────────────────────
@@ -780,6 +786,94 @@ test('20. the list signature covers the enriched evidence fields, so new evidenc
   const before = page.liveTxTableSignature([bareListRow()]);
   const after = page.liveTxTableSignature([{ ...bareListRow(), energy: '635', blockHeight: '50970567' }]);
   notOk(before === after, 'evidence change changes the signature');
+});
+
+
+// ── My Agents: live wallet record without provisioning fields ────────────
+
+// The live GET /api/wallets record for agent 1004 (shape observed
+// 2026-12-04): accountAddress + funded + stored balance, and NO
+// provisioning / deploymentStatus / credentialIndex / threshold /
+// paymentReady / paymentReadinessMissing fields at all.
+const SENDER_1004 = '32VsMpTYVive9NbxYWdZw8AE5YYxNbkxmXfqocvUJaU7XdDU2E';
+const walletLive1004 = (over: Record<string, unknown> = {}) => ({
+  walletId: 'w_10d170ca7938666a2fcf26e4',
+  agentId: '1004',
+  ownerWalletAddress: OWNER,
+  network: CAIP2,
+  accountAddress: SENDER_1004,
+  status: 'active',
+  fundingStatus: 'funded',
+  balanceMicroCcd: '18131047160',
+  ...over,
+});
+const panelGateReady = { paymentReady: true, paymentReason: 'ready_expiry_unreported', permissionExpiryUnknown: true };
+const panelGatePaused = { paymentReady: false, paymentReason: 'permission_paused', permissionExpiryUnknown: false };
+
+test('21. live 1004 record: funded address is the confirmed account; provisioning state is not reported', () => {
+  const w = walletLive1004();
+  eq(page.confirmedAccountAddress(w), SENDER_1004, 'funded record address is the confirmed account');
+  ok(page.fundedEvidence(w), 'funded status is funding evidence');
+  notOk(page.noAccountProven(w), 'absent provisioning state proves no absence');
+  ok(page.provisioningHtml(w).includes('not reported'), 'provisioning line says not reported');
+  ok(page.provisioningHtml(w).includes('Nothing is assumed provisioned'), 'nothing assumed provisioned');
+  // Balance-only evidence (no funded status) still confirms.
+  eq(page.confirmedAccountAddress(walletLive1004({ fundingStatus: 'unfunded' })), SENDER_1004, 'positive stored balance alone confirms the address');
+  eq(page.confirmedAccountAddress(walletLive1004({ fundingStatus: 'unfunded', balanceMicroCcd: '0' })), null, 'zero balance with no funded status confirms nothing');
+  eq(page.confirmedAccountAddress(walletLive1004({ fundingStatus: 'unfunded', balanceMicroCcd: undefined })), null, 'no balance with no funded status confirms nothing');
+  eq(page.confirmedAccountAddress(walletLive1004({ accountAddress: null })), null, 'no address confirms nothing');
+});
+
+test('22. absent paymentReady is NOT REPORTED, never NOT PAYMENT READY', () => {
+  const out = page.walletReadinessHtml(walletLive1004());
+  ok(out.includes('<span class="badge-inconclusive">NOT REPORTED</span>'), 'absent verdict reads NOT REPORTED');
+  notOk(out.includes('<span class="badge-inconclusive">NOT PAYMENT READY</span>'), 'no false not-ready badge');
+  ok(out.includes('did not report a payment-readiness verdict'), 'reason names the missing verdict');
+  // A reported false is still a definite NOT PAYMENT READY with reasons.
+  const out2 = page.walletReadinessHtml(walletAConfirmed());
+  ok(out2.includes('<span class="badge-inconclusive">NOT PAYMENT READY</span>'), 'reported false stays not ready');
+});
+
+test('23. card payment gate aligns with the identity panel gate for the same agent', () => {
+  const ready = page.walletReadinessHtml(walletLive1004(), panelGateReady);
+  ok(ready.includes('<span class="badge-live">PAYMENT READY</span>'), 'panel-ready gate shows PAYMENT READY on the card');
+  ok(ready.includes('ready_expiry_unreported'), 'panel reason shown');
+  ok(ready.includes('expiry is enforced at payment time'), 'expiry-unknown note shown');
+  notOk(ready.includes('NOT PAYMENT READY'), 'no contradicting verdict');
+  const paused = page.walletReadinessHtml(walletLive1004(), panelGatePaused);
+  ok(paused.includes('<span class="badge-inconclusive">NOT PAYMENT READY</span>'), 'panel-not-ready gate shows NOT PAYMENT READY');
+  ok(paused.includes('permission_paused'), 'panel reason shown');
+  // The record's own verdict wins over the panel gate when the backend reports one.
+  const backendFalse = page.walletReadinessHtml(walletAConfirmed(), panelGateReady);
+  ok(backendFalse.includes('<span class="badge-inconclusive">NOT PAYMENT READY</span>'), 'reported false wins over a ready panel gate');
+  const backendTrue = page.walletReadinessHtml(walletAConfirmed({ paymentReady: true, paymentReadinessMissing: [] }), panelGatePaused);
+  ok(backendTrue.includes('<span class="badge-live">PAYMENT READY</span>'), 'reported true wins over a not-ready panel gate');
+});
+
+test('24. no-account is proven only by a reported state, never by absent data', () => {
+  ok(page.noAccountProven(walletANotStarted()), 'not_started proves no account');
+  ok(page.noAccountProven(walletAConfirmed({
+    provisioning: { state: 'prepared', accountAddress: null, detail: '' },
+    accountAddress: ADDR_A, deploymentStatus: 'not_deployed',
+  })), 'prepared proves no account');
+  ok(page.noAccountProven(walletLive1004({ fundingStatus: 'unfunded', balanceMicroCcd: '0', deploymentStatus: 'not_deployed' })), 'reported not_deployed proves no account');
+  notOk(page.noAccountProven(walletLive1004()), 'live record proves nothing about absence');
+  notOk(page.noAccountProven(walletAConfirmed({ provisioning: { state: 'submitted', accountAddress: null, detail: '' } })), 'submitted leaves the outcome unknown');
+  notOk(page.noAccountProven(walletAConfirmed({ provisioning: { state: 'failed', accountAddress: null, detail: 'x' } })), 'failed leaves the outcome unknown');
+  notOk(page.noAccountProven(walletAConfirmed()), 'confirmed proves an account, not its absence');
+  notOk(page.noAccountProven(walletLive1004({ deploymentStatus: 'step1_deployed' })), 'deployed status proves an account');
+  notOk(page.noAccountProven(walletLive1004({ deploymentStatus: 'not_deployed' })), 'funding evidence overrides a stale not_deployed');
+  // A prepared build's expected address is still never an account
+  // without funding evidence (existing behavior, kept).
+  eq(page.confirmedAccountAddress(walletAConfirmed({
+    provisioning: { state: 'prepared', accountAddress: null, detail: '' },
+    accountAddress: ADDR_A, deploymentStatus: 'not_deployed',
+  })), null, 'prepared expected address without funding is not an account');
+  // ... but funding evidence confirms the record address even there.
+  eq(page.confirmedAccountAddress(walletAConfirmed({
+    provisioning: { state: 'prepared', accountAddress: null, detail: '' },
+    accountAddress: ADDR_A, deploymentStatus: 'not_deployed', fundingStatus: 'funded',
+  })), ADDR_A, 'funded record address is confirmed even when provisioning says prepared');
 });
 
 // ═══ runner ═════════════════════════════════════════════════════════════

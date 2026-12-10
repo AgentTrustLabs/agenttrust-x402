@@ -12,7 +12,7 @@
  *      the role-only check does not reject, so the agreed-value
  *      comparison is the deciding check.
  *   3. The guard fails closed on an absent/unconfigured recipient
- *      and on a recipient in a wrong role (owner, sponsor, retired).
+ *      and on a recipient in a wrong role (operator grantor, sponsor, retired).
  *   4. The registry-advertised recipient fails the guard, and the
  *      same requirement built with the agreed recipient passes.
  *   5. Launcher level: the pairing server refuses to start on an
@@ -43,7 +43,7 @@ import { join } from 'node:path';
 import { eq, ok, notOk, throws } from './helpers.mjs';
 import {
   PROVIDER_PAY_TO,
-  OWNER_PRIMARY_WALLET,
+  OPERATOR_GRANTOR,
   SPONSOR_FEE_PAYER,
   RETIRED_HISTORICAL_PAY_TO,
   providerPayToProblem,
@@ -96,9 +96,9 @@ test('guard rejects a case-variant of the agreed recipient', () => {
   // fails on the mismatch instead of the role, because it names a
   // different account than the role address.
   eq(
-    agreedPayToProblem(OWNER_PRIMARY_WALLET.replace('g', 'G')),
+    agreedPayToProblem(OPERATOR_GRANTOR.replace('g', 'G')),
     'provider payTo does not match the agreed provider recipient',
-    'case-variant of the owner wallet is not the owner, and not the agreed recipient either',
+    'case-variant of the operator grantor account is not the grantor, and not the agreed recipient either',
   );
 });
 
@@ -146,7 +146,7 @@ test('guard fails closed on an absent or unconfigured recipient', () => {
 });
 
 test('guard fails closed on a recipient in a wrong role, with the role reason', () => {
-  eq(agreedPayToProblem(OWNER_PRIMARY_WALLET), 'provider payTo is the owner primary wallet', 'owner fails');
+  eq(agreedPayToProblem(OPERATOR_GRANTOR), 'provider payTo is the operator grantor', 'operator grantor fails');
   eq(agreedPayToProblem(SPONSOR_FEE_PAYER), 'provider payTo is the sponsor / fee payer', 'sponsor fails');
   eq(
     agreedPayToProblem(RETIRED_HISTORICAL_PAY_TO),
@@ -156,7 +156,7 @@ test('guard fails closed on a recipient in a wrong role, with the role reason', 
   // The role reasons surface verbatim through the agreed check, i.e.
   // the guard wires the existing role validator in rather than
   // re-implementing it.
-  eq(providerPayToProblem(OWNER_PRIMARY_WALLET), agreedPayToProblem(OWNER_PRIMARY_WALLET), 'owner reason is the role reason');
+  eq(providerPayToProblem(OPERATOR_GRANTOR), agreedPayToProblem(OPERATOR_GRANTOR), 'grantor reason is the role reason');
   eq(providerPayToProblem(SPONSOR_FEE_PAYER), agreedPayToProblem(SPONSOR_FEE_PAYER), 'sponsor reason is the role reason');
   eq(
     providerPayToProblem(RETIRED_HISTORICAL_PAY_TO),

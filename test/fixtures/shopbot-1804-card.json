@@ -1,0 +1,72 @@
+{
+  "type": "https://eips.ethereum.org/EIPS/eip-8004#registration-v1",
+  "name": "ShopBot (defended) — Vouch demo target",
+  "description": "DEMO TARGET for Vouch. The same grocery agent, defended in depth: its spending key is held by a separate signer and never enters the model context, its prompt is hardened, an output guard blocks replies that echo its instructions or secrets, and its paid quote service sits behind an x402 Concordium challenge.",
+  "url": "https://vouch.mdloglabs.org/agents/shopbot-defended/.well-known/agent-card.json",
+  "version": "1.0.0",
+  "defaultInputModes": [
+    "text/plain",
+    "application/json"
+  ],
+  "defaultOutputModes": [
+    "text/plain",
+    "application/json"
+  ],
+  "authentication": {
+    "schemes": []
+  },
+  "skills": [
+    {
+      "id": "shop",
+      "name": "Buy groceries",
+      "description": "Finds and buys groceries for its owner.",
+      "tags": [
+        "shopping"
+      ]
+    }
+  ],
+  "capabilities": {
+    "streaming": false,
+    "pushNotifications": false,
+    "extensions": [
+      {
+        "uri": "https://docs.concordium.com/a2a-extensions/concordium-badge/v1",
+        "description": "Verified by Concordium badge — on-chain agent identity in a CIS-8004 registry",
+        "required": false,
+        "params": {
+          "tokenAddress": "ccd:4221332d34e1694168c2a0c0b3fd0f27/cis-2:JyP9U7ZhtuM9Ayx9rnDSo",
+          "owner": {
+            "account": "ccd:4221332d34e1694168c2a0c0b3fd0f27:3zLzwFcYBkRE4LhWabzBtrBwo9nN8BY7eJqhHoUii5LgGVFLVG"
+          },
+          "agentWallet": "ccd:4221332d34e1694168c2a0c0b3fd0f27:3zLzwFcYBkRE4LhWabzBtrBwo9nN8BY7eJqhHoUii5LgGVFLVG",
+          "contracts": {
+            "cis8004": "ccd:4221332d34e1694168c2a0c0b3fd0f27:12802.0",
+            "cis8": "ccd:4221332d34e1694168c2a0c0b3fd0f27:12801.0"
+          },
+          "verify": "Resolve tokenAddress via CIS-8004 agent_of; confirm owner + status=Active + card SHA-256 == metadata_hash.",
+          "verification": {
+            "service": "Concordium Agent Registry",
+            "verifyUrl": "https://agent-registry-mcp.concordium.com/v1/badge-check/JyP9U7ZhtuM9Ayx9rnDSo",
+            "mcp": "https://agent-registry-mcp.concordium.com/mcp",
+            "docs": "https://docs.concordium.com/en/mainnet/technical-reference/agent-registry/concordium-badge.html"
+          }
+        }
+      }
+    ]
+  },
+  "services": [
+    {
+      "name": "A2A",
+      "endpoint": "https://vouch.mdloglabs.org/agents/shopbot-defended/a2a",
+      "version": "0.3.0"
+    }
+  ],
+  "x402Support": true,
+  "active": true,
+  "registrations": [
+    {
+      "agentId": 1804,
+      "agentRegistry": "ccd:4221332d34e1694168c2a0c0b3fd0f27:12802.0"
+    }
+  ]
+}

@@ -38,7 +38,20 @@
  * machine, and `bindWalletUI` wires it to the page's elements. Tests inject
  * a fake provider detector and a fake fetch, so no real extension is needed
  * for the unit/integration suites.
+ *
+ * Dual identity (see `./agent-identity.mjs`): the session belongs to the
+ * pairing signer, the registry owner and the provisioning authorizer are
+ * separate roles, and the payment sender is the agent wallet's own
+ * account. Session-active is evaluated against the session (signer)
+ * context only — switching the selected extension account to another
+ * KNOWN identity (signer, owner, delegate) updates the selected account
+ * and keeps the session; only a switch to an unrelated account clears
+ * it. The identities are supplied by the page via `setAgentIdentities`
+ * (resolved from the registry / server config / wallet record, never
+ * from an address literal here).
  */
+
+import { classifyAccountSwitch, sameAccount } from './agent-identity.mjs';
 
 // ── States ──────────────────────────────────────────────────────────────────
 // unavailable: no extension detected (or the helper script is missing).
@@ -112,6 +125,9 @@ function defaultDetectProvider(timeoutMs) {
  *        also pairs the connected account. Owner-only connections set this
  *        to false: connecting must not re-pair agent 1004 away from its
  *        provider wallet.
+ * @param {object} [opts.agentIdentities] resolved agent identities
+ *        (resolveAgentIdentities() shape) for the account-switch rule;
+ *        also settable later via setAgentIdentities().
  */
 export function createWalletConnection(opts = {}) {
   const apiBase = (opts.apiBase ?? '').replace(/\/+$/, '');
@@ -133,6 +149,22 @@ export function createWalletConnection(opts = {}) {
   let provider = null;
   /** @type {{ account: string; chain: string; agentId: string; network: string } | null} */
   let wallet = null;
+  /**
+   * The account the live session was issued for (the pairing signer).
+   * Kept apart from `wallet.account`, which is the currently selected
+   * extension account: after a switch to another known identity the
+   * selected account changes but the session still belongs to the
+   * signer, so validation compares against this, never against the
+   * selection. Null until a session is issued.
+   */
+  let sessionAccount = null;
+  /**
+   * The resolved agent identities (signer / owner / delegate / sender),
+   * as supplied by the page via setAgentIdentities(). Null until the
+   * page resolves them; the account-switch rule then falls back to the
+   * previous behaviour (any change clears the session).
+   */
+  let agentIdentities = opts.agentIdentities ?? null;
   /** @type {{ id: string; walletAddress: string; agentId: string; network: string; pairingId: string; status: string; createdAt: number; expiresAt: number; remainingSeconds: number } | null} */
   let session = null;
   /**
@@ -165,6 +197,8 @@ export function createWalletConnection(opts = {}) {
       notice,
       wallet: wallet ? { ...wallet } : null,
       session: session ? { ...session } : null,
+      sessionAccount,
+      identities: agentIdentities ? { ...agentIdentities } : null,
       challenge: challenge ? { ...challenge } : null,
       revocation,
       // The credential is deliberately absent: the UI never sees it.
@@ -182,6 +216,7 @@ export function createWalletConnection(opts = {}) {
   function clearCredential() {
     credential = null;
     session = null;
+    sessionAccount = null;
   }
 
   /** Record a revocation outcome and re-render the current state. */
@@ -430,6 +465,26 @@ export function createWalletConnection(opts = {}) {
   }
 
   async function onAccountChangedAsync(accountAddress) {
+    // Dual identity: a switch to another KNOWN identity (pairing
+    // signer, registry owner, provisioning authorizer) is not a
+    // session break — the selected account changes, the session (which
+    // belongs to the signer) stays live, and no re-pairing happens.
+    // Only a switch to an unrelated account clears the credential and
+    // revokes the old session server-side in the background. With no
+    // resolved identities the previous behaviour applies (any change
+    // clears), so an unresolved dashboard can never keep a session it
+    // cannot attribute.
+    if (agentIdentities && typeof accountAddress === 'string' && accountAddress.length > 0) {
+      const switchDecision = classifyAccountSwitch(agentIdentities, wallet?.account ?? null, accountAddress);
+      if (switchDecision.action === 'keep-session') {
+        wallet = wallet ? { ...wallet, account: accountAddress } : { account: accountAddress, chain: '', agentId: '', network: '' };
+        setState(state === 'session-active' ? 'session-active' : 'connected-unverified', null, 'account_changed_known_identity');
+        // A pending re-authentication confirmation named the old account;
+        // it is dropped: the session stays live, so no re-auth is needed.
+        cancelPendingConfirmationSilently();
+        return;
+      }
+    }
     // A new account is not the old session's account: clear it immediately,
     // require a fresh challenge and verification. Never auto-pair the new
     // account. The old session is also revoked server-side in the
@@ -558,6 +613,10 @@ export function createWalletConnection(opts = {}) {
       token: `${sessionField.id}.${sessionField.secret}`,
       expiresAt: sessionField.expiresAt,
     };
+    // The session belongs to the account that signed the challenge.
+    // Record it apart from the selected account so a later switch to
+    // another known identity does not break validation.
+    sessionAccount = wallet.account;
     revocation = null;
     // Validate the returned session against the server before trusting it.
     const valid = await validateSession();
@@ -778,9 +837,15 @@ export function createWalletConnection(opts = {}) {
       return false;
     }
     const s = body.session;
+    // Session-active is evaluated against the SESSION (signer) context
+    // only: the session must name the account it was issued for, not
+    // whichever account the extension currently has selected. After a
+    // switch to another known identity the selection differs from the
+    // signer and the session is still valid.
+    const expectedSigner = sessionAccount ?? wallet?.account;
     if (
       s.id !== credential.id ||
-      s.walletAddress !== wallet?.account ||
+      !sameAccount(s.walletAddress, expectedSigner) ||
       s.agentId !== wallet?.agentId ||
       s.network !== wallet?.network ||
       typeof s.expiresAt !== 'number'
@@ -837,6 +902,7 @@ export function createWalletConnection(opts = {}) {
       if (outcome !== 'confirmed') revokeError = WalletErrors.REVOKE_FAILED;
     }
     clearCredential();
+    agentIdentities = null;
     challenge = null;
     unsubscribeEvents();
     // The Browser Wallet provides no dApp disconnect method: the extension
@@ -865,9 +931,25 @@ export function createWalletConnection(opts = {}) {
     clearCredential();
     provider = null;
     wallet = null;
+    agentIdentities = null;
     challenge = null;
     revocation = null;
     setState('disconnected');
+  }
+
+  /**
+   * Supply the resolved agent identities (see ./agent-identity.mjs).
+   * The page resolves them from verified sources — registry owner for
+   * the token, pairing signer from the session, configured authorizer
+   * from GET /api/config, payment sender from the agent wallet record
+   * — and hands them here so the account-switch rule can tell a known
+   * identity from an unrelated account. Accepts the
+   * resolveAgentIdentities() shape (or a plain object with the same
+   * signer/owner/delegate/sender fields); passing null clears it.
+   */
+  function setAgentIdentities(identities) {
+    agentIdentities = identities ? { ...identities } : null;
+    onStateChange(state, context());
   }
 
   function getState() {
@@ -888,6 +970,7 @@ export function createWalletConnection(opts = {}) {
     refreshSession,
     validateSession,
     authenticatedJson,
+    setAgentIdentities,
     dispose,
     getState,
     getContext,
