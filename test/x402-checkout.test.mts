@@ -145,6 +145,23 @@ async function api(port: number, path: string, body?: unknown, bearer?: string):
   return { status: res.status, json };
 }
 
+let checkoutPolicySeq = 0;
+class CheckoutPolicyDouble {
+  decideCalls: Array<Record<string, unknown>> = [];
+  isAvailable() { return true; }
+  decide(req: Record<string, unknown>): Record<string, unknown> {
+    this.decideCalls.push(req);
+    checkoutPolicySeq += 1;
+    return {
+      decisionId: `dec_test_${checkoutPolicySeq}`, result: 'ALLOW', policyId: null,
+      policyVersion: null, agentId: req.agentId as string, runtimeId: (req.runtimeId as string) ?? null,
+      action: req.action as string, resource: req.resource as string, network: req.network as string,
+      amountMicroCcd: (req.amountMicroCcd as string) ?? null, recipient: (req.recipient as string) ?? null,
+      reasonCode: 'allowed', approvalId: null, decidedAt: 1700000000, digest: 'dd'.repeat(32),
+    };
+  }
+}
+
 async function buildStack(opts: StackOptions = {}) {
   const clock = { ms: NOW_MS };
   const now = () => clock.ms;
@@ -272,6 +289,7 @@ async function buildStack(opts: StackOptions = {}) {
     store: pairing,
     allowedOrigins: [ORIGIN],
     now,
+    policy: new CheckoutPolicyDouble() as never,
     // A prepared checkout's signing must exclude the capacity that
     // checkout already reserved, or a daily limit below twice the
     // amount would make the signing fail its own capacity re-check.

@@ -83,8 +83,21 @@ async function provision(manager: AgenticWalletManager, opts: { owner?: string; 
 function managerWith(memory = true, pairing?: PairingStore, permissions?: PermissionManager) {
   const store = new WalletStore({ path: ':memory:' });
   const keyStore = new InMemoryWalletKeyStore();
-  const mgr = new AgenticWalletManager({ store, keyStore, permissions, pairingStore: pairing, now: () => 1_000_000_000_000 });
-  return { store, keyStore, mgr };
+  const perms = permissions ?? new PermissionManager({ now: () => 1_000_000_000_000 });
+  const mgr = new AgenticWalletManager({ store, keyStore, permissions: perms, pairingStore: pairing, now: () => 1_000_000_000_000 });
+  return { store, keyStore, mgr, permissions: perms };
+}
+
+async function grantUnlimited(permissions: PermissionManager, pairingId: string) {
+  const challenge = permissions.issueChallenge({ walletAddress: SENDER, agentId: 'agent-1', network: CAIP2, action: 'grant' });
+  const { signer, accountInfo } = makeTestKey();
+  const signature = await signMessage(AccountAddress.fromBase58(SENDER), challenge.message, signer as never);
+  const g = await permissions.grantPermission({
+    walletAddress: SENDER, agentId: 'agent-1', network: CAIP2, pairingId,
+    limits: { perTxMicroCcd: null, dailyMicroCcd: null, periodMicroCcd: null, periodSeconds: null },
+    recipientAllowlist: null, policy: 'bounded_auto', challenge, signature, accountInfo: accountInfo as never,
+  });
+  eq(g.ok, true, 'granted');
 }
 
 // ── 1. provisioning + identity ──────────────────────────────────────────────
@@ -236,10 +249,11 @@ test('08. funding status distinguishes local provisioning from on-chain existenc
 test('09. signing is bound to wallet, agent, owner, and network', async () => {
   const pairing = pairedStore();
   await seedPairing(pairing, SENDER, 'agent-1');
-  const { mgr } = managerWith(true, pairing);
+  const { mgr, permissions } = managerWith(true, pairing);
   const p = await provision(mgr, { agent: 'agent-1' });
+  await grantUnlimited(permissions, (p as any).wallet.walletId);
   const digest = new Uint8Array([1, 2, 3, 4]);
-  const good = mgr.signDigest({ walletId: (p as any).wallet.walletId, agentId: 'agent-1', ownerWalletAddress: SENDER, network: CAIP2, digest, params: {} });
+  const good = mgr.signDigest({ walletId: (p as any).wallet.walletId, agentId: 'agent-1', ownerWalletAddress: SENDER, network: CAIP2, digest, params: { recipient: RECIPIENT, amountMicroCcd: '1' } });
   eq(good.ok, true, 'good sign');
   const wrongAgent = mgr.signDigest({ walletId: (p as any).wallet.walletId, agentId: 'agent-2', ownerWalletAddress: SENDER, network: CAIP2, digest, params: {} });
   eq(wrongAgent.ok, false, 'wrong agent');
@@ -258,14 +272,15 @@ test('09. signing is bound to wallet, agent, owner, and network', async () => {
 test('10. paused and revoked wallets cannot sign', async () => {
   const pairing = pairedStore();
   await seedPairing(pairing, SENDER, 'agent-1');
-  const { mgr } = managerWith(true, pairing);
+  const { mgr, permissions } = managerWith(true, pairing);
   const p = await provision(mgr, { agent: 'agent-1' });
+  await grantUnlimited(permissions, (p as any).wallet.walletId);
   mgr.pause((p as any).wallet.walletId);
   const paused = mgr.signDigest({ walletId: (p as any).wallet.walletId, agentId: 'agent-1', ownerWalletAddress: SENDER, network: CAIP2, digest: new Uint8Array([1]), params: {} });
   eq(paused.ok, false, 'paused');
   eq((paused as { reason: string }).reason, 'wallet_paused', 'reason');
   mgr.resume((p as any).wallet.walletId);
-  eq(mgr.signDigest({ walletId: (p as any).wallet.walletId, agentId: 'agent-1', ownerWalletAddress: SENDER, network: CAIP2, digest: new Uint8Array([1]), params: {} }).ok, true, 'resumed can sign');
+  eq(mgr.signDigest({ walletId: (p as any).wallet.walletId, agentId: 'agent-1', ownerWalletAddress: SENDER, network: CAIP2, digest: new Uint8Array([1]), params: { recipient: RECIPIENT, amountMicroCcd: '1' } }).ok, true, 'resumed can sign');
   mgr.revoke((p as any).wallet.walletId);
   const revoked = mgr.signDigest({ walletId: (p as any).wallet.walletId, agentId: 'agent-1', ownerWalletAddress: SENDER, network: CAIP2, digest: new Uint8Array([1]), params: {} });
   eq(revoked.ok, false, 'revoked');
@@ -275,10 +290,11 @@ test('10. paused and revoked wallets cannot sign', async () => {
 test('11. signature verifies against the wallet public key; no private key leaks', async () => {
   const pairing = pairedStore();
   await seedPairing(pairing, SENDER, 'agent-1');
-  const { mgr, keyStore } = managerWith(true, pairing);
+  const { mgr, keyStore, permissions } = managerWith(true, pairing);
   const p = await provision(mgr, { agent: 'agent-1' });
+  await grantUnlimited(permissions, (p as any).wallet.walletId);
   const digest = new Uint8Array([9, 8, 7]);
-  const sig = mgr.signDigest({ walletId: (p as any).wallet.walletId, agentId: 'agent-1', ownerWalletAddress: SENDER, network: CAIP2, digest, params: {} });
+  const sig = mgr.signDigest({ walletId: (p as any).wallet.walletId, agentId: 'agent-1', ownerWalletAddress: SENDER, network: CAIP2, digest, params: { recipient: RECIPIENT, amountMicroCcd: '1' } });
   eq(sig.ok, true, 'signed');
   const sigHex = (sig as { signature: { 0: { 0: string } } }).signature[0][0];
   const pubDer = Buffer.concat([Buffer.from('302a300506032b6570032100', 'hex'), Buffer.from((p as any).wallet.signingPublicKeyHex, 'hex')]);
@@ -476,11 +492,12 @@ function vaultManager() {
   const root = mkdtempSync(join(tmpdir(), 'vault-mgr-test-'));
   const vault = new VaultKeyStore(root);
   const pairing = pairedStore();
+  const permissions = new PermissionManager({ now: () => 1_000_000_000_000 });
   const mgr = new AgenticWalletManager({
     store: new WalletStore({ path: ':memory:' }), keyStore: vault,
-    pairingStore: pairing, permissions: new PermissionManager({ now: () => 1_000_000_000_000 }), now: () => 1_000_000_000_000,
+    pairingStore: pairing, permissions, now: () => 1_000_000_000_000,
   });
-  return { root, vault, pairing, mgr };
+  return { root, vault, pairing, mgr, permissions };
 }
 
 const VAULT_PASS = Buffer.from('vault-test-passphrase');
@@ -494,19 +511,20 @@ async function provisionVaultWallet(mgr: AgenticWalletManager, vault: VaultKeySt
 }
 
 test('20. signing while locked reports vault_locked, not signing_identity_missing', async () => {
-  const { root, vault, pairing, mgr } = vaultManager();
+  const { root, vault, pairing, mgr, permissions } = vaultManager();
   try {
     await seedPairing(pairing, SENDER, 'agent-1');
     vault.unlock(VAULT_PASS);
     const walletId = await provisionVaultWallet(mgr, vault, 'agent-1', 0);
+    await grantUnlimited(permissions, walletId);
     vault.lock();
-    const locked = mgr.signDigest({ walletId, agentId: 'agent-1', ownerWalletAddress: SENDER, network: CAIP2, digest: new Uint8Array([1, 2, 3]), params: {} });
+    const locked = mgr.signDigest({ walletId, agentId: 'agent-1', ownerWalletAddress: SENDER, network: CAIP2, digest: new Uint8Array([1, 2, 3]), params: { recipient: RECIPIENT, amountMicroCcd: '1' } });
     eq(locked.ok, false, 'locked sign fails closed');
     eq((locked as { reason: string }).reason, 'vault_locked', 'locked sign reports vault_locked');
     // Control: a genuinely absent key still reports signing_identity_missing.
     vault.unlock(VAULT_PASS);
     vault.remove(walletId);
-    const absent = mgr.signDigest({ walletId, agentId: 'agent-1', ownerWalletAddress: SENDER, network: CAIP2, digest: new Uint8Array([1, 2, 3]), params: {} });
+    const absent = mgr.signDigest({ walletId, agentId: 'agent-1', ownerWalletAddress: SENDER, network: CAIP2, digest: new Uint8Array([1, 2, 3]), params: { recipient: RECIPIENT, amountMicroCcd: '1' } });
     eq(absent.ok, false, 'absent key fails closed');
     eq((absent as { reason: string }).reason, 'signing_identity_missing', 'absent key still reports signing_identity_missing');
   } finally {

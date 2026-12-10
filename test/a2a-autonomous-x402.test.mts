@@ -66,6 +66,7 @@ import type { ChainTransferSummary, ChainVerifier } from '../src/x402/provider.j
 import { buildAgentTrustAgentCard, a2aAgentBasePath } from '../src/a2a/agentCard.js';
 import { A2ATaskStore } from '../src/a2a/taskStore.js';
 import { A2AServer } from '../src/a2a/server.js';
+import { PolicyEngine, InMemoryPolicyBackend } from '../src/pairing/policyEngine.js';
 import { createA2AClient, sendTaskWithPayment } from '../src/a2a/client.js';
 import { createAgentTrustPaymentExecutor, a2aPaymentDigest, type A2APaymentExecutor } from '../src/a2a/payment.js';
 import {
@@ -305,6 +306,21 @@ interface BuildWorldOpts {
  * 'ready' (test facilitator ready by construction), 'unavailable', or
  * 'none' (no provider at all).
  */
+function paymentPolicy(): PolicyEngine {
+  const e = new PolicyEngine({ backend: new InMemoryPolicyBackend(), now: () => Date.now() });
+  for (const agentId of [PROVIDER_AGENT_ID, AGENT_A_ID, AGENT_B_ID, AGENT_C_ID, AGENT_D_ID]) {
+    const doc = {
+      schema: 'agenttrust.policy/1', policyId: 'pol.pay.reverse.' + agentId, version: '1.0.0',
+      owner: OWNER, agentId, action: 'payment.authorize', resource: 'reverse_text',
+      requiredCapabilities: [], requiredPermissions: [], network: CAIP2, spending: null,
+      approval: 'never', validFrom: null, validUntil: null, status: 'active', effect: 'allow',
+      createdAt: 1_700_000_000, updatedAt: 1_700_000_000, audit: { createdBy: OWNER, reason: 'test' },
+    };
+    ok(e.define(doc, { owner: OWNER }).ok, 'payment policy defined for ' + agentId);
+  }
+  return e;
+}
+
 async function buildWorld(opts: BuildWorldOpts = {}): Promise<World> {
   const dir = mkdtempSync(join(tmpdir(), 'a2a-autonomous-'));
   const stateDbPath = join(dir, 'state.db');
@@ -368,7 +384,8 @@ async function buildWorld(opts: BuildWorldOpts = {}): Promise<World> {
   const port = agentWalletsPort(mgr);
   const factory = createAgentPaymentPayloadFactory({ wallets: port, getNextNonce, now });
   const facilitator = new TestFacilitator();
-  const executor = createAgentTrustPaymentExecutor({ permissions, facilitator, createPaymentPayload: factory });
+  const policy = paymentPolicy();
+  const executor = createAgentTrustPaymentExecutor({ permissions, facilitator, createPaymentPayload: factory, authorize: (a: { agentId: string; ownerWalletAddress: string; network: string; payTo: string; amountMicroCcd: string; resourceUrl: string }) => { const d = policy.decide({ agentId: a.agentId, owner: a.ownerWalletAddress, action: 'payment.authorize', resource: 'reverse_text', network: a.network, amountMicroCcd: a.amountMicroCcd, recipient: a.payTo }); return d.result === 'ALLOW' ? { ok: true as const } : { ok: false as const, reason: 'policy_' + d.result.toLowerCase() + ':' + d.reasonCode }; } });
 
   return {
     dir,
@@ -417,6 +434,8 @@ async function buildServerWorld(chainVerifier: ConfigurableChainVerifier | null)
     feePayer: FEE_PAYER,
     network: CAIP2,
     ...(chainVerifier ? { chainVerifier } : {}),
+    policy: paymentPolicy() as never,
+    policyOwner: OWNER,
   });
   httpServer.on('request', server.requestListener);
   return {
