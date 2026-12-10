@@ -11226,6 +11226,29 @@
     // Activity here — the full wallet card lives on the Wallet page
     // and in the per-agent detail view. `notes` carries the honest
     // no-account / revoked / recovery lines from the list loader.
+    // Runtime status is its OWN line, derived server-side from the
+    // runtime registry (lease evidence). It is never merged with the wallet
+    // balance or the registry status, and never invents uptime.
+    const RUNTIME_STATUS_PLAIN = {
+      ONLINE: 'runtime online (valid heartbeat inside lease)',
+      OFFLINE: 'runtime offline (lease expired)',
+      DEGRADED: 'runtime degraded (heartbeat reports unhealthy)',
+      REVOKED: 'runtime revoked',
+      UNKNOWN: 'runtime unknown (no registered runtime / no heartbeat evidence)',
+      not_registered: 'runtime never registered',
+    };
+    function runtimeLineHtml(w) {
+      const st = w && w.unifiedStatus ? w.unifiedStatus : null;
+      const runtime = st && typeof st.runtimeStatus === 'string' ? st.runtimeStatus : 'UNKNOWN';
+      const cls = runtime === 'ONLINE' ? 'badge-live' : runtime === 'DEGRADED' ? 'badge-inconclusive' : runtime === 'REVOKED' ? 'badge-failed' : 'badge-inconclusive';
+      const hb = st && typeof st.lastHeartbeatAt === 'number' && st.lastHeartbeatAt > 0 ? new Date(st.lastHeartbeatAt * 1000).toISOString() : null;
+      const instances = st && Array.isArray(st.runtimeInstances) ? st.runtimeInstances : [];
+      const ver = instances.length && instances[0].runtimeVersion ? ' · v' + escapeHtml(String(instances[0].runtimeVersion)) : '';
+      return '<div class="agent-compact-line" data-runtime-status="' + escapeHtml(runtime) + '"><span style="color:var(--text-muted)">Runtime:</span> <span class="' + cls + '">' + escapeHtml(runtime) + '</span>' + ver
+        + (hb ? ' <span style="font-size:11px;color:var(--text-muted);">last heartbeat ' + escapeHtml(hb) + '</span>' : ' <span style="font-size:11px;color:var(--text-muted);">no heartbeat evidence</span>')
+        + ' <span style="font-size:11px;color:var(--text-muted);">' + escapeHtml(RUNTIME_STATUS_PLAIN[runtime] || 'runtime state not reported') + '</span></div>';
+    }
+
     function agentCompactRowHtml(w, notes) {
       const wallet = w && typeof w === 'object' ? w : {};
       const agentId = String(wallet.agentId ?? '');
@@ -11240,6 +11263,7 @@
         + '<div class="agent-compact-top"><span class="agent-compact-id">Agent #' + escapeHtml(agentId) + '</span> <span class="' + badgeCls + '">' + escapeHtml(status.toUpperCase()) + '</span></div>'
         + '<div class="agent-compact-line"><span style="color:var(--text-muted)">Owner:</span> ' + ownerHtml + '</div>'
         + '<div class="agent-compact-line"><span style="color:var(--text-muted)">Balance:</span> <span class="agent-compact-balance" data-live-balance-ccd-for="' + escapeHtml(walletId) + '">Loading\u2026</span> <span style="font-size:11px;color:var(--text-muted);">live chain read</span></div>'
+        + runtimeLineHtml(w)
         + (notes || '')
         + '<div class="agent-compact-actions"><a class="btn-sm-accent" href="#/wallet/' + escapeHtml(walletId) + '">Open in Wallet <svg class="at-btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14"/><path d="m12 5 7 7-7 7"/></svg></a><a class="btn-sm-ghost" href="#/agents/' + escapeHtml(walletId) + '">Wallet Detail <svg class="at-btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14"/><path d="m12 5 7 7-7 7"/></svg></a></div>'
         + '</div>';

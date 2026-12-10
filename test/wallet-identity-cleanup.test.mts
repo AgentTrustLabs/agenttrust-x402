@@ -48,6 +48,20 @@ function extractFrom(source: string, name: string): string {
   throw new Error(`unbalanced function ${name}`);
 }
 
+function extractConst(source: string, name: string): string {
+  const start = source.indexOf(`const ${name} = {`);
+  ok(start >= 0, `const ${name} exists`);
+  let depth = 0;
+  for (let j = source.indexOf('{', start); j < source.length; j++) {
+    if (source[j] === '{') depth++;
+    else if (source[j] === '}') {
+      depth--;
+      if (depth === 0) return source.slice(start, j + 2);
+    }
+  }
+  throw new Error(`unbalanced const ${name}`);
+}
+
 // ── role / gate renderers ───────────────────────────────────────────────
 
 const pageSession = new CapabilityFreeSession({
@@ -237,11 +251,13 @@ const rowSession = new CapabilityFreeSession({
   sources: [
     extractFrom(html, 'escapeHtml'),
     extractFrom(html, 'shortAccountAddress'),
+    extractConst(html, 'RUNTIME_STATUS_PLAIN'),
+    extractFrom(html, 'runtimeLineHtml'),
     extractFrom(html, 'agentCompactRowHtml'),
   ],
   exports: ['agentCompactRowHtml'],
   data: {},
-  free: ['escapeHtml', 'shortAccountAddress'],
+  free: ['escapeHtml', 'shortAccountAddress', 'runtimeLineHtml', 'RUNTIME_STATUS_PLAIN'],
 });
 const compactRow = (w: unknown, notes = '') => rowSession.callSync('agentCompactRowHtml', [w, notes]).value as string;
 
