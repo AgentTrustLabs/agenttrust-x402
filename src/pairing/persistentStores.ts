@@ -72,7 +72,7 @@ export interface PersistentStores {
   sessions: SessionManager;
   /** Owner authorization independent from provider pairing. */
   ownerAuthorizations: OwnerAuthorizationStore;
-  /** Runtime registry (PR5): persistent registration + heartbeat liveness. */
+  /** Runtime registry: persistent registration + heartbeat liveness. */
   runtimes: RuntimeRegistry;
   /** Skills registry: versioned manifests, lifecycle and per-agent grants. */
   skills: SkillRegistry;

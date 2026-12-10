@@ -205,7 +205,7 @@ CREATE INDEX IF NOT EXISTS ix_session_events_session ON session_events (session_
 `;
 
 /**
- * v3 (PR5): agent runtime registry.
+ * v3: agent runtime registry.
  *
  * `agent_runtimes` is the PERSISTENT liveness record for independent
  * runtimes: one row per runtime instance, keyed by the public runtime id.

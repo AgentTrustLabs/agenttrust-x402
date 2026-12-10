@@ -1,5 +1,5 @@
 /**
- * Runtime service credentials (PR5).
+ * Runtime service credentials.
  *
  * A runtime proves it may act for one agent with a bearer credential:
  *

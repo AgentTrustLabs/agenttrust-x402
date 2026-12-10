@@ -102,13 +102,13 @@ export interface PairingServerDeps {
     | { ok: false; reason: string }
   >;
   /**
-   * Runtime registry (PR5). Optional: when absent, runtime endpoints fail
+   * Runtime registry. Optional: when absent, runtime endpoints fail
    * closed with 503 runtime_unavailable and /api/agents reports no runtime
    * evidence. The launcher wires the SQLite-backed registry.
    */
   runtimeRegistry?: RuntimeRegistry;
   /**
-   * Enrolment proof for first runtime registration (PR5): a shared
+   * Enrolment proof for first runtime registration: a shared
    * operator-issued token presented in X-AgentTrust-Enrolment. Compared
    * by hash, constant-time. Absent/empty = registration disabled (503).
    * Heartbeats never use this token — they use per-runtime credentials.
@@ -1099,7 +1099,7 @@ function createApiHandler(deps: PairingServerDeps) {
 
     // ── Agentic wallet routes ──────────────────────────────────
     const wallets = deps.walletManager;
-    // PR5: runtime registry (declared early: /api/activity/recent below also
+    // Runtime registry (declared early: /api/activity/recent below also
     // reads it). Absent = no runtime evidence anywhere (fail closed).
     const runtimeRegistry = deps.runtimeRegistry;
 
@@ -1378,7 +1378,7 @@ function createApiHandler(deps: PairingServerDeps) {
     // other outcome is reported with its own status, never as success.
     const checkout = deps.checkout;
 
-    // ── Runtime registry (PR5) ────────────────────────────────
+    // ── Runtime registry ─────────────────────────────────────
     // The agent runtime is a SEPARATE process. It authenticates with its own
     // credential (per-runtime bearer, or the operator enrolment proof for the
     // first registration) — never with an owner browser session, and never

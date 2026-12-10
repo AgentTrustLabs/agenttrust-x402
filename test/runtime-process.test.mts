@@ -1,5 +1,5 @@
 /**
- * Independent runtime process integration (PR5).
+ * Independent runtime process integration.
  *
  * Spawns the REAL runtime process (scripts/agent-runtime.mts) against a
  * local test control plane and proves the process-level properties that

@@ -163,7 +163,7 @@ const REGISTRY_URL = process.env.AGENTTRUST_REGISTRY_URL ?? TESTNET.mcpUrl;
 // closed with missing_fee_payer (the builder's own rule), and the
 // existing access flow is unaffected.
 const FEE_PAYER = (process.env.AGENTTRUST_X402_FEE_PAYER ?? '').trim();
-// Runtime enrolment proof (PR5). Env-only, never logged, never in argv.
+// Runtime enrolment proof. Env-only, never logged, never in argv.
 const RUNTIME_ENROLMENT_TOKEN = (process.env.AGENTTRUST_RUNTIME_ENROLMENT ?? '').trim();
 // Effective payment recipient: the env value when set, otherwise empty.
 // There is no default recipient — the startup guard at the top of main()
@@ -449,7 +449,7 @@ async function main(): Promise<void> {
       config: { network: NETWORK, defaultAgentId: DEFAULT_AGENT_ID, host: HOST, port: PORT, genesisHash: TESTNET_GENESIS_HASH, ownerPrimaryAccount: (process.env.AGENTTRUST_OWNER_PRIMARY_ACCOUNT ?? '').trim() || OWNER_PRIMARY_WALLET },
       getAccountInfo: (address) => accountProvider.getAccountInfo(address, NETWORK),
       verifyAgentIdentity,
-      // Runtime registry (PR5): the SQLite-backed persistent registry from
+      // Runtime registry: the SQLite-backed persistent registry from
       // the shared state DB, plus the operator-issued enrolment proof for
       // first runtime registration. The proof is env-only (never argv) and
       // is compared by hash; heartbeats use per-runtime credentials.

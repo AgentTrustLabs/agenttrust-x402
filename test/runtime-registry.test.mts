@@ -1,5 +1,5 @@
 /**
- * Agent runtime registry: registration, heartbeat security, lease model (PR5).
+ * Agent runtime registry: registration, heartbeat security, lease model.
  *
  * Two layers are pinned:
  *   1. RuntimeRegistry (real SQLite state DB in a temp dir) — persistence,

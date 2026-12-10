@@ -1,5 +1,5 @@
 /**
- * SQLite-backed runtime registry (PR5).
+ * SQLite-backed runtime registry.
  *
  * One connection to the shared state database (AGENTTRUST_STATE_DB). The
  * `agent_runtimes` and `runtime_events` tables come from the v3 migration in

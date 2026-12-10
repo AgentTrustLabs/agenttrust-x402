@@ -1,5 +1,5 @@
 /**
- * Runtime registry: persisted registration + heartbeat liveness (PR5).
+ * Runtime registry: persisted registration + heartbeat liveness.
  *
  * The registry is authoritative STORED evidence, never an in-memory Map:
  * registrations, last sequence, heartbeat timestamps and lease state live
@@ -14,7 +14,7 @@
  *   UNKNOWN   no trustworthy registration/heartbeat evidence exists
  *
  * A successful heartbeat proves a process is reporting; it never proves
- * task execution (PR6 owns execution and its own evidence).
+ * task execution (execution reports its own evidence separately).
  */
 import { runtimeSecretMatches, type RuntimeCredentialFailure } from './runtimeAuth.js';
 

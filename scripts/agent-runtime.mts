@@ -1,5 +1,5 @@
 /**
- * Independent agent runtime (PR5).
+ * Independent agent runtime.
  *
  * A SEPARATE long-running process from the website/pairing server. It:
  *   - registers its runtime identity once (operator enrolment proof), and
@@ -11,7 +11,7 @@
  *   - stops heartbeating cleanly on SIGINT/SIGTERM.
  *
  * It does NOT execute tasks, touch wallets, or need the operator vault: it
- * only reports runtime health. Execution is PR6.
+ * only reports runtime health; task execution is a separate concern.
  *
  * Configuration (env or flags, flags win):
  *   AGENTTRUST_RUNTIME_CONTROL_URL   control plane base URL (default loopback dev port)
