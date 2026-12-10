@@ -8491,6 +8491,52 @@
       return String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
     }
 
+    // Middle-truncate for long identifiers (hashes, token ids, task ids,
+    // payTo addresses): first `head` + '…' + last `tail` characters. The
+    // full value is kept in a title attribute and on the Copy button next
+    // to it, so truncation never destroys information. Short values pass
+    // through unchanged.
+    function middleTruncate(value, head, tail) {
+      if (typeof value !== 'string' || !value) return value || '';
+      const h = head || 8;
+      const t = tail || 8;
+      return value.length > h + t + 1 ? value.slice(0, h) + '…' + value.slice(-t) : value;
+    }
+
+    function isLoopbackEndpoint(endpoint) {
+      if (typeof endpoint !== 'string' || !endpoint) return false;
+      const match = /^[a-z][a-z0-9+.-]*:\/\/(?:[^@\/?#]*@)?(\[[^\]]+\]|[^:\/?#]+)/i.exec(endpoint);
+      if (!match) return false;
+      const host = match[1].toLowerCase();
+      if (host === 'localhost' || host === '::1' || host === '[::1]') return true;
+      if (/^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(host)) return true;
+      if (host === '0.0.0.0') return true;
+      if (/^10\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(host)) return true;
+      if (/^172\.(1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3}$/.test(host)) return true;
+      if (/^192\.168\.\d{1,3}\.\d{1,3}$/.test(host)) return true;
+      return false;
+    }
+
+    function externalAgentToDiscoveryCard(agent) {
+      return {
+        id: 'ext-' + agent.tokenId,
+        name: agent.name,
+        category: 'other',
+        status: 'active',
+        description: agent.description,
+        endpoint: agent.endpoint,
+        pricing: null,
+        available: !isLoopbackEndpoint(agent.endpoint),
+        external: true,
+        tokenId: agent.tokenId,
+        ownerAccount: agent.ownerAccount,
+        agentWallet: agent.agentWallet,
+        x402Support: agent.x402Support,
+        skills: Array.isArray(agent.skills) ? agent.skills.slice() : [],
+        card: agent,
+      };
+    }
+
     /* Strict Backend Schema Validation for GET /api/services */
     const VALID_SERVICE_CATEGORIES = new Set(['data', 'compute', 'content', 'communication', 'utility', 'other']);
     const VALID_VERIFICATION_STATUSES = new Set(['registered', 'verified', 'rejected', 'unverified']);
@@ -8527,6 +8573,16 @@
     }
 
     function getServiceVerificationBadge(s) {
+      // External agents carry no registry verification record: their
+      // badge is the on-chain hash match the discovery server already
+      // verified. A loopback or private endpoint is shown, labelled
+      // unreachable, never hidden.
+      if (s.external === true) {
+        if (isLoopbackEndpoint(s.endpoint)) {
+          return { badgeHtml: '<span class="badge-failed"><svg class="at-status-ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="m15 9-6 6"/><path d="m9 9 6 6"/></svg>UNREACHABLE ENDPOINT</span>', labelText: 'UNREACHABLE ENDPOINT' };
+        }
+        return { badgeHtml: '<span class="badge-live"><svg class="at-status-ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="m8.5 12.2 2.4 2.4 4.6-4.8"/></svg>VERIFIED · ON-CHAIN HASH MATCH</span>', labelText: 'VERIFIED — ON-CHAIN HASH MATCH' };
+      }
       const vStatus = s.providerVerification && s.providerVerification.status;
       if (s.status === 'active' && s.available === true && vStatus === 'verified') {
         return { badgeHtml: '<span class="badge-live">VERIFIED · RECORDED</span>', labelText: 'VERIFIED — RECORDED STATUS' };
