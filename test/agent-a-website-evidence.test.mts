@@ -151,7 +151,6 @@ const pageSession = new CapabilityFreeSession({
     extractFunctionSource('readinessDetailHtml'),
     extractFunctionSource('fundedEvidence'),
     extractFunctionSource('confirmedAccountAddress'),
-    extractFunctionSource('fundedEvidence'),
     extractFunctionSource('noAccountProven'),
     extractFunctionSource('provisioningHtml'),
     extractFunctionSource('recoveryGuaranteeHtml'),

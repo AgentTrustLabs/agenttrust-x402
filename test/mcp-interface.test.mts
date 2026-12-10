@@ -555,9 +555,28 @@ test('23. commerce.simulate defaults to the single-payment ceiling amount', asyn
   }
 });
 
+test('24. commerce.simulate refuses an amount above the single-payment ceiling', async () => {
+  const bytes = Buffer.from(JSON.stringify(cardBody()));
+  const h = harness({ card: bytes });
+  stubRegistry(registryRecord(bytes));
+  try {
+    for (const amount of ['250000', '2']) {
+      const r = await toolCommerceSimulate(h.cfg, { token_id: 1004, amount_micro_ccd: amount });
+      eq(r.stage, 'payment_rejected', `${amount} stage`);
+      eq(r.granted, false, `${amount} no access`);
+      ok(r.reason.includes('ceiling'), `${amount} reason names the ceiling`);
+      eq(r.receipt, null, `${amount} no receipt`);
+      eq(r.simulation.calls.length, 0, `${amount} mock facilitator never called`);
+    }
+  } finally {
+    restoreFetch();
+    h.cleanup();
+  }
+});
+
 // ─── 7. audit ──────────────────────────────────────────────────────────
 
-test('24. audit.verify reads only bare filenames inside the audit root', async () => {
+test('25. audit.verify reads only bare filenames inside the audit root', async () => {
   const h = harness();
   try {
     for (const name of ['../etc/passwd', '/etc/passwd', 'a/b.jsonl', '..\\win', '…/x']) {
@@ -568,7 +587,7 @@ test('24. audit.verify reads only bare filenames inside the audit root', async (
   }
 });
 
-test('25. audit.verify detects tampering in a server-written trail', async () => {
+test('26. audit.verify detects tampering in a server-written trail', async () => {
   const h = harness();
   const root = h.cfg.auditRoot!;
   const file = join(root, 'trail.jsonl');
@@ -596,7 +615,7 @@ test('25. audit.verify detects tampering in a server-written trail', async () =>
 
 // ─── 8. no secrets, no stack traces ────────────────────────────────────
 
-test('26. no tool output contains key material or stack traces', async () => {
+test('27. no tool output contains key material or stack traces', async () => {
   const bytes = Buffer.from(JSON.stringify(cardBody()));
   const h = harness({ card: bytes });
   stubRegistry(registryRecord(bytes));
@@ -626,7 +645,7 @@ test('26. no tool output contains key material or stack traces', async () => {
   }
 });
 
-test('27. errors from upstream are reduced to one bounded line', async () => {
+test('28. errors from upstream are reduced to one bounded line', async () => {
   const h = harness();
   globalThis.fetch = (async () => {
     throw new Error('connect ECONNREFUSED 127.0.0.1:9\n    at Socket.<anonymous> (/app/src/x.ts:1:1)');
@@ -647,7 +666,7 @@ test('27. errors from upstream are reduced to one bounded line', async () => {
 
 // ─── 9. the real MCP transport ─────────────────────────────────────────
 
-test('28. the stdio server answers initialize, tools/list, and a bad method', async () => {
+test('29. the stdio server answers initialize, tools/list, and a bad method', async () => {
   const lines = [
     JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: {} }),
     JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/list', params: {} }),
@@ -671,7 +690,7 @@ test('28. the stdio server answers initialize, tools/list, and a bad method', as
   eq(byId.get(null).error.code, -32700, 'parse error');
 });
 
-test('29. the server rejects an authorization payload over the wire', async () => {
+test('30. the server rejects an authorization payload over the wire', async () => {
   const line =
     JSON.stringify({
       jsonrpc: '2.0',
@@ -737,7 +756,7 @@ function runServerGraceful(
 
 // ─── 10. protocol details required by the spec ─────────────────────────
 
-test('30. stdout carries only JSON-RPC; diagnostics never contaminate the stream', async () => {
+test('31. stdout carries only JSON-RPC; diagnostics never contaminate the stream', async () => {
   const lines = [
     JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: {} }),
     JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'ping', params: {} }),
@@ -757,7 +776,7 @@ test('30. stdout carries only JSON-RPC; diagnostics never contaminate the stream
   notOk(stdout.includes('experimental'), 'no node warnings on stdout');
 });
 
-test('31. malformed MCP requests fail safely and keep the server alive', async () => {
+test('32. malformed MCP requests fail safely and keep the server alive', async () => {
   const lines = [
     'this is not json',
     '{"jsonrpc":"2.0"}',
@@ -777,7 +796,7 @@ test('31. malformed MCP requests fail safely and keep the server alive', async (
   eq(parsed[4]!.result.protocolVersion, '2024-11-05', 'server still serving afterwards');
 });
 
-test('32. a graceful shutdown exits 0 and leaves no stray process', async () => {
+test('33. a graceful shutdown exits 0 and leaves no stray process', async () => {
   const { code, forced } = await runServerGraceful(
     JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: {} }) + '\n',
     {},
@@ -786,7 +805,7 @@ test('32. a graceful shutdown exits 0 and leaves no stray process', async () => 
   eq(code, 0, 'exit code 0');
 });
 
-test('33. the exposed schemas are JSON-Schema shaped and bounded', () => {
+test('34. the exposed schemas are JSON-Schema shaped and bounded', () => {
   for (const t of TOOLS) {
     const schema = t.inputSchema as Record<string, any>;
     eq(schema['type'], 'object', `${t.name} type`);
@@ -802,7 +821,7 @@ test('33. the exposed schemas are JSON-Schema shaped and bounded', () => {
   }
 });
 
-test('34. tool output is structured JSON, never prose', async () => {
+test('35. tool output is structured JSON, never prose', async () => {
   const bytes = Buffer.from(JSON.stringify(cardBody()));
   const h = harness({ card: bytes });
   stubRegistry(registryRecord(bytes));
@@ -827,7 +846,7 @@ test('34. tool output is structured JSON, never prose', async () => {
   }
 });
 
-test('35. MCP cannot reach AccountSigner or any signing material', async () => {
+test('36. MCP cannot reach AccountSigner or any signing material', async () => {
   const moduleText = readFileSync('src/mcp/tools.ts', 'utf8') + readFileSync('src/mcp/server.ts', 'utf8');
   for (const banned of ['AccountSigner', 'buildBasicAccountSigner', 'toConcordiumFacilitatorSigner', 'createWallet']) {
     notOk(moduleText.includes(banned), `src/mcp must not reference ${banned}`);
@@ -836,7 +855,7 @@ test('35. MCP cannot reach AccountSigner or any signing material', async () => {
   notOk(moduleText.includes('privateKey'), 'no private key handling in src/mcp');
 });
 
-test('36. MCP cannot trigger real settlement', async () => {
+test('37. MCP cannot trigger real settlement', async () => {
   const moduleText = readFileSync('src/mcp/tools.ts', 'utf8');
   notOk(/createHttpFacilitator/.test(moduleText), 'no http facilitator constructed');
   notOk(/settle:\s*true/.test(moduleText), 'no settle flag is ever enabled');
@@ -856,7 +875,7 @@ test('36. MCP cannot trigger real settlement', async () => {
   }
 });
 
-test('37. an inconclusive agent blocks commerce at the trust gate', async () => {
+test('38. an inconclusive agent blocks commerce at the trust gate', async () => {
   const h = harness();
   // Not registered: discovery returns nothing, which is INCONCLUSIVE not consent.
   stubRegistry({});
@@ -877,7 +896,7 @@ test('37. an inconclusive agent blocks commerce at the trust gate', async () => 
   }
 });
 
-test('38. audit events for a demo run are ordered and complete', async () => {
+test('39. audit events for a demo run are ordered and complete', async () => {
   const bytes = Buffer.from(JSON.stringify(cardBody()));
   const h = harness({ card: bytes });
   stubRegistry(registryRecord(bytes));
@@ -904,7 +923,7 @@ test('38. audit events for a demo run are ordered and complete', async () => {
   }
 });
 
-test('39. a rejected commerce run records the rejection, not a grant', async () => {
+test('40. a rejected commerce run records the rejection, not a grant', async () => {
   const bytes = Buffer.from(JSON.stringify(cardBody()));
   const h = harness({ card: bytes });
   stubRegistry(registryRecord(bytes));
@@ -924,7 +943,7 @@ test('39. a rejected commerce run records the rejection, not a grant', async () 
   }
 });
 
-test('40. JSON-RPC notifications never receive a response', async () => {
+test('41. JSON-RPC notifications never receive a response', async () => {
   // A response to a notification (id-less message) desynchronises the peer's
   // request/response pairing. Unknown notifications must be silent too.
   const lines = [
@@ -946,7 +965,7 @@ test('40. JSON-RPC notifications never receive a response', async () => {
   ok(Array.isArray(parsed[0]!.result.tools), 'valid tools/list result');
 });
 
-test('41. a stalled registry discovery fails with TIMEOUT instead of hanging', async () => {
+test('42. a stalled registry discovery fails with TIMEOUT instead of hanging', async () => {
   // discoverOne was the only registry path without a bound: the registry
   // client uses a bare fetch with no AbortSignal, so a blackholed upstream
   // hung the tool forever. withTimeout bounds the wait, and the TIMEOUT

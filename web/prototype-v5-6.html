@@ -42,16 +42,16 @@
 
     :root {
       /* AgentTrust Design Language — Light, Flat, Restrained */
-      --bg-base: #FFFFFF;
-      --bg-subtle: #F5F5F5;
+      --bg-base: #F8FAFC;
+      --bg-subtle: #F1F5F9;
       --bg-surface: #FFFFFF;
       --bg-surface-elevated: #FFFFFF;
       --bg-elevated: #FFFFFF;
-      --bg-surface-inset: #F5F5F5;
+      --bg-surface-inset: #F1F5F9;
       --bg-sidebar: #FFFFFF;
 
       /* Flat Architectural Hairlines */
-      --border-hairline: #E5E7EB;
+      --border-hairline: rgba(15, 23, 42, 0.08);
       --border-subtle: #D1D5DB;
       --border-elevated: #111111;
       --border-highlight: #38BDF8;
@@ -76,6 +76,14 @@
       --accent-amber-text: #92400E;
       --accent-purple: #7C3AED;
       --accent-green: #16A34A;
+
+      /* Status badge tokens — placeholder + verified border carry a
+         dark variant below so the badges stay readable in dark mode. */
+      --badge-placeholder-bg: #F3E8FF;
+      --badge-placeholder-text: #6B21A8;
+      --badge-placeholder-border: #D8B4FE;
+      --badge-verified-border: #BFDBFE;
+      --badge-table-glow: inset 0 1px 0 rgba(255, 255, 255, 0.2);
 
       /* Elevation & Radii — Flat, Almost No Shadow */
       --radius-xs: 4px;
@@ -154,13 +162,13 @@
 
     [data-theme="dark"] {
       --bg-base: #030712;
-      --bg-subtle: #0A1633;
-      --bg-surface: #0A1633;
-      --bg-surface-elevated: #0F1D42;
-      --bg-elevated: #0F1D42;
-      --bg-surface-inset: #060D1F;
+      --bg-subtle: #0B1832;
+      --bg-surface: #0D1C3D;
+      --bg-surface-elevated: #122449;
+      --bg-elevated: #122449;
+      --bg-surface-inset: #071022;
       --bg-sidebar: #030712;
-      --border-hairline: #1E293B;
+      --border-hairline: rgba(148, 163, 184, 0.16);
       --border-subtle: #334155;
       --border-elevated: #475569;
       --border-highlight: #38BDF8;
@@ -198,6 +206,11 @@
       --warning-bg: #451A03;
       --danger: #FECACA;
       --danger-bg: #450A0A;
+      --badge-placeholder-bg: #3B0764;
+      --badge-placeholder-text: #E9D5FF;
+      --badge-placeholder-border: #A855F7;
+      --badge-verified-border: #1D4ED8;
+      --badge-table-glow: inset 0 1px 0 rgba(255, 255, 255, 0.2);
       /* --at-* beautify tokens (Sol spec v2 section D.2, dark theme). */
       --at-wash: radial-gradient(ellipse at 78% 0%, #142E5D, transparent 60%), linear-gradient(180deg, #091529, #060E1F);
       --at-glass: linear-gradient(165deg, #142542, #0C172B);
@@ -392,9 +405,9 @@
     }
 
     .badge-pending {
-      background: #FEF3C7;
-      color: #92400E;
-      border: 1px solid #FBBF24;
+      background: var(--warning-bg);
+      color: var(--warning);
+      border: 1px solid var(--warning);
     }
 
     .badge-pending::before {
@@ -402,7 +415,7 @@
       width: 5px;
       height: 5px;
       border-radius: 50%;
-      background: #D97706;
+      background: var(--warning);
     }
 
     .badge-inconclusive {
@@ -416,13 +429,13 @@
       width: 5px;
       height: 5px;
       border-radius: 50%;
-      background: #6B7280;
+      background: var(--text-muted);
     }
 
     .badge-failed {
-      background: #FEE2E2;
-      color: #991B1B;
-      border: 1px solid #FCA5A5;
+      background: var(--danger-bg);
+      color: var(--danger);
+      border: 1px solid var(--danger);
     }
 
     .badge-failed::before {
@@ -430,19 +443,19 @@
       width: 5px;
       height: 5px;
       border-radius: 50%;
-      background: #DC2626;
+      background: var(--danger);
     }
 
     .badge-placeholder {
-      background: #F3E8FF;
-      color: #6B21A8;
-      border: 1px solid #D8B4FE;
+      background: var(--badge-placeholder-bg);
+      color: var(--badge-placeholder-text);
+      border: 1px solid var(--badge-placeholder-border);
     }
 
     .badge-verified {
       background: var(--accent-blue-soft);
       color: var(--accent-blue);
-      border: 1px solid #BFDBFE;
+      border: 1px solid var(--badge-verified-border);
       text-transform: none;
       letter-spacing: 0.01em;
       font-weight: 600;
@@ -633,6 +646,18 @@
       flex: 1;
       max-width: 400px;
       min-width: 160px;
+    }
+
+    /* Mobile top-bar page title: hidden on desktop, shown <=768px. */
+    .at-mobile-page-title {
+      display: none;
+      font-weight: 700;
+      font-size: 15px;
+      color: var(--text-primary);
+      min-width: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
     }
 
     .search-box {
@@ -2284,6 +2309,25 @@
       margin-top: 4px;
     }
 
+    /* Compact "API not configured" alert: one short line + a Settings
+       CTA; the long cause sits behind this closed Details toggle.
+       (Distinct from details.at-details, the bordered accordion.) */
+    .at-api-details {
+      margin-top: 8px;
+      font-size: 12px;
+      font-weight: 400;
+      line-height: 1.55;
+      color: var(--text-secondary);
+    }
+    .at-api-details summary {
+      cursor: pointer;
+      color: var(--text-primary);
+      font-weight: 600;
+    }
+    .at-api-details summary:hover {
+      color: var(--accent);
+    }
+
     .btn-retry-registry {
       min-height: 44px;
       padding: 10px 18px;
@@ -2817,6 +2861,24 @@
       font-family: inherit;
     }
 
+    /* Copy button inside tables (hash / task id / payTo cells). */
+    .tx-copy-btn {
+      padding: 3px 9px;
+      border-radius: var(--radius-pill);
+      background: var(--bg-base);
+      border: 1px solid var(--border-subtle);
+      color: var(--text-primary);
+      font-size: 11.5px;
+      font-weight: 600;
+      cursor: pointer;
+      font-family: inherit;
+      white-space: nowrap;
+    }
+    .tx-copy-btn:hover {
+      border-color: var(--accent);
+      color: var(--accent);
+    }
+
     .wallet-actions {
       display: grid;
       grid-template-columns: 1fr 1fr;
@@ -2875,6 +2937,16 @@
     .wallet-receive-btn:hover {
       border-color: var(--accent);
       color: var(--accent);
+    }
+
+    /* Receive QR: the rendered code is 180px and the mount caps at
+       180px, so the canvas / table / image can never push the panel
+       past the card width at 390px. */
+    [data-wallet-qr-for] canvas,
+    [data-wallet-qr-for] img,
+    [data-wallet-qr-for] table {
+      max-width: 100%;
+      height: auto;
     }
 
     .wallet-section-title {
@@ -3452,6 +3524,7 @@
 
     .tx-table-wrap {
       overflow-x: auto;
+      -webkit-overflow-scrolling: touch;
     }
 
     .tx-table {
@@ -3465,7 +3538,7 @@
       padding: 10px 10px;
       color: var(--text-muted);
       font-size: 10.5px;
-      font-family: var(--font-mono);
+      font-family: var(--font-sans);
       text-transform: uppercase;
       letter-spacing: 0.05em;
       font-weight: 700;
@@ -3477,9 +3550,22 @@
     .tx-table td {
       padding: 11px 10px;
       border-bottom: 1px solid var(--border-hairline);
-      font-family: var(--font-mono);
+      font-family: var(--font-sans);
       font-size: 12px;
       white-space: nowrap;
+      min-width: 0;
+    }
+
+    /* Monospace is reserved for technical values inside tables. */
+    .tx-table td code,
+    .tx-table td .tx-hash,
+    .tx-table td a.tx-link {
+      font-family: var(--font-mono);
+    }
+    .tx-table td code,
+    .tx-table td .tx-hash {
+      overflow-wrap: anywhere;
+      word-break: break-all;
     }
 
     .tx-table tr.clickable-tx {
@@ -4060,6 +4146,13 @@
         padding: 10px 12px;
         gap: 8px;
       }
+      /* One title, no wordmark: hamburger + logo + page title + Connect. */
+      .at-mobile-page-title {
+        display: block;
+      }
+      .at-global-header .brand > div {
+        display: none;
+      }
       .at-header-center {
         order: 3;
         flex: 1 1 100%;
@@ -4181,6 +4274,40 @@
       .provider-card-actions .btn-sm-ghost,
       .provider-card-actions .btn-sm-accent {
         width: 100%;
+      }
+    }
+    /* Send form at phone widths: the row is flex-wrap, but the inline
+       flex/min-width (recipient 220px, amount fixed 140px) would keep
+       the amount beside a squeezed recipient at 390px and could push
+       the row past the card below ~348px. At 390px both fields stack
+       full-width and the button goes full-width; the !important is
+       needed because the widths are inline styles. Below 348px every
+       row child drops its min-width and inputs stay 100%, so nothing
+       in the form can force horizontal overflow — body
+       overflow-x:hidden alone would only hide it. */
+    @media (max-width: 390px) {
+      .agent-send-recipient {
+        flex: 1 1 100% !important;
+        min-width: 0 !important;
+      }
+      .agent-send-amount {
+        flex: 1 1 100% !important;
+        min-width: 0 !important;
+      }
+      .agent-send-submit {
+        width: 100%;
+      }
+    }
+    @media (max-width: 348px) {
+      .agent-send-form-row {
+        min-width: 0;
+      }
+      .agent-send-form-row > * {
+        min-width: 0;
+      }
+      .agent-send-form-row input {
+        width: 100%;
+        min-width: 0;
       }
     }
     /* =====================================================================
@@ -4305,7 +4432,7 @@
     #live-tx-table-mount .tx-table td { border-bottom-color: var(--at-table-line); }
     #live-tx-table-mount .tx-table tr.clickable-tx:hover { background-color: var(--at-table-hover); }
     #live-tx-table-mount .badge-live,
-    #live-tx-table-mount .badge-verified { box-shadow: inset 0 1px 0 #FFFFFF33; }
+    #live-tx-table-mount .badge-verified { box-shadow: var(--badge-table-glow); }
 
     /* --- D.4: Dashboard hero (exact spec) --- */
     #page-dashboard .at-earn-hero {
@@ -4566,27 +4693,6 @@
       border-radius: 12px;
       filter: drop-shadow(0 0 22px rgba(88, 145, 255, 0.55));
     }
-    .at-sec-num {
-      display: inline-flex;
-      align-items: center;
-      justify-content: center;
-      width: 28px;
-      height: 28px;
-      flex-shrink: 0;
-      border-radius: 50%;
-      border: 1px solid var(--accent);
-      color: var(--accent);
-      background: var(--bg-subtle);
-      font-family: var(--font-mono);
-      font-size: 12px;
-      font-weight: 700;
-      line-height: 1;
-    }
-    .at-earn-hero .at-sec-num {
-      background: rgba(255, 255, 255, 0.14);
-      border-color: rgba(255, 255, 255, 0.65);
-      color: #FFFFFF;
-    }
     .at-empty-icon {
       width: 40px;
       height: 40px;
@@ -4806,7 +4912,7 @@
   <header class="at-global-header">
     <div class="at-header-left">
       <button type="button" class="hamburger-btn" id="drawer-toggle-btn" aria-label="Toggle Navigation Drawer" aria-controls="app-sidebar-drawer" aria-expanded="false">
-        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
           <line x1="3" y1="6" x2="21" y2="6"/>
           <line x1="3" y1="12" x2="15" y2="12" stroke="#60A5FA"/>
           <line x1="3" y1="18" x2="21" y2="18"/>
@@ -4814,7 +4920,7 @@
       </button>
 
       <a href="#/dashboard" class="brand">
-        <svg class="brand-logo" viewBox="0 0 48 48" fill="none">
+        <svg class="brand-logo at-emblem" viewBox="0 0 48 48" fill="none">
           <rect x="3" y="3" width="42" height="42" rx="10" fill="#0A1633"/>
           <path d="M24 10 12 36h6.5L24 24.5 29.5 36H36L24 10Z" fill="#FFFFFF"/>
           <rect x="19" y="29" width="10" height="4" rx="1" fill="#38BDF8"/>
@@ -4825,11 +4931,12 @@
         </div>
       </a>
 
+      <span class="at-mobile-page-title" id="mobile-page-title">Dashboard</span>
     </div>
 
     <div class="at-header-center">
       <div class="search-box">
-        <svg class="search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+        <svg class="search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
           <circle cx="11" cy="11" r="8"/>
           <line x1="21" y1="21" x2="16.65" y2="16.65" stroke="#60A5FA"/>
         </svg>
@@ -4842,7 +4949,7 @@
       <div class="header-row2">
       <div class="notify-popover-wrap">
         <button type="button" class="icon-btn" id="notify-btn" title="Protocol Status Summary" aria-label="Protocol Status Summary" aria-expanded="false" aria-controls="notify-popover">
-          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
             <path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/>
             <path d="M13.73 21a2 2 0 0 1-3.46 0" stroke="#60A5FA"/>
           </svg>
@@ -4859,12 +4966,12 @@
             <strong>CIS-8004 Token #1004:</strong> Minted on Concordium Testnet <a href="https://ccdexplorer.io/testnet/contract/12802/0" target="_blank" rel="noopener" class="text-link">Contract 12802 · 0</a>; <code>verifyAgent</code> is <span class="badge-pending">PENDING</span>.
           </div>
           <div class="notify-popover-item">
-            <strong>x402 Payment Records:</strong> See <code>GET /api/payments</code> results and finality evidence (<a href="#/transactions" class="text-link" id="notify-tx-link">Inspect →</a>). Total records are not a finalized-payment count; outcome_unknown is not finalized. Viewing records does not make a payment.
+            <strong>x402 Payment Records:</strong> See <code>GET /api/payments</code> results and finality evidence (<a href="#/transactions" class="text-link" id="notify-tx-link">Inspect <svg class="at-btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14"/><path d="m12 5 7 7-7 7"/></svg></a>). Total records are not a finalized-payment count; outcome_unknown is not finalized. Viewing records does not make a payment.
           </div>
         </div>
       </div>
       <button type="button" class="icon-btn" id="theme-toggle" title="Toggle Light/Dark Theme" aria-label="Toggle Light/Dark Theme">
-        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
           <circle cx="12" cy="12" r="4" stroke="#60A5FA"/>
           <line x1="12" y1="1" x2="12" y2="3"/><line x1="12" y1="21" x2="12" y2="23"/>
           <line x1="4.22" y1="4.22" x2="5.64" y2="5.64"/><line x1="18.36" y1="18.36" x2="19.78" y2="19.78"/>
@@ -4888,7 +4995,7 @@
           <div class="notify-popover-item" id="header-wallet-popover-info">No wallet connected.</div>
           <div class="notify-popover-item" id="header-wallet-popover-warning" hidden>Disconnected locally, but the server did not confirm the revocation. The session may still be active on the server; reconnect and disconnect again, or wait for it to expire.</div>
           <div class="header-wallet-popover-row">
-            <a href="#/wallet" class="btn-sm-ghost" id="header-view-wallet-link">View Wallet →</a>
+            <a href="#/wallet" class="btn-sm-ghost" id="header-view-wallet-link">View Wallet <svg class="at-btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14"/><path d="m12 5 7 7-7 7"/></svg></a>
             <button type="button" class="btn-sm-ghost" id="header-disconnect-btn" hidden>Disconnect Wallet</button>
             <button type="button" class="btn-sm-ghost" id="header-reconnect-btn" hidden>Reconnect</button>
           </div>
@@ -4912,7 +5019,7 @@
       <div>
         <div class="drawer-header-bar">
           <span class="eyebrow-label">NAVIGATION MENU</span>
-          <button type="button" class="drawer-close-btn" id="drawer-close-btn" aria-label="Close Navigation Drawer"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="m9.5 9.5 5 5M14.5 9.5l-5 5" stroke="#60A5FA"/></svg></button>
+          <button type="button" class="drawer-close-btn" id="drawer-close-btn" aria-label="Close Navigation Drawer"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="m9.5 9.5 5 5M14.5 9.5l-5 5" stroke="#60A5FA"/></svg></button>
         </div>
 
         <div class="sidebar-section-header">
@@ -4922,67 +5029,67 @@
         <ul class="nav-list" role="navigation" aria-label="Primary Platform Navigation">
           <li class="nav-item active" data-route="dashboard"><a href="#/dashboard" aria-current="page">
             <span class="nav-link-inner">
-              <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M3 10.5 12 3l9 7.5"/><path d="M5 9.5V21h14V9.5"/><path d="M10 21v-6h4v6" stroke="#60A5FA"/></svg>
+              <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 10.5 12 3l9 7.5"/><path d="M5 9.5V21h14V9.5"/><path d="M10 21v-6h4v6" stroke="#60A5FA"/></svg>
               Dashboard
             </span>
           </a></li>
           <li class="nav-item" data-route="discover"><a href="#/discover">
             <span class="nav-link-inner">
-              <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M15.5 8.5 13.5 13.5 8.5 15.5 10.5 10.5Z" stroke="#60A5FA"/></svg>
+              <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M15.5 8.5 13.5 13.5 8.5 15.5 10.5 10.5Z" stroke="#60A5FA"/></svg>
               Discover Services
             </span>
           </a></li>
           <li class="nav-item" data-route="transactions"><a href="#/transactions">
             <span class="nav-link-inner">
-              <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3h12v18l-2-1.5-2 1.5-2-1.5-2 1.5-2-1.5L6 21V3Z"/><path d="M9.5 8h5M9.5 12h5" stroke="#60A5FA"/></svg>
+              <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3h12v18l-2-1.5-2 1.5-2-1.5-2 1.5-2-1.5L6 21V3Z"/><path d="M9.5 8h5M9.5 12h5" stroke="#60A5FA"/></svg>
               Transactions
             </span>
           </a></li>
           <li class="nav-item" data-route="identity"><a href="#/identity">
             <span class="nav-link-inner">
-              <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-3.6 8-10V5.2L12 2 4 5.2V12c0 6.4 8 10 8 10Z"/><path d="m8.8 11.8 2.2 2.2 4.2-4.4" stroke="#60A5FA"/></svg>
+              <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-3.6 8-10V5.2L12 2 4 5.2V12c0 6.4 8 10 8 10Z"/><path d="m8.8 11.8 2.2 2.2 4.2-4.4" stroke="#60A5FA"/></svg>
               Identity &amp; Verification
             </span>
           </a></li>
           <li class="nav-item" data-route="analytics"><a href="#/analytics">
             <span class="nav-link-inner">
-              <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M3 21h18"/><path d="M7 21v-6M17 21v-9"/><path d="M12 21V6" stroke="#60A5FA"/></svg>
+              <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 21h18"/><path d="M7 21v-6M17 21v-9"/><path d="M12 21V6" stroke="#60A5FA"/></svg>
               Analytics
             </span>
           </a></li>
           <li class="nav-item" data-route="agents"><a href="#/agents">
             <span class="nav-link-inner">
-              <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="8" width="14" height="11" rx="3"/><path d="M12 8V4.5"/><circle cx="9.5" cy="13.5" r="1" fill="#60A5FA" stroke="none"/><circle cx="14.5" cy="13.5" r="1" fill="#60A5FA" stroke="none"/><path d="M9.5 16.5h5"/></svg>
+              <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="8" width="14" height="11" rx="3"/><path d="M12 8V4.5"/><circle cx="9.5" cy="13.5" r="1" fill="#60A5FA" stroke="none"/><circle cx="14.5" cy="13.5" r="1" fill="#60A5FA" stroke="none"/><path d="M9.5 16.5h5"/></svg>
               My Agents
             </span>
           </a></li>
           <li class="nav-item" data-route="wallet"><a href="#/wallet">
             <span class="nav-link-inner">
-              <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12V7H5a2 2 0 0 1 0-4h14v4"/><path d="M3 5v14a2 2 0 0 0 2 2h16v-5"/><path d="M18 12a2 2 0 0 0 0 4h4v-4Z" stroke="#60A5FA"/></svg>
+              <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12V7H5a2 2 0 0 1 0-4h14v4"/><path d="M3 5v14a2 2 0 0 0 2 2h16v-5"/><path d="M18 12a2 2 0 0 0 0 4h4v-4Z" stroke="#60A5FA"/></svg>
               Wallet
             </span>
           </a></li>
           <li class="nav-item" data-route="permissions"><a href="#/permissions">
             <span class="nav-link-inner">
-              <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/><path d="M12 15.5v2" stroke="#60A5FA"/></svg>
+              <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/><path d="M12 15.5v2" stroke="#60A5FA"/></svg>
               Agent Permissions
             </span>
           </a></li>
           <li class="nav-item" data-route="providers"><a href="#/providers">
             <span class="nav-link-inner">
-              <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="7" rx="2"/><rect x="3" y="13" width="18" height="7" rx="2"/><path d="M7 7.5h.01M7 16.5h.01" stroke="#60A5FA" stroke-width="2.5"/></svg>
+              <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="7" rx="2"/><rect x="3" y="13" width="18" height="7" rx="2"/><path d="M7 7.5h.01M7 16.5h.01" stroke="#60A5FA" stroke-width="2.5"/></svg>
               Providers
             </span>
           </a></li>
           <li class="nav-item" data-route="a2a"><a href="#/a2a">
             <span class="nav-link-inner">
-              <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="m16 3 4 4-4 4"/><path d="M20 7H4"/><path d="m8 21-4-4 4-4" stroke="#60A5FA"/><path d="M4 17h16" stroke="#60A5FA"/></svg>
+              <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m16 3 4 4-4 4"/><path d="M20 7H4"/><path d="m8 21-4-4 4-4" stroke="#60A5FA"/><path d="M4 17h16" stroke="#60A5FA"/></svg>
               A2A Tasks
             </span>
           </a></li>
           <li class="nav-item" data-route="settings"><a href="#/settings">
             <span class="nav-link-inner">
-              <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3" stroke="#60A5FA"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+              <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3" stroke="#60A5FA"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
               Settings
             </span>
           </a></li>
@@ -5019,7 +5126,7 @@
               <span class="user-id">CIS-8004 #1004</span>
             </div>
           </div>
-          <span style="color:var(--accent);font-weight:700;">→</span>
+          <svg class="at-btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14"/><path d="m12 5 7 7-7 7"/></svg>
         </a>
       </div>
     </aside>
@@ -5043,12 +5150,12 @@
               Discover agent services and inspect recorded testnet payment evidence — no wallet connection needed to browse.
             </p>
             <div class="chip-row" style="margin-top:4px;">
-              <a href="#/discover" class="btn-black-pill">Discover services <span>&rarr;</span></a>
-              <a href="#/transactions" class="hero-cta-btn-white">View payment records &rarr;</a>
+              <a href="#/discover" class="btn-black-pill">Discover services <svg class="at-btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14"/><path d="m12 5 7 7-7 7"/></svg></a>
+              <a href="#/transactions" class="hero-cta-btn-white">View payment records <svg class="at-btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14"/><path d="m12 5 7 7-7 7"/></svg></a>
             </div>
           </div>
 
-          <svg viewBox="0 0 320 240" aria-hidden="true" focusable="false"
+          <svg class="at-emblem" viewBox="0 0 320 240" aria-hidden="true" focusable="false"
                xmlns="http://www.w3.org/2000/svg">
             <defs>
               <linearGradient id="at-hero-shield-fill" x1="0%" y1="0%" x2="100%" y2="100%">
@@ -5082,18 +5189,18 @@
           <div class="card-header">
             <div>
               <span class="eyebrow-label">ON-CHAIN VERIFICATION</span>
-              <h3 class="card-title" style="margin-top:2px;">On-Chain Proof Milestones</h3>
+              <h3 class="card-title" style="margin-top:2px;"><svg class="at-sec-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="m8.5 12.2 2.4 2.4 4.6-4.8"/></svg>On-Chain Proof Milestones</h3>
             </div>
             <span class="badge-live">LIVE - TESTNET</span>
           </div>
           <ul class="milestone-list">
-            <li><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-3px"><circle cx="12" cy="12" r="9"/><path d="m8.5 12.2 2.4 2.4 4.6-4.8" stroke="#60A5FA"/></svg> MINT #1004</li>
-            <li><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-3px"><circle cx="12" cy="12" r="9"/><path d="m8.5 12.2 2.4 2.4 4.6-4.8" stroke="#60A5FA"/></svg> SHA-256 2,777 B</li>
+            <li><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-3px"><circle cx="12" cy="12" r="9"/><path d="m8.5 12.2 2.4 2.4 4.6-4.8" stroke="#60A5FA"/></svg> MINT #1004</li>
+            <li><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-3px"><circle cx="12" cy="12" r="9"/><path d="m8.5 12.2 2.4 2.4 4.6-4.8" stroke="#60A5FA"/></svg> SHA-256 2,777 B</li>
             <li>VERIFY PENDING</li>
           </ul>
           <div style="display:flex;align-items:center;justify-content:space-between;font-size:12px;padding-top:4px;border-top:1px solid var(--border-hairline);">
             <span style="color:var(--text-secondary);">Contract <a href="https://ccdexplorer.io/testnet/contract/12802/0" target="_blank" rel="noopener" class="text-link">12802 · 0</a></span>
-            <a href="#/transactions" class="text-link">Inspect Payment Records →</a>
+            <a href="#/transactions" class="text-link">Inspect Payment Records <svg class="at-btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14"/><path d="m12 5 7 7-7 7"/></svg></a>
           </div>
         </div>
 
@@ -5103,7 +5210,7 @@
             <div class="card-header">
               <div>
                 <span class="eyebrow-label">INTERACTIVE ARTIFACT</span>
-                <h3 class="card-title">CIS-8004 Security Shield (#1004)</h3>
+                <h3 class="card-title"><svg class="at-sec-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22s8-3.6 8-10V5.2L12 2 4 5.2V12c0 6.4 8 10 8 10Z"/><path d="m8.8 11.8 2.2 2.2 4.2-4.4"/></svg>CIS-8004 Security Shield (#1004)</h3>
               </div>
               <span class="badge-live">3D INTERACTIVE</span>
             </div>
@@ -5123,7 +5230,7 @@
 
             <div style="display:flex;align-items:center;justify-content:space-between;font-size:12px;color:var(--text-secondary);">
               <span>Blue metallic core · Sky-blue x402 orbit rings</span>
-              <a href="#/identity" class="text-link">5-Dimension Graph →</a>
+              <a href="#/identity" class="text-link">5-Dimension Graph <svg class="at-btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14"/><path d="m12 5 7 7-7 7"/></svg></a>
             </div>
           </div>
 
@@ -5181,7 +5288,7 @@
 
             <div class="verification-split-grid">
               <div class="split-col verified-col">
-                <span class="split-col-title" style="color:#4D7C0F;"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-3px"><circle cx="12" cy="12" r="9"/><path d="m8.5 12.2 2.4 2.4 4.6-4.8" stroke="#60A5FA"/></svg> Verified (Testnet)</span>
+                <span class="split-col-title" style="color:#4D7C0F;"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-3px"><circle cx="12" cy="12" r="9"/><path d="m8.5 12.2 2.4 2.4 4.6-4.8" stroke="#60A5FA"/></svg> Verified (Testnet)</span>
                 <ul class="split-list">
                   <li>• Token #1004 mint &amp; owner</li>
                   <li>• Card SHA-256 (2,777 B)</li>
@@ -5189,7 +5296,7 @@
                 </ul>
               </div>
               <div class="split-col unverified-col">
-                <span class="split-col-title" style="color:#B45309;"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-3px"><path d="M12 3.5 2.8 19.5h18.4L12 3.5Z"/><path d="M12 10v4.5" stroke="#60A5FA"/><path d="M12 17.5h.01" stroke="#60A5FA" stroke-width="2.5"/></svg> Not Verified Yet</span>
+                <span class="split-col-title" style="color:#B45309;"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-3px"><path d="M12 3.5 2.8 19.5h18.4L12 3.5Z"/><path d="M12 10v4.5" stroke="#60A5FA"/><path d="M12 17.5h.01" stroke="#60A5FA" stroke-width="2.5"/></svg> Not Verified Yet</span>
                 <ul class="split-list">
                   <li>• verifyAgent (Pending)</li>
                   <li>• Service health (No endpoint)</li>
@@ -5197,7 +5304,7 @@
               </div>
             </div>
 
-            <a href="#/identity" class="btn-ghost">Open 5-Dimension Verification Center →</a>
+            <a href="#/identity" class="btn-ghost">Open 5-Dimension Verification Center <svg class="at-btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14"/><path d="m12 5 7 7-7 7"/></svg></a>
           </div>
         </div>
 
@@ -5207,7 +5314,7 @@
             <div class="card-header">
               <div class="section-title-group">
                 <span class="eyebrow-label">CALL TELEMETRY</span>
-                <span class="card-title">Platform Analytics</span>
+                <span class="card-title"><svg class="at-sec-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 21h18"/><path d="M7 21v-6M17 21v-9"/><path d="M12 21V6"/></svg>Platform Analytics</span>
                 <span class="badge-inconclusive" id="dashboard-chart-badge">LOADING</span>
               </div>
               <div class="analytics-controls" role="tablist" aria-label="Analytics Time Range">
@@ -5231,10 +5338,10 @@
           <div class="glass-card providers-card">
             <div class="card-header">
               <div class="section-title-group">
-                <span class="card-title">Top Providers</span>
+                <span class="card-title"><svg class="at-sec-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="8" r="6"/><path d="M15.477 12.89 17 22l-5-3-5 3 1.523-9.11"/></svg>Top Providers</span>
                 <span class="badge-inconclusive" id="top-providers-badge">LOADING</span>
               </div>
-              <a href="#/providers" class="text-link">Full Leaderboard →</a>
+              <a href="#/providers" class="text-link">Full Leaderboard <svg class="at-btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14"/><path d="m12 5 7 7-7 7"/></svg></a>
             </div>
             <div class="provider-list" id="top-providers-list"></div>
           </div>
@@ -5244,10 +5351,10 @@
               <span class="eyebrow-label">HTTP 402 SETTLEMENT</span>
               <div style="margin:12px 0;">
               </div>
-              <h3 class="pay-title">Pay with x402</h3>
+              <h3 class="pay-title"><svg class="at-sec-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12V7H5a2 2 0 0 1 0-4h14v4"/><path d="M3 5v14a2 2 0 0 0 2 2h16v-5"/><path d="M18 12a2 2 0 0 0 0 4h4v-4Z"/></svg>Pay with x402</h3>
               <p class="pay-desc">Seamless micropayments for agent calls settled on Concordium.</p>
             </div>
-            <a href="#/discover" class="btn-accent" style="width:100%;display:block;text-align:center;">Browse live services →</a>
+            <a href="#/discover" class="btn-accent" style="width:100%;display:block;text-align:center;">Browse live services <svg class="at-btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14"/><path d="m12 5 7 7-7 7"/></svg></a>
           </div>
         </div>
 
@@ -5256,10 +5363,10 @@
           <div class="card-header">
             <div class="section-title-group">
               <span class="eyebrow-label">SETTLEMENTS</span>
-              <span class="card-title">Earlier settlements — 11 November 2026 (Historical archive)</span>
+              <span class="card-title"><svg class="at-sec-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="3" width="20" height="5" rx="1"/><path d="M4 8v11a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8"/><path d="M10 12h4"/></svg>Earlier settlements — 25–30 November 2026 (Historical archive)</span>
               <span class="badge-live">LIVE - TESTNET</span>
             </div>
-            <a href="#/transactions" class="btn-sm-ghost">Open Settlement Leaderboard →</a>
+            <a href="#/transactions" class="btn-sm-ghost">Open Settlement Leaderboard <svg class="at-btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14"/><path d="m12 5 7 7-7 7"/></svg></a>
           </div>
           <div class="tx-table-wrap" id="dashboard-tx-table-mount"></div>
         </div>
@@ -5273,7 +5380,7 @@
           <div class="providers-hero-top">
             <div>
               <span class="eyebrow-label">02 // OPERATOR DIRECTORY</span>
-              <h1 class="at-page-h1">Agent Service Providers <span class="badge-inconclusive" id="providers-h1-badge">LOADING</span></h1>
+              <h1 class="at-page-h1"><svg class="at-sec-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="7" rx="2"/><rect x="3" y="13" width="18" height="7" rx="2"/><path d="M7 7.5h.01M7 16.5h.01"/></svg>Agent Service Providers <span class="badge-inconclusive" id="providers-h1-badge">LOADING</span></h1>
               <p class="providers-intro-copy">
                 All providers below come from the live service registry (GET /api/services): registered services with their real per-call rates and recorded provider verification. No simulated operator profiles remain.
               </p>
@@ -5296,7 +5403,7 @@
             <div class="live-registry-title-wrap">
               <div class="live-registry-title-line">
                 <span class="eyebrow-label">LIVE REGISTRY ENDPOINT</span>
-                <h2 class="card-title">Registered Providers — <code>GET /api/services</code></h2>
+                <h2 class="card-title"><svg class="at-sec-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="7" rx="2"/><rect x="3" y="13" width="18" height="7" rx="2"/><path d="M7 7.5h.01M7 16.5h.01"/></svg>Registered Providers — <code>GET /api/services</code></h2>
                 <span id="live-registry-badge-slot"><span class="badge-inconclusive">LOADING</span></span>
               </div>
               <span class="live-registry-sub">Read-only query against the production discovery endpoint. Provider verification and its checkedAt timestamp are recorded registry results, not a fresh verification performed by this page.</span>
@@ -5312,7 +5419,7 @@
         <div class="providers-section-bar">
           <div class="providers-section-bar-left">
             <span class="eyebrow-label">LIVE REGISTRY SERVICES</span>
-            <h2 class="providers-section-title">Registered Services</h2>
+            <h2 class="providers-section-title"><svg class="at-sec-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 6h13"/><path d="M8 12h13"/><path d="M8 18h13"/><path d="M3 6h.01"/><path d="M3 12h.01"/><path d="M3 18h.01"/></svg>Registered Services</h2>
             <span class="badge-inconclusive" id="providers-section-badge">LOADING</span>
           </div>
           <span style="font-size:12px;color:var(--text-muted);font-family:var(--font-mono);">Per-call x402 rates from the live registry; the registry carries no usage or volume data</span>
@@ -5325,7 +5432,7 @@
           <div class="card-header">
             <div class="section-title-group">
               <span class="eyebrow-label">LEADERBOARD</span>
-              <span class="card-title">Registered Services (Live Registry)</span>
+              <span class="card-title"><svg class="at-sec-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M2 12h20"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg>Registered Services (Live Registry)</span>
               <span class="badge-inconclusive" id="providers-leaderboard-badge">LOADING</span>
             </div>
             <span style="font-size:12px;color:var(--text-muted);font-family:var(--font-mono);">No usage or volume data — the registry carries none</span>
@@ -5341,7 +5448,7 @@
         <div class="at-page-header">
           <div>
             <span class="eyebrow-label">03 // CALL &amp; ROUTER CATALOG</span>
-            <h1 class="at-page-h1">Discover Agent Services <span class="badge-inconclusive" id="discover-live-badge">LOADING</span></h1>
+            <h1 class="at-page-h1"><svg class="at-sec-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M15.5 8.5 13.5 13.5 8.5 15.5 10.5 10.5Z"/></svg>Discover Agent Services <span class="badge-inconclusive" id="discover-live-badge">LOADING</span></h1>
             <p style="font-size:13.5px;color:var(--text-secondary);margin-top:4px;">
               Services from the live provider registry (GET /api/services). Inspect a service to see what a call costs before using it. <a href="#/transactions" class="text-link">View testnet payment records</a> to inspect existing settlement evidence.
             </p>
@@ -5379,7 +5486,7 @@
           <div class="card-header">
             <div class="section-title-group">
               <span class="eyebrow-label">ROUTER ENDPOINT MATRIX</span>
-              <span class="card-title">x402 Service Endpoints &amp; Rate Schedule</span>
+              <span class="card-title"><svg class="at-sec-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13 2 3 14h9l-1 8 10-12h-9l1-8z"/></svg>x402 Service Endpoints &amp; Rate Schedule</span>
               <span class="badge-inconclusive" id="router-matrix-registry-badge">LOADING</span>
             </div>
             <span class="badge-inconclusive" id="router-matrix-endpoints-badge">LOADING</span>
@@ -5395,7 +5502,7 @@
         <div class="at-page-header">
           <div>
             <span class="eyebrow-label">04 // EXTERNAL AGENT RUNTIMES</span>
-            <h1 class="at-page-h1">My Agents <span class="badge-inconclusive" id="agents-live-badge">LOADING</span></h1>
+            <h1 class="at-page-h1"><svg class="at-sec-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5" y="8" width="14" height="11" rx="3"/><path d="M12 8V4.5"/><circle cx="9.5" cy="13.5" r="1" fill="currentColor" stroke="none"/><circle cx="14.5" cy="13.5" r="1" fill="currentColor" stroke="none"/><path d="M9.5 16.5h5"/></svg>My Agents <span class="badge-inconclusive" id="agents-live-badge">LOADING</span></h1>
             <p style="font-size:13.5px;color:var(--text-secondary);margin-top:4px;">
               Connect your owner wallet to view and manage your agents. Each agent has its own dedicated Concordium Testnet wallet, provisioned under your connected owner account. On desktop Chrome, use the Concordium Browser Wallet extension.
             </p>
@@ -5404,13 +5511,14 @@
         </div>
 
         <div class="at-state-panel" id="agents-owner-state" role="status" aria-live="polite">
-          <div class="at-state-title">Owner wallet not connected.</div>
+          <div class="at-state-title"><svg class="at-sec-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12V7H5a2 2 0 0 1 0-4h14v4"/><path d="M3 5v14a2 2 0 0 0 2 2h16v-5"/><path d="M18 12a2 2 0 0 0 0 4h4v-4Z"/></svg>Owner wallet not connected.</div>
           <div class="at-state-body">Connect your owner wallet to view and manage your agents. <a href="#/transactions" class="text-link">View payment records</a> to inspect recorded agent attribution without connecting.</div>
         </div>
 
         <!-- Real empty state: shown only when the owner has no agent wallets yet. -->
         <div class="at-empty-state" id="agents-empty-state" hidden>
           <div class="at-empty-left">
+            <svg class="at-empty-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M22 12h-6l-2 3h-4l-2-3H2"/><path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"/></svg>
             <div>
               <div style="font-weight:700;font-size:14px;color:var(--text-primary);">No agents yet — create your first agent below.</div>
               <div style="font-size:12px;color:var(--text-secondary);">Creating an agent pairs its CIS-8004 identity with your wallet and provisions its dedicated Testnet wallet.</div>
@@ -5449,7 +5557,7 @@
           <div class="inspector-card" id="agent-connect-panel" hidden>
             <div class="card-header">
               <div class="section-title-group">
-                <span class="card-title" id="agent-connect-heading">Create Agent &amp; Provision Wallet</span>
+                <span class="card-title" id="agent-connect-heading"><svg class="at-sec-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M19 8v6"/><path d="M22 11h-6"/></svg>Create Agent &amp; Provision Wallet</span>
               </div>
             </div>
             <p style="font-size:12.5px;color:var(--text-secondary);background:var(--bg-subtle);border:1px solid var(--border-hairline);padding:10px 12px;border-radius:var(--radius-xs);">
@@ -5493,7 +5601,7 @@
               <span style="display:flex;gap:6px;flex-wrap:wrap;">
                 <button type="button" class="btn-sm-ghost" id="owner-authorize-btn">Authorize owner (separate)</button>
                 <button type="button" class="btn-sm-ghost" id="owner-revoke-btn">Revoke owner auth</button>
-                <button type="button" class="btn-sm-accent" id="create-agent-btn">Create Agent &amp; Provision Wallet →</button>
+                <button type="button" class="btn-sm-accent" id="create-agent-btn">Create Agent &amp; Provision Wallet <svg class="at-btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14"/><path d="m12 5 7 7-7 7"/></svg></button>
               </span>
             </div>
           </div>
@@ -5508,9 +5616,9 @@
         <div class="inspector-card" id="agent-wallet-detail-panel" hidden style="margin-top:16px;">
           <div class="card-header">
             <div class="section-title-group">
-              <span class="card-title">Agent Wallet Detail</span>
+              <span class="card-title"><svg class="at-sec-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12V7H5a2 2 0 0 1 0-4h14v4"/><path d="M3 5v14a2 2 0 0 0 2 2h16v-5"/><path d="M18 12a2 2 0 0 0 0 4h4v-4Z"/></svg>Agent Wallet Detail</span>
             </div>
-            <a href="#/agents" class="btn-sm-ghost">← All Agents</a>
+            <a href="#/agents" class="btn-sm-ghost"><svg class="at-btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19 12H5"/><path d="m12 19-7-7 7-7"/></svg>All Agents</a>
           </div>
           <p id="agent-wallet-detail-status" role="status" aria-live="polite" style="font-size:12.5px;color:var(--text-secondary);">Loading wallet…</p>
           <div id="agent-wallet-detail-body"></div>
@@ -5546,24 +5654,24 @@
         <div class="at-page-header">
           <div>
             <span class="eyebrow-label">04b // AGENT-TO-AGENT (A2A) TASKS</span>
-            <h1 class="at-page-h1">A2A Tasks</h1>
+            <h1 class="at-page-h1"><svg class="at-sec-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m16 3 4 4-4 4"/><path d="M20 7H4"/><path d="m8 21-4-4 4-4"/><path d="M4 17h16"/></svg>A2A Tasks</h1>
             <p style="font-size:13.5px;color:var(--text-secondary);margin-top:4px;">
               Tasks on the AgentTrust provider agent (token #1004) over the A2A JSON-RPC protocol. The Agent Card is fetched live, task records come from the durable A2A task store, and a paid skill shows its payment requirement and settlement evidence — never a simulated result.
             </p>
           </div>
-          <button type="button" class="btn-accent" id="a2a-refresh-btn">↻ Refresh</button>
+          <button type="button" class="btn-accent" id="a2a-refresh-btn"><svg class="at-btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M23 4v6h-6"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>Refresh</button>
         </div>
 
         <div class="at-state-panel" id="a2a-state-panel" role="status" aria-live="polite" hidden>
-          <div class="at-state-title">The website cannot currently reach the A2A API.</div>
-          <div class="at-state-body">No A2A API base URL is configured in this website build, so no request was made. The A2A backend itself exists; this website build has no connection to it. Task submission and history are unavailable here. <a href="#/identity" class="text-link">View agent identity</a> for token #1004.</div>
+          <div class="at-state-title"><svg class="at-sec-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m10.29 3.86-8.2 14.14A2 2 0 0 0 3.82 21h16.36a2 2 0 0 0 1.73-3L13.71 3.86a2 2 0 0 0-3.42 0Z"/><path d="M12 9v4"/><path d="M12 17h.01"/></svg>The website cannot currently reach the A2A API.</div>
+          <div class="at-state-body">The A2A API is not configured — task submission and history are unavailable here. <a href="#/settings" class="text-link">Open Settings</a> to check the API configuration. <a href="#/identity" class="text-link">View agent identity</a> for token #1004.<details class="at-api-details"><summary>Details</summary>No A2A API base URL is configured in this website build, so no request was made. The A2A backend itself exists; this website build has no connection to it.</details></div>
         </div>
 
         <!-- Agent Card (fetched live from the A2A server). -->
         <div class="inspector-card" id="a2a-card-panel" style="margin-bottom:16px;">
           <div class="card-header">
             <div class="section-title-group">
-              <span class="card-title">Agent Card — AgentTrust Gateway (token #1004)</span>
+              <span class="card-title"><svg class="at-sec-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="5" width="20" height="14" rx="2"/><path d="M2 10h20"/></svg>Agent Card — AgentTrust Gateway (token #1004)</span>
             </div>
           </div>
           <p id="a2a-card-status" role="status" aria-live="polite" style="font-size:12.5px;color:var(--text-secondary);">Loading the Agent Card…</p>
@@ -5577,7 +5685,7 @@
         <div class="inspector-card" id="a2a-submit-panel" style="margin-bottom:16px;">
           <div class="card-header">
             <div class="section-title-group">
-              <span class="card-title">Submit a Task</span>
+              <span class="card-title"><svg class="at-sec-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m22 2-7 20-4-9-9-4Z"/><path d="M22 2 11 13"/></svg>Submit a Task</span>
             </div>
           </div>
           <p style="font-size:12.5px;color:var(--text-secondary);background:var(--bg-subtle);border:1px solid var(--border-hairline);padding:10px 12px;border-radius:var(--radius-xs);">
@@ -5607,7 +5715,7 @@
           <div id="a2a-submit-status" role="status" aria-live="polite" style="font-size:12.5px;color:var(--text-secondary);padding:8px 0;"></div>
           <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:12px;padding-top:6px;">
             <span id="a2a-poll-note" style="font-size:12px;color:var(--text-secondary)"></span>
-            <button type="button" class="btn-sm-accent" id="a2a-submit-btn">Submit Task →</button>
+            <button type="button" class="btn-sm-accent" id="a2a-submit-btn" disabled><svg class="at-btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m22 2-7 20-4-9-9-4Z"/><path d="M22 2 11 13"/></svg>Submit Task</button>
           </div>
           <div id="a2a-submit-result" style="margin-top:12px;"></div>
         </div>
@@ -5616,7 +5724,7 @@
         <div class="inspector-card" id="a2a-history-panel">
           <div class="card-header">
             <div class="section-title-group">
-              <span class="card-title">Task History</span>
+              <span class="card-title"><svg class="at-sec-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 6v6l4 2"/></svg>Task History</span>
             </div>
           </div>
           <p id="a2a-tasks-status" role="status" aria-live="polite" style="font-size:12.5px;color:var(--text-secondary);">Loading tasks…</p>
@@ -5640,7 +5748,7 @@
         <div class="inspector-card" id="a2a-detail-panel" style="margin-top:16px;" hidden>
           <div class="card-header">
             <div class="section-title-group">
-              <span class="card-title">Task Detail</span>
+              <span class="card-title"><svg class="at-sec-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8Z"/><path d="M14 2v6h6"/><path d="M16 13H8"/><path d="M16 17H8"/><path d="M10 9H8"/></svg>Task Detail</span>
             </div>
           </div>
           <p id="a2a-detail-status" role="status" aria-live="polite" style="font-size:12.5px;color:var(--text-secondary);"></p>
@@ -5655,7 +5763,7 @@
         <div class="at-page-header">
           <div>
             <span class="eyebrow-label">05 // ACCOUNT CUSTODY &amp; SIGNING</span>
-            <h1 class="at-page-h1">Concordium Wallet <span class="badge-inconclusive" id="wallet-title-badge">DISCONNECTED</span></h1>
+            <h1 class="at-page-h1"><svg class="at-sec-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12V7H5a2 2 0 0 1 0-4h14v4"/><path d="M3 5v14a2 2 0 0 0 2 2h16v-5"/><path d="M18 12a2 2 0 0 0 0 4h4v-4Z"/></svg>Concordium Wallet <span class="badge-inconclusive" id="wallet-title-badge">DISCONNECTED</span></h1>
           </div>
           <span class="badge-live">Concordium Testnet</span>
         </div>
@@ -5666,7 +5774,7 @@
             <div class="card-header">
               <div>
                 <span class="eyebrow-label">WALLET BALANCE</span>
-                <h2 class="card-title" style="font-size:18px;margin-top:2px;">Concordium Account Session</h2>
+                <h2 class="card-title" style="font-size:18px;margin-top:2px;"><svg class="at-sec-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="7.5" cy="15.5" r="4.5"/><path d="m11 12 9.5-9.5"/><path d="m15 5 3 3"/></svg>Concordium Account Session</h2>
               </div>
             </div>
 
@@ -5745,9 +5853,6 @@
 
             <!-- Wallet connection lives in the global header, not on this
                  page. This page shows session info only. -->
-            <div style="display:flex;align-items:center;flex-wrap:wrap;gap:12px;">
-              <button type="button" class="btn-sm-ghost" id="connect-wallet-secondary-btn">Inspect WalletConnect Spec →</button>
-            </div>
             <!-- Real wallet connection state (T5). Shows only server-derived
                  data: account, network, agent, pairing, session status/expiry.
                  No balances, no transaction history, no demo content. The
@@ -5773,7 +5878,7 @@
           <div class="inspector-card" style="justify-content:space-between;">
             <div>
               <div class="card-header" style="margin-bottom:12px;">
-                <span class="card-title">Network Environment Separation</span>
+                <span class="card-title"><svg class="at-sec-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22s8-3.6 8-10V5.2L12 2 4 5.2V12c0 6.4 8 10 8 10Z"/><path d="m8.8 11.8 2.2 2.2 4.2-4.4"/></svg>Network Environment Separation</span>
                 <span class="badge-live">TESTNET RECORDS</span>
               </div>
               <div class="kv-list">
@@ -5799,7 +5904,7 @@
                 </div>
               </div>
             </div>
-            <a href="#/transactions" class="btn-ghost">Inspect Real Testnet Transactions →</a>
+            <a href="#/transactions" class="btn-ghost">Inspect Real Testnet Transactions <svg class="at-btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14"/><path d="m12 5 7 7-7 7"/></svg></a>
           </div>
         </div>
 
@@ -5828,10 +5933,10 @@
           <div class="card-header">
             <div class="section-title-group">
               <span class="eyebrow-label">DEDICATED AGENT WALLETS</span>
-              <span class="card-title">Agent Wallets (Concordium Testnet)</span>
+              <span class="card-title"><svg class="at-sec-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12V7H5a2 2 0 0 1 0-4h14v4"/><path d="M3 5v14a2 2 0 0 0 2 2h16v-5"/><path d="M18 12a2 2 0 0 0 0 4h4v-4Z"/></svg>Agent Wallets (Concordium Testnet)</span>
               <span class="badge-inconclusive" id="agent-wallets-badge">LOADING</span>
             </div>
-            <button type="button" class="btn-sm-ghost" id="refresh-agent-wallets-btn">Refresh ↻</button>
+            <button type="button" class="btn-sm-ghost" id="refresh-agent-wallets-btn"><svg class="at-btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M23 4v6h-6"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>Refresh</button>
           </div>
           <p id="agent-wallets-status" role="status" aria-live="polite" style="font-size:12.5px;color:var(--text-secondary);margin:0 0 12px;">Loading agent wallets…</p>
           <div class="tx-table-wrap" id="agent-wallets-mount"></div>
@@ -5842,7 +5947,7 @@
           <div class="card-header">
             <div class="section-title-group">
               <span class="eyebrow-label">ON-CHAIN LEDGER</span>
-              <span class="card-title">Reference Testnet Settlement Overview (Token #1004)</span>
+              <span class="card-title"><svg class="at-sec-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8Z"/><path d="M14 2v6h6"/><path d="M16 13H8"/><path d="M16 17H8"/><path d="M10 9H8"/></svg>Reference Testnet Settlement Overview (Token #1004)</span>
               <span class="badge-live">LIVE - TESTNET</span>
             </div>
           </div>
@@ -5895,7 +6000,7 @@
         <div class="at-page-header">
           <div>
             <span class="eyebrow-label">06 // DELEGATED SPENDING GUARDRAILS</span>
-            <h1 class="at-page-h1">Agent Permissions <span id="permissions-draft-badge" class="badge-inconclusive">LOADING</span></h1>
+            <h1 class="at-page-h1"><svg class="at-sec-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/><path d="M12 15.5v2"/></svg>Agent Permissions <span id="permissions-draft-badge" class="badge-inconclusive">LOADING</span></h1>
             <p style="font-size:13.5px;color:var(--text-secondary);margin-top:4px;">
               Spending policy for an agent is stored in the backend PermissionManager and enforced before the agent signs any payment. Connect your owner wallet to view and set a policy.
             </p>
@@ -5906,7 +6011,7 @@
           <!-- Left: Real Permission Form -->
           <div class="inspector-card">
             <div class="card-header">
-              <span class="card-title">Spending Policy</span>
+              <span class="card-title"><svg class="at-sec-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 21v-7"/><path d="M4 10V3"/><path d="M12 21v-9"/><path d="M12 8V3"/><path d="M20 21v-5"/><path d="M20 12V3"/><path d="M1 14h6"/><path d="M9 8h6"/><path d="M17 16h6"/></svg>Spending Policy</span>
               <span class="badge-inconclusive" id="perm-form-badge">LOADING</span>
             </div>
 
@@ -5985,7 +6090,7 @@
           <!-- Right: Recipient Allowlist from the live registry -->
           <div class="inspector-card">
             <div class="card-header">
-              <span class="card-title">Recipient Addresses (Live Registry)</span>
+              <span class="card-title"><svg class="at-sec-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>Recipient Addresses (Live Registry)</span>
               <span class="badge-inconclusive" id="perm-recipients-badge">LOADING</span>
             </div>
             <p style="font-size:12px;color:var(--text-secondary);">
@@ -6000,7 +6105,7 @@
           <div class="card-header">
             <div class="section-title-group">
               <span class="eyebrow-label">POLICY LEDGER</span>
-              <span class="card-title">Active Permission &amp; Pending Approvals</span>
+              <span class="card-title"><svg class="at-sec-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="m8.5 12.2 2.4 2.4 4.6-4.8"/></svg>Active Permission &amp; Pending Approvals</span>
               <span class="badge-inconclusive" id="perm-table-badge">LOADING</span>
             </div>
           </div>
@@ -6017,7 +6122,7 @@
                 </tr>
               </thead>
               <tbody id="perm-table-body">
-                <tr><td colspan="6" style="font-size:12.5px;color:var(--text-secondary);">No policies yet — grant your first permission using the form above. <button type="button" class="btn-sm-ghost perm-empty-cta" style="margin-left:8px;">Grant your first permission →</button></td></tr>
+                <tr><td colspan="6" style="font-size:12.5px;color:var(--text-secondary);"><svg class="at-status-ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M22 12h-6l-2 3h-4l-2-3H2"/><path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"/></svg>No policies yet — grant your first permission using the form above. <button type="button" class="btn-sm-ghost perm-empty-cta" style="margin-left:8px;">Grant your first permission <svg class="at-btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14"/><path d="m12 5 7 7-7 7"/></svg></button></td></tr>
               </tbody>
             </table>
           </div>
@@ -6033,7 +6138,7 @@
           <div class="vc-top-bar">
             <div class="section-title-group">
               <span class="eyebrow-label">07 // ON-CHAIN IDENTITY DOSSIER</span>
-              <h1 class="card-title" style="font-size:20px;"><span class="at-sec-num" aria-hidden="true">04</span><svg class="at-sec-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22s8-3.6 8-10V5.2L12 2 4 5.2V12c0 6.4 8 10 8 10Z"/><path d="m8.8 11.8 2.2 2.2 4.2-4.4"/></svg><span id="identity-title-name">AgentTrust Gateway</span> &middot; <span id="identity-title-token">Token #…</span></h1>
+              <h1 class="card-title" style="font-size:20px;"><svg class="at-sec-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22s8-3.6 8-10V5.2L12 2 4 5.2V12c0 6.4 8 10 8 10Z"/><path d="m8.8 11.8 2.2 2.2 4.2-4.4"/></svg>AgentTrust Gateway &middot; Token #1004</h1>
               <span class="badge-live">LIVE - TESTNET</span>
               <span class="badge-pending">PRODUCTION VERIFICATION PENDING</span>
             </div>
@@ -6062,7 +6167,7 @@
                 <div class="kv-row">
                   <div class="kv-label-line">
                     <span class="kv-label">Owner Account</span>
-                    <button type="button" class="copy-pill-btn" id="passport-owner-account-copy">Copy</button>
+                    <button type="button" class="copy-pill-btn" id="passport-owner-account-copy"><svg class="at-btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>Copy</button>
                   </div>
                   <span class="kv-val kv-val-break" id="passport-owner-account-value">not verified</span>
                 </div>
@@ -6100,7 +6205,7 @@
                 <div class="card-header">
                   <div>
                     <span class="eyebrow-label">LIVE FETCH</span>
-                    <h2 class="card-title" style="margin-top:2px;">Live Agent Card</h2>
+                    <h2 class="card-title" style="margin-top:2px;"><svg class="at-sec-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="5" width="20" height="14" rx="2"/><path d="M2 10h20"/></svg>Live Agent Card</h2>
                   </div>
                   <span class="badge-inconclusive" id="identity-live-card-badge">LOADING</span>
                 </div>
@@ -6115,7 +6220,7 @@
             <!-- Right: Interactive 3D Identity Node Graph on Light Surface + Detail Panel + 5 Evidence Buttons -->
             <div class="vc-interactive-hub">
               <div class="card-header">
-                <span class="card-title">Verification evidence — five dimensions</span>
+                <span class="card-title"><svg class="at-sec-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="m8.5 12.2 2.4 2.4 4.6-4.8"/></svg>Verification evidence — five dimensions</span>
                 <span style="font-size:11.5px;color:var(--text-muted)">Select a dimension to inspect it; the 3D graph below is a companion view</span>
               </div>
 
@@ -6154,11 +6259,11 @@
                       <line x1="160" y1="140" x2="27" y2="105" stroke="#16A34A" stroke-width="1.5"/>
                       <path d="M160 88 C185 90, 205 98, 208 110 C206 160, 186 185, 160 198 C134 185, 114 160, 112 110 C115 98, 135 90, 160 88 Z" fill="#2563EB" stroke="#111111" stroke-width="2"/>
                       <text x="160" y="152" text-anchor="middle" fill="#FFFFFF" font-size="13" font-weight="700" font-family="sans-serif">#1004</text>
-                      <g class="id-fb-node" data-node-index="0"><circle cx="160" cy="25" r="13" fill="#0A1633" stroke="#38BDF8" stroke-width="1.5"/><path d="M155.5 25.5l3 3 5-5.5" fill="none" stroke="#60A5FA" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"/></g>
-                      <g class="id-fb-node" data-node-index="1"><circle cx="293" cy="105" r="13" fill="#0A1633" stroke="#38BDF8" stroke-width="1.5"/><path d="M288.5 105.5l3 3 5-5.5" fill="none" stroke="#60A5FA" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"/></g>
-                      <g class="id-fb-node" data-node-index="2"><circle cx="242" cy="233" r="13" fill="#0A1633" stroke="#38BDF8" stroke-width="1.5"/><path d="M242 227v6l4 2" fill="none" stroke="#60A5FA" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"/></g>
-                      <g class="id-fb-node" data-node-index="3"><circle cx="78" cy="233" r="13" fill="#0A1633" stroke="#38BDF8" stroke-width="1.5"/><path d="M78 227v6l4 2" fill="none" stroke="#60A5FA" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"/></g>
-                      <g class="id-fb-node" data-node-index="4"><circle cx="27" cy="105" r="13" fill="#0A1633" stroke="#38BDF8" stroke-width="1.5"/><path d="M22.5 105.5l3 3 5-5.5" fill="none" stroke="#60A5FA" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"/></g>
+                      <g class="id-fb-node" data-node-index="0"><circle cx="160" cy="25" r="13" fill="#0A1633" stroke="#38BDF8" stroke-width="1.5"/><path d="M155.5 25.5l3 3 5-5.5" fill="none" stroke="#60A5FA" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></g>
+                      <g class="id-fb-node" data-node-index="1"><circle cx="293" cy="105" r="13" fill="#0A1633" stroke="#38BDF8" stroke-width="1.5"/><path d="M288.5 105.5l3 3 5-5.5" fill="none" stroke="#60A5FA" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></g>
+                      <g class="id-fb-node" data-node-index="2"><circle cx="242" cy="233" r="13" fill="#0A1633" stroke="#38BDF8" stroke-width="1.5"/><path d="M242 227v6l4 2" fill="none" stroke="#60A5FA" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></g>
+                      <g class="id-fb-node" data-node-index="3"><circle cx="78" cy="233" r="13" fill="#0A1633" stroke="#38BDF8" stroke-width="1.5"/><path d="M78 227v6l4 2" fill="none" stroke="#60A5FA" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></g>
+                      <g class="id-fb-node" data-node-index="4"><circle cx="27" cy="105" r="13" fill="#0A1633" stroke="#38BDF8" stroke-width="1.5"/><path d="M22.5 105.5l3 3 5-5.5" fill="none" stroke="#60A5FA" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></g>
                     </svg>
                     <span style="font-size:11px;color:var(--text-secondary)">Static diagram (Fallback Mode — WebGL unavailable)</span>
                   </div>
@@ -6197,18 +6302,18 @@
         <div class="at-page-header">
           <div>
             <span class="eyebrow-label">08 // SETTLEMENTS &amp; RECEIPTS</span>
-            <h1 class="at-page-h1">Testnet Payment Records</h1>
+            <h1 class="at-page-h1"><svg class="at-sec-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 3h12v18l-2-1.5-2 1.5-2-1.5-2 1.5-2-1.5L6 21V3Z"/><path d="M9.5 8h5M9.5 12h5"/></svg>Testnet Payment Records</h1>
             <p style="font-size:13.5px;color:var(--text-secondary);margin-top:4px;">
               View recorded settlement evidence. Viewing records does not make a payment.
             </p>
           </div>
-          <a href="#/identity" class="btn-sm-ghost">Token #1004 Passport &rarr;</a>
+          <a href="#/identity" class="btn-sm-ghost">Token #1004 Passport <svg class="at-btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14"/><path d="m12 5 7 7-7 7"/></svg></a>
         </div>
 
         <!-- Live Settlements (Facilitator Records) — newest first, from GET /api/payments -->
         <div class="tx-panel" id="live-payments-section">
           <div class="card-header">
-            <span class="card-title">Live Settlements — Facilitator Records</span>
+            <span class="card-title"><svg class="at-sec-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M22 12h-4l-3 9L9 3l-3 9H2"/></svg>Live Settlements — Facilitator Records</span>
           </div>
           <p id="live-payment-summary" role="status" aria-live="polite">Loading payment records from GET /api/payments… Counts are not yet available. This read-only request does not make a payment.</p>
           <div class="tx-filter-bar" id="live-tx-filter-bar">
@@ -6241,10 +6346,10 @@
         <!-- Cryptographic Settlement Receipt Detail Panel (closed until a row is inspected) -->
         <div class="inspector-card" id="tx-detail-inspector" hidden></div>
 
-        <!-- Earlier Settlements — 11 November 2026 (Historical Archive), collapsed -->
+        <!-- Earlier Settlements — 25–30 November 2026 (Historical Archive), collapsed -->
         <details class="at-details" id="archive-details">
-          <summary>Historical archive &middot; 11 Nov 2026 <span class="badge-demo">HISTORICAL ARCHIVE</span></summary>
-          <p class="at-summary-line" style="margin:8px 0 12px;">Four earlier settlements from 11 November 2026. Archive records are not counted in the live totals above, and their finality is not confirmed. The highlighted row is the settlement whose receipt is shown in the inspector above — select any row to inspect it.</p>
+          <summary>Historical archive &middot; 25–30 Nov 2026 <span class="badge-demo"><svg class="at-status-ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="3" width="20" height="5" rx="1"/><path d="M4 8v11a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8"/><path d="M10 12h4"/></svg>HISTORICAL ARCHIVE</span></summary>
+          <p class="at-summary-line" style="margin:8px 0 12px;">Four earlier settlements from 25–30 November 2026. Archive records are not counted in the live totals above, and their finality is not confirmed. The highlighted row is the settlement whose receipt is shown in the inspector above — select any row to inspect it.</p>
           <div class="tx-table-wrap" id="transactions-page-table-mount"></div>
         </details>
         <details class="at-details" style="margin-top:16px;">
@@ -6260,13 +6365,13 @@
         <div class="at-page-header">
           <div>
             <span class="eyebrow-label">09 // PAYMENT ANALYTICS</span>
-            <h1 class="at-page-h1">Payment analytics</h1>
+            <h1 class="at-page-h1"><svg class="at-sec-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 21h18"/><path d="M7 21v-6M17 21v-9"/><path d="M12 21V6"/></svg>Payment analytics</h1>
             <p class="at-summary-line" id="analytics-live-summary" role="status" aria-live="polite">Loading live payment records…</p>
             <p style="font-size:13.5px;color:var(--text-secondary);margin-top:4px;">
               Daily counts of the returned live payment records. Ranges change the view of returned records, not the API&rsquo;s coverage.
             </p>
           </div>
-          <a href="#/transactions" class="btn-sm-ghost">View payment records &rarr;</a>
+          <a href="#/transactions" class="btn-sm-ghost">View payment records <svg class="at-btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14"/><path d="m12 5 7 7-7 7"/></svg></a>
         </div>
 
         <div class="stats-grid" id="analytics-stats-grid"></div>
@@ -6276,7 +6381,7 @@
             <div class="card-header">
               <div class="section-title-group">
                 <span class="eyebrow-label">CALL STATISTICS</span>
-                <span class="card-title">Daily Payment Records (Live)</span>
+                <span class="card-title"><svg class="at-sec-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 21h18"/><path d="M7 21v-6M17 21v-9"/><path d="M12 21V6"/></svg>Daily Payment Records (Live)</span>
                 <span class="badge-inconclusive" id="analytics-chart-badge">LOADING</span>
               </div>
               <div class="analytics-controls" role="tablist" aria-label="Call Statistics Time Range">
@@ -6300,7 +6405,7 @@
           <div class="inspector-card" style="justify-content:space-between;">
             <div>
               <div class="card-header">
-                <span class="card-title">Category Share</span>
+                <span class="card-title"><svg class="at-sec-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21.21 15.89A10 10 0 1 1 8 2.83"/><path d="M22 12A10 10 0 0 0 12 2v10z"/></svg>Category Share</span>
                 <span class="badge-inconclusive">NOT AVAILABLE</span>
               </div>
               <p style="font-size:12px;color:var(--text-secondary);margin-top:4px;">
@@ -6310,7 +6415,7 @@
           </div>
         </div>
 
-        <p style="margin-top:16px;"><a href="#/discover" class="btn-sm-ghost">Browse registered services &rarr;</a></p>
+        <p style="margin-top:16px;"><a href="#/discover" class="btn-sm-ghost">Browse registered services <svg class="at-btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14"/><path d="m12 5 7 7-7 7"/></svg></a></p>
       </section>
 
       <!-- =====================================================================
@@ -6320,7 +6425,7 @@
         <div class="at-page-header">
           <div>
             <span class="eyebrow-label">10 // SYSTEM DOCS &amp; BOUNDARY SPECIFICATION</span>
-            <h1 class="at-page-h1">Settings &amp; Protocol Manifest</h1>
+            <h1 class="at-page-h1"><svg class="at-sec-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>Settings &amp; Protocol Manifest</h1>
           </div>
           <span class="badge-verified">Local Preferences</span>
         </div>
@@ -6330,7 +6435,7 @@
         <div style="display:flex;flex-direction:column;gap:18px;">
           <div class="inspector-card" id="settings-card-appearance">
             <div class="card-header">
-              <span class="card-title">Local preferences</span>
+              <span class="card-title"><svg class="at-sec-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 21v-7"/><path d="M4 10V3"/><path d="M12 21v-9"/><path d="M12 8V3"/><path d="M20 21v-5"/><path d="M20 12V3"/><path d="M1 14h6"/><path d="M9 8h6"/><path d="M17 16h6"/></svg>Local preferences</span>
             </div>
             <div style="display:flex;flex-direction:column;gap:12px;">
               <div class="inspector-field" style="flex-direction:row;align-items:center;justify-content:space-between;">
@@ -6396,7 +6501,7 @@
           <!-- Docs & Spec: protocol documentation, not preferences. -->
           <div class="inspector-card" id="settings-card-manifest">
             <div class="card-header">
-              <span class="card-title">Docs &amp; Spec</span>
+              <span class="card-title"><svg class="at-sec-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg>Docs &amp; Spec</span>
               <span class="badge-live">AUDIT SPEC</span>
             </div>
             <div style="margin-bottom:12px;">
@@ -6443,45 +6548,28 @@
       <!-- Site footer (T4.3): once in the shell, renders on every route. -->
       <footer class="at-site-footer">
         <div class="at-footer-inner">
-          <div class="at-footer-grid">
-            <div class="at-footer-brand">
-              <a href="/" class="brand">
-                <svg class="brand-logo" viewBox="0 0 48 48" fill="none">
-                  <rect x="3" y="3" width="42" height="42" rx="10" fill="#0A1633"/>
-                  <path d="M24 10 12 36h6.5L24 24.5 29.5 36H36L24 10Z" fill="#FFFFFF"/>
-                  <rect x="19" y="29" width="10" height="4" rx="1" fill="#38BDF8"/>
-                </svg>
-                <div>
-                  <span class="brand-title">AgentTrust</span>
-                  <span class="brand-sub">x402</span>
-                </div>
-              </a>
-              <p>Secure &amp; transparent AI agent economy on Concordium. Identity, permission, and settlement — verifiable on-chain.</p>
-              <div style="margin-top:16px;"><span class="badge-live">Concordium Testnet</span></div>
-            </div>
-            <div class="at-footer-col">
-              <h4>Product</h4>
+          <div class="at-footer-compact">
+            <a href="#/dashboard" class="brand">
+              <svg class="brand-logo at-emblem" viewBox="0 0 48 48" fill="none">
+                <rect x="3" y="3" width="42" height="42" rx="10" fill="#0A1633"/>
+                <path d="M24 10 12 36h6.5L24 24.5 29.5 36H36L24 10Z" fill="#FFFFFF"/>
+                <rect x="19" y="29" width="10" height="4" rx="1" fill="#38BDF8"/>
+              </svg>
+              <span class="brand-title">AgentTrust&nbsp;x402</span>
+            </a>
+            <nav class="at-footer-links" aria-label="Footer">
               <a href="#/dashboard">Dashboard</a>
               <a href="#/discover">Discover agents</a>
               <a href="#/transactions">Transactions</a>
-            </div>
-            <div class="at-footer-col">
-              <h4>Developers</h4>
-              <a href="#/settings">Docs &amp; Spec</a>
               <a href="#/identity">Agent identity</a>
+              <a href="#/settings">Settings</a>
               <a href="https://api.sabokun.my.id/agenttrust/.well-known/agent-card.json" target="_blank" rel="noopener">Agent card (JSON)</a>
               <a href="https://api.sabokun.my.id/agenttrust/api/payments" target="_blank" rel="noopener">Live payments API</a>
-            </div>
-            <div class="at-footer-col">
-              <h4>Resources</h4>
-              <a href="/">Landing page</a>
-              <a href="https://wallet.sabokun.my.id" target="_blank" rel="noopener">Production site</a>
               <a href="https://ccdexplorer.io/testnet/" target="_blank" rel="noopener">CCDExplorer (Testnet)</a>
-            </div>
-          </div>
-          <div class="at-footer-bottom">
-            <span>© 2026 AgentTrust x402</span>
-            <span>Built on Concordium · Powered by x402 · All figures are live Testnet data</span>
+              <a href="https://wallet.sabokun.my.id" target="_blank" rel="noopener">Production site</a>
+              <a href="/">Landing page</a>
+            </nav>
+            <span class="at-footer-meta">© 2026 AgentTrust x402 · Concordium Testnet · All figures are live Testnet data</span>
           </div>
         </div>
       </footer>
@@ -6491,19 +6579,19 @@
   <!-- MOBILE DEDICATED BOTTOM NAVIGATION (4 PRIMARY ROUTES) -->
   <nav class="mobile-bottom-nav" aria-label="Mobile Primary Navigation">
     <a href="#/dashboard" class="mobile-nav-link active" data-mobile-route="dashboard">
-      <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M3 10.5 12 3l9 7.5"/><path d="M5 9.5V21h14V9.5"/><path d="M10 21v-6h4v6" stroke="#60A5FA"/></svg>
+      <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 10.5 12 3l9 7.5"/><path d="M5 9.5V21h14V9.5"/><path d="M10 21v-6h4v6" stroke="#60A5FA"/></svg>
       <span>Dashboard</span>
     </a>
     <a href="#/discover" class="mobile-nav-link" data-mobile-route="discover">
-      <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M15.5 8.5 13.5 13.5 8.5 15.5 10.5 10.5Z" stroke="#60A5FA"/></svg>
+      <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M15.5 8.5 13.5 13.5 8.5 15.5 10.5 10.5Z" stroke="#60A5FA"/></svg>
       <span>Discover</span>
     </a>
     <a href="#/transactions" class="mobile-nav-link" data-mobile-route="transactions">
-      <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3h12v18l-2-1.5-2 1.5-2-1.5-2 1.5-2-1.5L6 21V3Z"/><path d="M9.5 8h5M9.5 12h5" stroke="#60A5FA"/></svg>
+      <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3h12v18l-2-1.5-2 1.5-2-1.5-2 1.5-2-1.5L6 21V3Z"/><path d="M9.5 8h5M9.5 12h5" stroke="#60A5FA"/></svg>
       <span>Transactions</span>
     </a>
     <a href="#/identity" class="mobile-nav-link" data-mobile-route="identity">
-      <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-3.6 8-10V5.2L12 2 4 5.2V12c0 6.4 8 10 8 10Z"/><path d="m8.8 11.8 2.2 2.2 4.2-4.4" stroke="#60A5FA"/></svg>
+      <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-3.6 8-10V5.2L12 2 4 5.2V12c0 6.4 8 10 8 10Z"/><path d="m8.8 11.8 2.2 2.2 4.2-4.4" stroke="#60A5FA"/></svg>
       <span>Identity</span>
     </a>
   </nav>
@@ -6706,8 +6794,11 @@
       if (m === 'wallet_unavailable') return 'Concordium Wallet unavailable — the extension could not be reached.';
       if (m === 'signature_rejected') return 'Signature rejected in the wallet — nothing was submitted.';
       if (m.startsWith('service_not_configured:')) {
+        // Short on purpose: the long cause ("no base URL is set, no
+        // request was made") lives behind a closed Details toggle at the
+        // two banner sites, never repeated inline on every page.
         const svc = m.slice('service_not_configured:'.length);
-        return `The ${svc} API is not configured — no base URL is set for it, so no request was made. No data shown.`;
+        return `The ${svc} API is not configured.`;
       }
       if (m.startsWith('unknown_api_route:')) {
         return `Unknown API route ${m.slice('unknown_api_route:'.length)} — no backend service owns it. No request was made.`;
@@ -6950,6 +7041,11 @@
       return address.length > 16 ? address.slice(0, 8) + '…' + address.slice(-6) : address;
     }
 
+    // Middle-truncate for long identifiers (hashes, token ids, task ids,
+    // payTo addresses): first `head` + '…' + last `tail` characters. The
+    // full value is kept in a title attribute and on the Copy button next
+    // to it, so truncation never destroys information. Short values pass
+    // through unchanged.
     function middleTruncate(value, head, tail) {
       if (typeof value !== 'string' || !value) return value || '';
       const h = head || 8;
@@ -7244,6 +7340,51 @@
           mount.title = '';
         });
       });
+    }
+
+    // Receive QR code (vendored davidshimjs qrcodejs, MIT, zero
+    // dependencies — web/qrcode.js, copied to dist by web/build.mjs).
+    // Loaded lazily on the first Receive open, never on page load.
+    // The QR encodes the confirmed account address only, ~180px, and
+    // the full address stays visible as companion text next to it; if
+    // the library fails to load, the panel keeps that text and says
+    // the QR is unavailable instead of rendering a broken code.
+    let qrCodeLibPromise = null;
+    function loadQrCodeLib() {
+      if (typeof window !== 'undefined' && window.QRCode) return Promise.resolve(window.QRCode);
+      if (qrCodeLibPromise) return qrCodeLibPromise;
+      qrCodeLibPromise = new Promise((resolve, reject) => {
+        const s = document.createElement('script');
+        s.src = 'qrcode.js';
+        s.onload = () => (typeof window !== 'undefined' && window.QRCode ? resolve(window.QRCode) : reject(new Error('qrcode lib did not define QRCode')));
+        s.onerror = () => reject(new Error('qrcode lib failed to load'));
+        document.head.appendChild(s);
+      });
+      return qrCodeLibPromise;
+    }
+    function renderReceiveQrCode(panel, address) {
+      const mount = panel.querySelector('[data-wallet-qr-for]');
+      if (!mount || !address) return;
+      if (mount.dataset.qrRenderedFor === address) return;
+      loadQrCodeLib().then((QRCode) => {
+        mount.innerHTML = '';
+        try {
+          if (typeof QRCode.toCanvas === 'function') {
+            const canvas = document.createElement('canvas');
+            canvas.setAttribute('aria-label', 'QR code for ' + address);
+            mount.appendChild(canvas);
+            QRCode.toCanvas(canvas, address, { width: 180 }, (err) => {
+              if (err) mount.textContent = 'QR code unavailable — use the address above.';
+              else mount.dataset.qrRenderedFor = address;
+            });
+            return;
+          }
+          new QRCode(mount, { text: address, width: 180, height: 180, correctLevel: QRCode.CorrectLevel.M });
+          mount.dataset.qrRenderedFor = address;
+        } catch {
+          mount.textContent = 'QR code unavailable — use the address above.';
+        }
+      }).catch(() => { mount.textContent = 'QR code unavailable — use the address above.'; });
     }
 
     // Bind the per-card Copy / Receive buttons inside `root`.
@@ -8121,6 +8262,25 @@
     }
     updateSettingsThemeBtnLabel();
 
+    /* Settings API configuration card: one row per service from the
+       build-time API_CONFIG — status only (host when a URL base is set),
+       never a value the browser could change. */
+    (function fillSettingsApiConfig() {
+      const rowsEl = document.getElementById('settings-api-config-rows');
+      if (!rowsEl || typeof API_CONFIG !== 'object' || !API_CONFIG) return;
+      const labels = { pairing: 'Pairing API', resource: 'Resource API', a2a: 'A2A API' };
+      rowsEl.innerHTML = Object.keys(labels).map(key => {
+        const entry = API_CONFIG[key] || {};
+        const host = entry.source === 'url' && entry.base
+          ? (function () { try { return new URL(entry.base).host; } catch { return ''; } })()
+          : '';
+        const val = entry.configured
+          ? 'Configured' + (host ? ' · ' + host : entry.source === 'same-origin' ? ' · same origin' : '')
+          : 'Not configured — no requests are made to this service';
+        return '<div class="kv-row"><span class="kv-label">' + labels[key] + '</span><span class="kv-val">' + escapeHtml(val) + '</span></div>';
+      }).join('');
+    })();
+
     function toggleTheme() {
       const next = htmlEl.getAttribute('data-theme') === 'light' ? 'dark' : 'light';
       htmlEl.setAttribute('data-theme', next);
@@ -8243,55 +8403,58 @@
     // NOTE (Workstream C): the demo provider catalog (topProvidersData /
     // discoveryData) was removed. All provider surfaces now render from the
     // live registry (GET /api/services). The historical settlement archive
-    // below (realTransactionsData) is real Testnet data and stays.
+    // below (realTransactionsData) is real Testnet data and stays: the four
+    // verified settlements — three 25 Nov 2026, one demo 30 Nov 2026, 1 µCCD
+    // each. Their fees were not recorded with the settlements, so the fee
+    // reads 'not recorded' rather than an invented figure.
     const realTransactionsData = [
       {
         rank: 1,
-        hash: 'b271dc8b69fcd0296b4087c01cb308646d7bc55c22f35001fb9702b6eddcfdbb',
-        shortHash: 'b271dc8b...eddcfdbb',
-        block: '50652456',
+        hash: 'fe610c1604d8cd23ae5dd02db49342423acb4dcbdf6bcc1187d0ba2b7eb13a81',
+        shortHash: 'fe610c16...7eb13a81',
+        block: '51258594',
         amount: '1 µCCD',
-        fee: '4.620843 CCD',
-        timestamp: '11 Nov 2026 09:16 WIB',
+        fee: 'not recorded',
+        timestamp: '25 Nov 2026 10:03 WIB',
         provider: 'AgentTrust Gateway (Token #1004 Testnet)',
-        service: 'Sponsored x402 Settlement #1',
-        url: 'https://testnet.ccdscan.io/?dcount=1&dentity=transaction&dhash=b271dc8b69fcd0296b4087c01cb308646d7bc55c22f35001fb9702b6eddcfdbb'
+        service: 'Sponsored x402 Settlement',
+        url: 'https://testnet.ccdscan.io/?dcount=1&dentity=transaction&dhash=fe610c1604d8cd23ae5dd02db49342423acb4dcbdf6bcc1187d0ba2b7eb13a81'
       },
       {
         rank: 2,
-        hash: 'c0f024d467b68663b79db5add7d7df7e7357a557460152f1349e7a2b3d564dd2',
-        shortHash: 'c0f024d4...3d564dd2',
-        block: '50658601',
+        hash: '6422a24186745847f17f5d74722013181ff6012116c2e45481e1bc9987755251',
+        shortHash: '6422a241...87755251',
+        block: '51267157',
         amount: '1 µCCD',
-        fee: '4.596853 CCD',
-        timestamp: '11 Nov 2026 12:41 WIB',
-        provider: 'AgentTrust Gateway (Token #1004 Testnet)',
-        service: 'Sponsored x402 Settlement #2',
-        url: 'https://testnet.ccdscan.io/?dcount=1&dentity=transaction&dhash=c0f024d467b68663b79db5add7d7df7e7357a557460152f1349e7a2b3d564dd2'
+        fee: 'not recorded',
+        timestamp: '25 Nov 2026 14:48 WIB',
+        provider: 'AgentTrust Gateway (Token #1500 Testnet)',
+        service: 'Sponsored x402 Settlement',
+        url: 'https://testnet.ccdscan.io/?dcount=1&dentity=transaction&dhash=6422a24186745847f17f5d74722013181ff6012116c2e45481e1bc9987755251'
       },
       {
         rank: 3,
-        hash: 'eb7673087a85ec1dece19824c342a52b42e516eb9898e28cc08c9046d8c57c63',
-        shortHash: 'eb767308...d8c57c63',
-        block: '50660860',
+        hash: 'bc3e0a8365a94d7d8937d5511d5525fbd5a28e95b39b4a52c0531b1bad2a9603',
+        shortHash: 'bc3e0a83...ad2a9603',
+        block: '51268084',
         amount: '1 µCCD',
-        fee: '4.588449 CCD',
-        timestamp: '11 Nov 2026 13:56 WIB',
-        provider: 'AgentTrust Gateway (Token #1004 Testnet)',
-        service: 'Sponsored x402 Settlement #3',
-        url: 'https://testnet.ccdscan.io/?dcount=1&dentity=transaction&dhash=eb7673087a85ec1dece19824c342a52b42e516eb9898e28cc08c9046d8c57c63'
+        fee: 'not recorded',
+        timestamp: '25 Nov 2026 15:19 WIB',
+        provider: 'AgentTrust Gateway (Token #1500 Testnet)',
+        service: 'Sponsored x402 Settlement',
+        url: 'https://testnet.ccdscan.io/?dcount=1&dentity=transaction&dhash=bc3e0a8365a94d7d8937d5511d5525fbd5a28e95b39b4a52c0531b1bad2a9603'
       },
       {
         rank: 4,
-        hash: '0867352111850fbecaa7e58127722969cf6538ebab2ede0d7d7fb0a8341f3057',
-        shortHash: '08673521...341f3057',
-        block: '50665344',
+        hash: '3cbc613941396ed5cca29757d2a7e2abdd2bfd726660c6c4bb7a9a197c28aa2e',
+        shortHash: '3cbc6139...7c28aa2e',
+        block: '51496776',
         amount: '1 µCCD',
-        fee: '4.533534 CCD',
-        timestamp: '11 Nov 2026 16:26 WIB',
+        fee: 'not recorded',
+        timestamp: '30 Nov 2026 22:30 WIB',
         provider: 'AgentTrust Gateway (Token #1004 Testnet)',
-        service: 'Sponsored x402 Settlement #4',
-        url: 'https://testnet.ccdscan.io/?dcount=1&dentity=transaction&dhash=0867352111850fbecaa7e58127722969cf6538ebab2ede0d7d7fb0a8341f3057'
+        service: 'Sponsored x402 Settlement — demo',
+        url: 'https://testnet.ccdscan.io/?dcount=1&dentity=transaction&dhash=3cbc613941396ed5cca29757d2a7e2abdd2bfd726660c6c4bb7a9a197c28aa2e'
       }
     ];
 
@@ -8326,7 +8489,7 @@
     async function loadRealStats() {
       const grids = [document.getElementById('dashboard-stats-grid'), document.getElementById('analytics-stats-grid')].filter(Boolean);
       if (!grids.length) return;
-      const loading = '<div class="stat-card"><div class="stat-left"><div class="stat-info"><div class="stat-value-row"><span class="stat-value">…</span></div><span class="stat-label">Loading live payment records…</span><span class="stat-delta">GET /api/payments</span></div></div></div>';
+      const loading = '<div class="stat-card"><div class="stat-left"><div class="stat-icon-circle"><svg class="at-kpi-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 6v6l4 2"/></svg></div><div class="stat-info"><div class="stat-value-row"><span class="stat-value">…</span></div><span class="stat-label">Loading live payment records…</span><span class="stat-delta">GET /api/payments</span></div></div></div>';
       grids.forEach(g => { g.innerHTML = loading; });
       let payments;
       try {
@@ -8384,9 +8547,9 @@
       const other = payments.length - finalized - unknown;
       const note = 'Counts describe the returned list (limit 100), not an all-time total.';
       const html =
-        realStatsCardHTML('Payment Records', payments.length, note, '<span class="badge-live">LIVE</span>', '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3h12v18l-2-1.5-2 1.5-2-1.5-2 1.5-2-1.5L6 21V3Z"/><path d="M9.5 8h5M9.5 12h5" stroke="#60A5FA"/></svg>') +
-        realStatsCardHTML('Stored Finalized', finalized, 'Stored state finalized; see Transactions for evidence.', '<span class="badge-live">LIVE</span>', '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="m8.5 12.2 2.4 2.4 4.6-4.8" stroke="#60A5FA"/></svg>') +
-        realStatsCardHTML('Outcome Unknown', unknown, 'Not finalized. ' + other + ' in other states.', unknown > 0 ? '<span class="badge-pending">ATTENTION</span>' : '<span class="badge-live">LIVE</span>', '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 7.5V13" stroke="#60A5FA"/><path d="M12 16.5h.01" stroke="#60A5FA" stroke-width="2.5"/></svg>');
+        realStatsCardHTML('Payment Records', payments.length, note, '<span class="badge-live"><svg class="at-status-ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="m8.5 12.2 2.4 2.4 4.6-4.8"/></svg>LIVE</span>', '<svg class="at-kpi-icon" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3h12v18l-2-1.5-2 1.5-2-1.5-2 1.5-2-1.5L6 21V3Z"/><path d="M9.5 8h5M9.5 12h5" stroke="#60A5FA"/></svg>') +
+        realStatsCardHTML('Stored Finalized', finalized, 'Stored state finalized; see Transactions for evidence.', '<span class="badge-live"><svg class="at-status-ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="m8.5 12.2 2.4 2.4 4.6-4.8"/></svg>LIVE</span>', '<svg class="at-kpi-icon" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="m8.5 12.2 2.4 2.4 4.6-4.8" stroke="#60A5FA"/></svg>') +
+        realStatsCardHTML('Outcome Unknown', unknown, 'Not finalized. ' + other + ' in other states.', unknown > 0 ? '<span class="badge-pending"><svg class="at-status-ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m10.29 3.86-8.2 14.14A2 2 0 0 0 3.82 21h16.36a2 2 0 0 0 1.73-3L13.71 3.86a2 2 0 0 0-3.42 0Z"/><path d="M12 9v4"/><path d="M12 17h.01"/></svg>ATTENTION</span>' : '<span class="badge-live"><svg class="at-status-ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="m8.5 12.2 2.4 2.4 4.6-4.8"/></svg>LIVE</span>', '<svg class="at-kpi-icon" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 7.5V13" stroke="#60A5FA"/><path d="M12 16.5h.01" stroke="#60A5FA" stroke-width="2.5"/></svg>');
       grids.forEach(g => { g.innerHTML = html });
       // Analytics compact summary (Sol SS5) + dashboard L4 settlement
       // count: both derive from the same returned list, never from the
@@ -8408,7 +8571,7 @@
     /* The transaction ledger is split in two. The LIVE list (rendered by
        loadLiveTxTable below, from GET /api/payments) shows the
        facilitator's stored settlement records, newest first. The table
-       built here is the HISTORICAL ARCHIVE — the four 11 Nov 2026
+       built here is the HISTORICAL ARCHIVE — the four 25–30 Nov 2026
        settlements, kept as a clearly labelled archive because they are
        not in the facilitator's settlement records. Archive rows never
        carry a LIVE badge. */
@@ -8430,14 +8593,14 @@
           <tbody>
             ${rows.map(tx => `
               <tr class="clickable-tx" data-tx-hash="${tx.hash}">
-                <td><span class="badge-demo">HISTORICAL ARCHIVE</span></td>
-                <td><a class="tx-link" target="_blank" rel="noopener" href="${tx.url}" onclick="event.stopPropagation()">${tx.shortHash} ↗</a></td>
+                <td><span class="badge-demo"><svg class="at-status-ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="3" width="20" height="5" rx="1"/><path d="M4 8v11a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8"/><path d="M10 12h4"/></svg>HISTORICAL ARCHIVE</span></td>
+                <td><a class="tx-link" target="_blank" rel="noopener" href="${tx.url}" onclick="event.stopPropagation()"><code class="tx-hash" title="${tx.hash}">${tx.shortHash}</code> <svg class="at-btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 3h6v6"/><path d="M10 14 21 3"/><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/></svg></a> <button type="button" class="tx-copy-btn" data-copy="${tx.hash}" title="Copy full transaction hash"><svg class="at-btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>Copy</button></td>
                 <td>#${tx.block}</td>
                 <td><strong>${tx.amount}</strong></td>
                 <td><span style="font-size:12px;color:var(--text-secondary);">Finality not confirmed · not counted as finalized</span></td>
                 <td>${tx.fee}</td>
                 <td>${tx.timestamp}</td>
-                <td><a href="#/transactions/${tx.hash}" class="btn-sm-ghost" onclick="event.stopPropagation()">Inspect →</a></td>
+                <td><a href="#/transactions/${tx.hash}" class="btn-sm-ghost" onclick="event.stopPropagation()"><svg class="at-btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14"/><path d="m12 5 7 7-7 7"/></svg>Inspect</a></td>
               </tr>
             `).join('')}
           </tbody>
@@ -8456,7 +8619,7 @@
       <div class="podium-card" data-tx-hash="${tx.hash}">
         <div style="display:flex;align-items:center;justify-content:space-between;">
           <span class="eyebrow-label">PODIUM #0${tx.rank} · BLOCK #${tx.block}</span>
-          <span class="badge-demo">HISTORICAL ARCHIVE</span>
+          <span class="badge-demo"><svg class="at-status-ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="3" width="20" height="5" rx="1"/><path d="M4 8v11a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8"/><path d="M10 12h4"/></svg>HISTORICAL ARCHIVE</span>
         </div>
         <div style="font-family:var(--font-mono);font-size:14px;font-weight:800;color:var(--text-primary);">${tx.shortHash}</div>
         <div class="accent-progress-wrap">
@@ -8644,15 +8807,15 @@
     function liveRowStateBadge(p) {
       const state = p && p.state;
       if (state === 'finalized' && liveProofProgress(p).percent === 100) {
-        return '<span class="badge-live">Finalized</span>';
+        return '<span class="badge-live"><svg class="at-status-ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="m8.5 12.2 2.4 2.4 4.6-4.8"/></svg>Finalized</span>';
       }
       if (state === 'finalized') {
-        return '<span class="badge-pending">Stored as finalized</span>';
+        return '<span class="badge-pending"><svg class="at-status-ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 6v6l4 2"/></svg>Stored as finalized</span>';
       }
       if (state === 'outcome_unknown') {
-        return '<span class="badge-pending">Outcome unknown · not finalized</span>';
+        return '<span class="badge-pending"><svg class="at-status-ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"/><path d="M12 17h.01"/></svg>Outcome unknown · not finalized</span>';
       }
-      return '<span class="badge-failed">Not finalized — ' + escapeHtml(String(state || 'unknown')).toUpperCase() + '</span>';
+      return '<span class="badge-failed"><svg class="at-status-ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="m15 9-6 6"/><path d="m9 9 6 6"/></svg>Not finalized — ' + escapeHtml(String(state || 'unknown')).toUpperCase() + '</span>';
     }
     /* Checkout / provisioning lifecycle badge. Pure: stage -> badge html.
        Stages are observable steps only — PAIRED, WALLET CREATED, SIGNED,
@@ -8686,6 +8849,19 @@
        — this matches the detail inspector, which requires stored finalized
        plus live evidence for its LIVE VERIFICATION badge. Otherwise the
        cell reads NOT VERIFIED. */
+    function checkoutLifecycleBadge(stage, reason) {
+      const r = reason ? ' — ' + escapeHtml(String(reason)) : '';
+      if (stage === 'paired') return '<span class="badge-live"><svg class="at-status-ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="m8.5 12.2 2.4 2.4 4.6-4.8"/></svg>PAIRED</span>';
+      if (stage === 'wallet_created') return '<span class="badge-live"><svg class="at-status-ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="m8.5 12.2 2.4 2.4 4.6-4.8"/></svg>WALLET CREATED</span>';
+      if (stage === 'signed') return '<span class="badge-live"><svg class="at-status-ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="m8.5 12.2 2.4 2.4 4.6-4.8"/></svg>SIGNED</span>';
+      if (stage === 'broadcast' || stage === 'submitted') return '<span class="badge-pending"><svg class="at-status-ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 6v6l4 2"/></svg>SUBMITTED — AWAITING FINALIZATION</span>';
+      if (stage === 'failed') return '<span class="badge-failed"><svg class="at-status-ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="m15 9-6 6"/><path d="m9 9 6 6"/></svg>FAILED' + r + '</span>';
+      return '';
+    }
+    function setLifecycleBadge(elId, stage, reason) {
+      const el = document.getElementById(elId);
+      if (el) el.innerHTML = checkoutLifecycleBadge(stage, reason);
+    }
     function liveProofProgress(p) {
       const v = p && p.verification;
       const verified = p && p.state === 'finalized' && p.finalized !== false && !!v && v.available === true && v.finalized === true &&
@@ -8697,9 +8873,9 @@
     function renderLiveProofProgress(p) {
       const proof = liveProofProgress(p);
       if (proof.percent === null) {
-        return '<span style="font-size:12px;color:var(--text-secondary);">Finality evidence unavailable</span>';
+        return '<span style="font-size:12px;color:var(--text-secondary);"><svg class="at-status-ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 8v4"/><path d="M12 16h.01"/></svg>Finality evidence unavailable</span>';
       }
-      return '<span class="badge-live">Finality evidence available</span>';
+      return '<span class="badge-live"><svg class="at-status-ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="m8.5 12.2 2.4 2.4 4.6-4.8"/></svg>Finality evidence available</span>';
     }
     function formatLiveTxTime(updatedAt) {
       const ms = Number(updatedAt);
@@ -8732,8 +8908,8 @@
                 <td><strong>${formatLiveAmount(p)}</strong></td>
                 <td>${liveRowStateBadge(p)}</td>
                 <td>${renderLiveProofProgress(p)}</td>
-                <td>${p.transactionHash ? `<a class="tx-link" target="_blank" rel="noopener" href="${escapeHtml(ccdscanTxUrl(p.transactionHash))}" onclick="event.stopPropagation()">${escapeHtml(p.transactionHash.slice(0, 8))}…${escapeHtml(p.transactionHash.slice(-8))} ↗</a>` : `<span style="font-family:var(--font-mono);font-size:12px;">${escapeHtml(p.paymentDigest.slice(0, 8))}…${escapeHtml(p.paymentDigest.slice(-8))}</span>`}</td>
-                <td><a href="#/transactions/${escapeHtml(p.transactionHash || p.paymentDigest)}" class="btn-sm-ghost" onclick="event.stopPropagation()">Inspect →</a></td>
+                <td>${p.transactionHash ? `<a class="tx-link" target="_blank" rel="noopener" href="${escapeHtml(ccdscanTxUrl(p.transactionHash))}" onclick="event.stopPropagation()"><code class="tx-hash" title="${escapeHtml(p.transactionHash)}">${escapeHtml(p.transactionHash.slice(0, 8))}…${escapeHtml(p.transactionHash.slice(-8))}</code> <svg class="at-btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 3h6v6"/><path d="M10 14 21 3"/><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/></svg></a> <button type="button" class="tx-copy-btn" data-copy="${escapeHtml(p.transactionHash)}" title="Copy full transaction hash"><svg class="at-btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>Copy</button>` : `<span style="font-family:var(--font-mono);font-size:12px;"><code class="tx-hash" title="${escapeHtml(p.paymentDigest)}">${escapeHtml(p.paymentDigest.slice(0, 8))}…${escapeHtml(p.paymentDigest.slice(-8))}</code></span> <button type="button" class="tx-copy-btn" data-copy="${escapeHtml(p.paymentDigest)}" title="Copy full payment digest"><svg class="at-btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>Copy</button>`}</td>
+                <td><a href="#/transactions/${escapeHtml(p.transactionHash || p.paymentDigest)}" class="btn-sm-ghost" onclick="event.stopPropagation()"><svg class="at-btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14"/><path d="m12 5 7 7-7 7"/></svg>Inspect</a></td>
               </tr>
             `).join('')}
           </tbody>
@@ -8868,7 +9044,7 @@
             const short = id ? escapeHtml(id.slice(0, 8)) + '…' + escapeHtml(id.slice(-8)) : 'not available';
             const b = Number(p.blockHeight);
             const blockTxt = Number.isFinite(b) ? ' · Block #' + b : '';
-            const link = h ? '<a class="tx-link" target="_blank" rel="noopener" href="' + escapeHtml(ccdscanTxUrl(h)) + '">' + short + ' ↗</a>' : short;
+            const link = h ? '<a class="tx-link" target="_blank" rel="noopener" href="' + escapeHtml(ccdscanTxUrl(h)) + '">' + short + ' ' + '<svg class="at-btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 3h6v6"/><path d="M10 14 21 3"/><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/></svg>' + '</a>' : short;
             return link + blockTxt;
           }).join('<br>');
         }
@@ -9212,11 +9388,11 @@
         }
         if (isRefresh) return;
         mount.innerHTML = (isConfigError
-          ? '<p style="padding:16px;font-size:13px;color:var(--text-secondary);">Live settlements unavailable — the resource API is not configured. The historical archive below is unaffected.</p>'
+          ? '<p style="padding:16px;font-size:13px;color:var(--text-secondary);">' + '<svg class="at-status-ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m10.29 3.86-8.2 14.14A2 2 0 0 0 3.82 21h16.36a2 2 0 0 0 1.73-3L13.71 3.86a2 2 0 0 0-3.42 0Z"/><path d="M12 9v4"/><path d="M12 17h.01"/></svg>' + 'Live settlements unavailable — the resource API is not configured. The historical archive below is unaffected.</p>'
           : isTimeout
-            ? '<p style="padding:16px;font-size:13px;color:var(--text-secondary);">Live settlements unavailable — the payment API request timed out. The historical archive below is unaffected.</p>'
-            : '<p style="padding:16px;font-size:13px;color:var(--text-secondary);">Live settlements unavailable — the facilitator could not be reached. The historical archive below is unaffected.</p>')
-          + '<p><button type="button" class="btn-sm-ghost" onclick="loadLiveTxTable(false)">Retry</button></p>';
+            ? '<p style="padding:16px;font-size:13px;color:var(--text-secondary);">' + '<svg class="at-status-ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m10.29 3.86-8.2 14.14A2 2 0 0 0 3.82 21h16.36a2 2 0 0 0 1.73-3L13.71 3.86a2 2 0 0 0-3.42 0Z"/><path d="M12 9v4"/><path d="M12 17h.01"/></svg>' + 'Live settlements unavailable — the payment API request timed out. The historical archive below is unaffected.</p>'
+            : '<p style="padding:16px;font-size:13px;color:var(--text-secondary);">' + '<svg class="at-status-ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m10.29 3.86-8.2 14.14A2 2 0 0 0 3.82 21h16.36a2 2 0 0 0 1.73-3L13.71 3.86a2 2 0 0 0-3.42 0Z"/><path d="M12 9v4"/><path d="M12 17h.01"/></svg>' + 'Live settlements unavailable — the facilitator could not be reached. The historical archive below is unaffected.</p>')
+          + '<p><button type="button" class="btn-sm-ghost" onclick="loadLiveTxTable(false)"><svg class="at-btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M23 4v6h-6"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>Retry</button></p>';
         const wsErrEl = document.getElementById('wallet-settlement-summary');
         if (wsErrEl) wsErrEl.textContent = 'Settlement counts unavailable — the live payment records could not be loaded.';
         const wlErrEl = document.getElementById('wallet-latest-settlements');
@@ -9228,7 +9404,7 @@
         // PM-01 follow-up: same repair-warning guard as the network path.
         if (!liveTxDisplayRepairRequired) setLivePaymentStatus((lastLivePaymentSummary ? 'STALE — last displayed records and counts retained. ' : 'ERROR — counts unavailable. ') + 'Payment API returned HTTP ' + res.status + '.');
         if (isRefresh) return;
-        mount.innerHTML = '<p style="padding:16px;font-size:13px;color:var(--text-secondary);">Live settlements unavailable (HTTP ' + res.status + '). The historical archive below is unaffected.</p>' + '<p><button type="button" class="btn-sm-ghost" onclick="loadLiveTxTable(false)">Retry</button></p>';
+        mount.innerHTML = '<p style="padding:16px;font-size:13px;color:var(--text-secondary);">' + '<svg class="at-status-ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m10.29 3.86-8.2 14.14A2 2 0 0 0 3.82 21h16.36a2 2 0 0 0 1.73-3L13.71 3.86a2 2 0 0 0-3.42 0Z"/><path d="M12 9v4"/><path d="M12 17h.01"/></svg>' + 'Live settlements unavailable (HTTP ' + res.status + '). The historical archive below is unaffected.</p>' + '<p><button type="button" class="btn-sm-ghost" onclick="loadLiveTxTable(false)"><svg class="at-btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M23 4v6h-6"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>Retry</button></p>';
         const wsErrEl = document.getElementById('wallet-settlement-summary');
         if (wsErrEl) wsErrEl.textContent = 'Settlement counts unavailable — the live payment records could not be loaded.';
         const wlErrEl = document.getElementById('wallet-latest-settlements');
@@ -9244,7 +9420,7 @@
         // PM-01 follow-up: same repair-warning guard as the network path.
         if (!liveTxDisplayRepairRequired) setLivePaymentStatus((lastLivePaymentSummary ? 'STALE — last displayed records and counts retained. ' : 'Counts unavailable. ') + 'MALFORMED RESPONSE — payment API returned unreadable JSON.');
         if (isRefresh) return;
-        mount.innerHTML = '<p style="padding:16px;font-size:13px;color:var(--text-secondary);">Live settlements unavailable — the facilitator returned an unreadable response. The historical archive below is unaffected.</p>' + '<p><button type="button" class="btn-sm-ghost" onclick="loadLiveTxTable(false)">Retry</button></p>';
+        mount.innerHTML = '<p style="padding:16px;font-size:13px;color:var(--text-secondary);">' + '<svg class="at-status-ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m10.29 3.86-8.2 14.14A2 2 0 0 0 3.82 21h16.36a2 2 0 0 0 1.73-3L13.71 3.86a2 2 0 0 0-3.42 0Z"/><path d="M12 9v4"/><path d="M12 17h.01"/></svg>' + 'Live settlements unavailable — the facilitator returned an unreadable response. The historical archive below is unaffected.</p>' + '<p><button type="button" class="btn-sm-ghost" onclick="loadLiveTxTable(false)"><svg class="at-btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M23 4v6h-6"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>Retry</button></p>';
         const wsErrEl = document.getElementById('wallet-settlement-summary');
         if (wsErrEl) wsErrEl.textContent = 'Settlement counts unavailable — the live payment records could not be loaded.';
         const wlErrEl = document.getElementById('wallet-latest-settlements');
@@ -9263,7 +9439,7 @@
         // PM-01 follow-up: same repair-warning guard as the network path.
         if (!liveTxDisplayRepairRequired) setLivePaymentStatus((lastLivePaymentSummary ? 'STALE — last displayed records and counts retained. ' : 'Counts unavailable. ') + 'MALFORMED RESPONSE — unexpected payment list or record shape.');
         if (isRefresh) return;
-        mount.innerHTML = '<p style="padding:16px;font-size:13px;color:var(--text-secondary);">Live settlements unavailable — unexpected response shape. The historical archive below is unaffected.</p>' + '<p><button type="button" class="btn-sm-ghost" onclick="loadLiveTxTable(false)">Retry</button></p>';
+        mount.innerHTML = '<p style="padding:16px;font-size:13px;color:var(--text-secondary);">' + '<svg class="at-status-ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m10.29 3.86-8.2 14.14A2 2 0 0 0 3.82 21h16.36a2 2 0 0 0 1.73-3L13.71 3.86a2 2 0 0 0-3.42 0Z"/><path d="M12 9v4"/><path d="M12 17h.01"/></svg>' + 'Live settlements unavailable — unexpected response shape. The historical archive below is unaffected.</p>' + '<p><button type="button" class="btn-sm-ghost" onclick="loadLiveTxTable(false)"><svg class="at-btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M23 4v6h-6"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>Retry</button></p>';
         const wsErrEl = document.getElementById('wallet-settlement-summary');
         if (wsErrEl) wsErrEl.textContent = 'Settlement counts unavailable — the live payment records could not be loaded.';
         const wlErrEl = document.getElementById('wallet-latest-settlements');
@@ -9292,7 +9468,7 @@
         if (liveTxDisplayRepairRequired) {
           const prev = captureLiveTxSnapshot();
           try {
-            mount.innerHTML = '<p style="padding:16px;font-size:13px;color:var(--text-secondary);">' + emptyText + '</p>';
+            mount.innerHTML = '<div style="display:flex;align-items:center;gap:12px;padding:16px;font-size:13px;color:var(--text-secondary);">' + '<svg class="at-empty-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M22 12h-6l-2 3h-4l-2-3H2"/><path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"/></svg>' + '<span>' + emptyText + '</span></div>';
             updateLiveTxKpi(payments);
             hasSuccessfulLiveTxSnapshot = true;
             renderArchive(realTransactionsData);
@@ -9331,7 +9507,7 @@
         // status are all applied; a failure restores the previous display.
         const prev = captureLiveTxSnapshot();
         try {
-          mount.innerHTML = '<p style="padding:16px;font-size:13px;color:var(--text-secondary);">' + emptyText + '</p>';
+          mount.innerHTML = '<div style="display:flex;align-items:center;gap:12px;padding:16px;font-size:13px;color:var(--text-secondary);">' + '<svg class="at-empty-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M22 12h-6l-2 3h-4l-2-3H2"/><path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"/></svg>' + '<span>' + emptyText + '</span></div>';
           updateLiveTxKpi(payments);
           hasSuccessfulLiveTxSnapshot = true;
         } catch (err) {
@@ -9475,13 +9651,13 @@
     function renderTxDetailFallback(hash, title, bodyHtml, explorerUrl) {
       const el = document.getElementById('tx-detail-inspector');
       el.hidden = false;
-      // Archive records (11 Nov 2026) are not in the facilitator's
+      // Archive records (25–30 Nov 2026) are not in the facilitator's
       // settlement records: their finality is not confirmed, and live
       // verification and receipt fields are unavailable. Say so once,
       // instead of one "not available" box per field.
       const isArchive = realTransactionsData.some(t => t.hash === String(hash || '').toLowerCase());
       if (isArchive) {
-        bodyHtml = 'Finality not confirmed · not counted as finalized. This is a historical archive record from 11 November 2026; live verification and receipt fields are unavailable. ' + bodyHtml;
+        bodyHtml = 'Finality not confirmed · not counted as finalized. This is a historical archive record from 25–30 November 2026; live verification and receipt fields are unavailable. ' + bodyHtml;
       }
       el.innerHTML = `
         <div class="card-header">
@@ -9490,7 +9666,7 @@
             <span class="card-title">${escapeHtml(title)}</span>
             ${isArchive ? '<span class="badge-inconclusive">Finality not confirmed</span>' : '<span style="display:inline-flex;align-items:center;gap:4px;padding:2px 8px;border-radius:999px;background:#fef3c7;color:#92400e;font-size:10.5px;font-weight:700;letter-spacing:.04em;">NOT FINALIZED</span>'}
           </div>
-          <a class="btn-black-pill" target="_blank" rel="noopener" href="${escapeHtml(explorerUrl)}">Verify on Concordium Testnet CCDScan ↗</a>
+          <a class="btn-black-pill" target="_blank" rel="noopener" href="${escapeHtml(explorerUrl)}"><svg class="at-btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 3h6v6"/><path d="M10 14 21 3"/><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/></svg>Verify on Concordium Testnet CCDScan</a>
         </div>
         <div class="inspector-grid">
           <div class="inspector-field" style="grid-column: 1 / -1;">
@@ -9646,7 +9822,7 @@
             <span class="card-title">${title}</span>
             ${statusBadge}
           </div>
-          <a class="btn-black-pill" target="_blank" rel="noopener" href="${escapeHtml(explorerUrl)}">Verify on Concordium Testnet CCDScan ↗</a>
+          <a class="btn-black-pill" target="_blank" rel="noopener" href="${escapeHtml(explorerUrl)}"><svg class="at-btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 3h6v6"/><path d="M10 14 21 3"/><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/></svg>Verify on Concordium Testnet CCDScan</a>
         </div>
         <div class="inspector-grid">
           <div class="inspector-field" style="grid-column: 1 / -1;">
@@ -10045,7 +10221,7 @@
         </details>
         <div style="margin-top:12px;padding-top:12px;border-top:1px solid var(--border-hairline);display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;">
           <span style="font-size:12.5px;color:var(--text-secondary);">Paid execution — settles on Concordium Testnet and is verified on-chain before any success is shown.</span>
-          <button type="button" class="btn-sm-accent pay-x402-btn" data-service-id="${escapeHtml(svc.id)}">Pay with x402 (${rate}) →</button>
+          <button type="button" class="btn-sm-accent pay-x402-btn" data-service-id="${escapeHtml(svc.id)}">Pay with x402 (${rate}) <svg class="at-btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14"/><path d="m12 5 7 7-7 7"/></svg></button>
         </div>
         <div id="discover-pay-status" role="status" aria-live="polite" style="font-size:12.5px;color:var(--text-secondary);padding-top:8px;"></div>
       `;
@@ -10226,8 +10402,8 @@
         const explorer = ccdscanTxUrl(txHash);
         openModalHtml('Payment verified — ' + svc.name,
           '<p><span class="badge-live">PAID — VERIFIED</span> The provider verified the settlement on-chain and released the resource.</p>' +
-          '<p style="margin-top:8px;">Transaction: <a target="_blank" rel="noopener" href="' + escapeHtml(explorer) + '"><code>' + escapeHtml(txHash) + '</code> ↗</a><br/>Amount: ' + escapeHtml(amount || 'not available') + ' µCCD · Sender (agent wallet): <code>' + escapeHtml(senderAddress) + '</code><br/>Agent: #' + escapeHtml(String(owner.agentId)) + ' · Wallet: <code>' + escapeHtml(wallet.walletId) + '</code></p>' +
-          '<p style="margin-top:8px;"><a href="#/transactions">View the settlement record on Transactions →</a></p>',
+          '<p style="margin-top:8px;">Transaction: <a target="_blank" rel="noopener" href="' + escapeHtml(explorer) + '"><code>' + escapeHtml(txHash) + '</code> <svg class="at-btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 3h6v6"/><path d="M10 14 21 3"/><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/></svg></a><br/>Amount: ' + escapeHtml(amount || 'not available') + ' µCCD · Sender (agent wallet): <code>' + escapeHtml(senderAddress) + '</code><br/>Agent: #' + escapeHtml(String(owner.agentId)) + ' · Wallet: <code>' + escapeHtml(wallet.walletId) + '</code></p>' +
+          '<p style="margin-top:8px;"><a href="#/transactions">View the settlement record on Transactions <svg class="at-btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14"/><path d="m12 5 7 7-7 7"/></svg></a></p>',
           'PAID — VERIFIED');
         say('<span class="badge-live">PAID — VERIFIED</span> Transaction <code>' + escapeHtml(txHash.slice(0, 8)) + '…' + escapeHtml(txHash.slice(-8)) + '</code> verified on-chain.');
         // A newly settled payment appears in Transactions without a reload.
@@ -10281,7 +10457,7 @@
 
           <div class="provider-card-actions">
             <a href="#/discover/${escapeHtml(s.id)}" class="btn-sm-accent">Inspect service</a>
-            <button type="button" class="btn-sm-ghost pay-x402-btn" data-service-id="${escapeHtml(s.id)}">Pay with x402 (${s.pricing ? escapeHtml(String(s.pricing.amountMicroCcd)) + ' µ' + escapeHtml(String(s.pricing.asset)) : 'price unavailable'}) →</button>
+            <button type="button" class="btn-sm-ghost pay-x402-btn" data-service-id="${escapeHtml(s.id)}">Pay with x402 (${s.pricing ? escapeHtml(String(s.pricing.amountMicroCcd)) + ' µ' + escapeHtml(String(s.pricing.asset)) : 'price unavailable'}) <svg class="at-btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14"/><path d="m12 5 7 7-7 7"/></svg></button>
           </div>
         </article>
       `;
@@ -10339,7 +10515,7 @@
             </div>
             <div class="chip-row">
               <a href="#/discover/${escapeHtml(s.id)}" class="btn-sm-accent">Inspect service</a>
-              <button type="button" class="btn-sm-ghost pay-x402-btn" data-service-id="${escapeHtml(s.id)}">Pay with x402 (${rate}) →</button>
+              <button type="button" class="btn-sm-ghost pay-x402-btn" data-service-id="${escapeHtml(s.id)}">Pay with x402 (${rate}) <svg class="at-btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14"/><path d="m12 5 7 7-7 7"/></svg></button>
             </div>
           </div>
         </div>
@@ -10348,7 +10524,7 @@
 
     function buildLeaderboardTableHTML(rows) {
       if (!rows.length) {
-        return `<div style="padding:16px;font-size:13px;color:var(--text-secondary);">No matching services found in the live registry.</div>`;
+        return `<div style="display:flex;align-items:center;gap:12px;padding:16px;font-size:13px;color:var(--text-secondary);"><svg class="at-empty-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg><span>No matching services found in the live registry.</span></div>`;
       }
       return `
         <table class="tx-table">
@@ -10375,7 +10551,7 @@
                 </td>
                 <td>${escapeHtml(LIVE_CATEGORY_LABELS[s.category] || s.category)}</td>
                 <td>${s.pricing ? escapeHtml(String(s.pricing.amountMicroCcd)) + ' µ' + escapeHtml(String(s.pricing.asset)) : 'not available'}</td>
-                <td>${escapeHtml(s.status)}${s.available ? '' : ' (unavailable)'}</td>
+                <td>${s.status === 'active' ? '<svg class="at-status-ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="m8.5 12.2 2.4 2.4 4.6-4.8"/></svg>' : '<svg class="at-status-ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"/><path d="M12 17h.01"/></svg>'}${escapeHtml(s.status)}${s.available ? '' : ' (unavailable)'}</td>
                 <td>${vInfo.badgeHtml}</td>
                 <td style="font-family:var(--font-mono);font-size:11px;">${escapeHtml(s.endpoint)}</td>
               </tr>`; }).join('')}
@@ -10436,27 +10612,27 @@
       }
       const vStatus = s.providerVerification && s.providerVerification.status;
       if (s.status === 'active' && s.available === true && vStatus === 'verified') {
-        return { badgeHtml: '<span class="badge-live">VERIFIED · RECORDED</span>', labelText: 'VERIFIED — RECORDED STATUS' };
+        return { badgeHtml: '<span class="badge-live"><svg class="at-status-ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="m8.5 12.2 2.4 2.4 4.6-4.8"/></svg>VERIFIED · RECORDED</span>', labelText: 'VERIFIED — RECORDED STATUS' };
       }
       if (vStatus === 'rejected') {
-        return { badgeHtml: '<span class="badge-failed">REJECTED</span>', labelText: 'REJECTED' };
+        return { badgeHtml: '<span class="badge-failed"><svg class="at-status-ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="m15 9-6 6"/><path d="m9 9 6 6"/></svg>REJECTED</span>', labelText: 'REJECTED' };
       }
       if (s.status === 'inactive') {
         if (vStatus === 'registered') {
-          return { badgeHtml: '<span class="badge-pending">PENDING</span>', labelText: 'INACTIVE · PENDING' };
+          return { badgeHtml: '<span class="badge-pending"><svg class="at-status-ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 6v6l4 2"/></svg>PENDING</span>', labelText: 'INACTIVE · PENDING' };
         }
         if (vStatus === 'unverified') {
-          return { badgeHtml: '<span class="badge-inconclusive">UNVERIFIED</span>', labelText: 'INACTIVE · UNVERIFIED' };
+          return { badgeHtml: '<span class="badge-inconclusive"><svg class="at-status-ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"/><path d="M12 17h.01"/></svg>UNVERIFIED</span>', labelText: 'INACTIVE · UNVERIFIED' };
         }
-        return { badgeHtml: '<span class="badge-inconclusive">INACTIVE</span>', labelText: 'INACTIVE' };
+        return { badgeHtml: '<span class="badge-inconclusive"><svg class="at-status-ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"/><path d="M12 17h.01"/></svg>INACTIVE</span>', labelText: 'INACTIVE' };
       }
       if (vStatus === 'registered') {
-        return { badgeHtml: '<span class="badge-pending">PENDING</span>', labelText: 'REGISTERED · PENDING' };
+        return { badgeHtml: '<span class="badge-pending"><svg class="at-status-ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 6v6l4 2"/></svg>PENDING</span>', labelText: 'REGISTERED · PENDING' };
       }
       if (vStatus === 'unverified') {
-        return { badgeHtml: '<span class="badge-inconclusive">UNVERIFIED</span>', labelText: 'UNVERIFIED (INCONCLUSIVE)' };
+        return { badgeHtml: '<span class="badge-inconclusive"><svg class="at-status-ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"/><path d="M12 17h.01"/></svg>UNVERIFIED</span>', labelText: 'UNVERIFIED (INCONCLUSIVE)' };
       }
-      return { badgeHtml: '<span class="badge-inconclusive">UNVERIFIED</span>', labelText: String(vStatus || 'UNVERIFIED').toUpperCase() };
+      return { badgeHtml: '<span class="badge-inconclusive"><svg class="at-status-ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"/><path d="M12 17h.01"/></svg>UNVERIFIED</span>', labelText: String(vStatus || 'UNVERIFIED').toUpperCase() };
     }
 
     function buildLiveServiceCardHTML(s) {
@@ -10501,8 +10677,8 @@
           </div>
 
           <div class="provider-card-actions">
-            <a href="#/identity" class="btn-sm-ghost">Inspect Identity #${tokenId}</a>
-            <button type="button" class="btn-sm-accent pay-x402-btn" data-service-id="${escapeHtml(s.id)}">Pay with x402 →</button>
+            <a href="#/identity" class="btn-sm-ghost"><svg class="at-btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg>Inspect Identity #${tokenId}</a>
+            <button type="button" class="btn-sm-accent pay-x402-btn" data-service-id="${escapeHtml(s.id)}"><svg class="at-btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14"/><path d="m12 5 7 7-7 7"/></svg>Pay with x402</button>
           </div>
         </article>
       `;
@@ -10537,14 +10713,14 @@
          configuration is distinguishable from a network failure. */
       const failRegistry = (detail, sub) => {
         if (panelEl) panelEl.setAttribute('data-registry-state', 'error');
-        if (badgeSlotEl) badgeSlotEl.innerHTML = '<span class="badge-failed">UNAVAILABLE</span>';
+        if (badgeSlotEl) badgeSlotEl.innerHTML = '<span class="badge-failed"><svg class="at-status-ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="m15 9-6 6"/><path d="m9 9 6 6"/></svg>UNAVAILABLE</span>';
         if (discoverBadgeEl) { discoverBadgeEl.textContent = 'UNAVAILABLE'; discoverBadgeEl.className = 'badge-failed'; }
         if (providersH1BadgeEl) { providersH1BadgeEl.textContent = 'UNAVAILABLE'; providersH1BadgeEl.className = 'badge-failed'; }
         if (statusEl) statusEl.textContent = 'GET /api/services failed';
         listEl.innerHTML = `
           <div class="registry-error-box" role="alert">
             <div class="registry-error-main">
-              <div class="registry-error-icon" aria-hidden="true">!</div>
+              <div class="registry-error-icon" aria-hidden="true"><svg class="at-status-ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m10.29 3.86-8.2 14.14A2 2 0 0 0 3.82 21h16.36a2 2 0 0 0 1.73-3L13.71 3.86a2 2 0 0 0-3.42 0Z"/><path d="M12 9v4"/><path d="M12 17h.01"/></svg></div>
               <div>
                 <div class="registry-error-text">${detail}</div>
                 <div class="registry-error-sub">${sub}</div>
@@ -10552,7 +10728,7 @@
             </div>
             <button type="button" class="btn-retry-registry" id="retry-live-registry-btn">
               <span>Retry Registry Query</span>
-              <span aria-hidden="true">↻</span>
+              <svg class="at-btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M23 4v6h-6"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
             </button>
           </div>
         `;
@@ -10595,16 +10771,23 @@
         // that does not provide errText (escapeHtml is provided). The
         // routing/configuration error carries its code in the message.
         const raw = err && err.message ? String(err.message) : 'unknown error';
-        const cause = raw.startsWith('service_not_configured:')
-          ? 'The ' + raw.slice('service_not_configured:'.length) + ' API is not configured — no base URL is set for it, so no request was made. No data shown.'
+        const svcName = raw.startsWith('service_not_configured:')
+          ? raw.slice('service_not_configured:'.length)
+          : null;
+        const cause = svcName
+          ? 'The ' + svcName + ' API is not configured.'
           : raw.startsWith('invalid_api_base_url:')
             ? 'The ' + raw.slice('invalid_api_base_url:'.length) + ' API base URL is invalid. No request was made. No data shown.'
             : raw.startsWith('unknown_api_route:')
               ? 'Unknown API route ' + raw.slice('unknown_api_route:'.length) + ' — no backend service owns it. No request was made. No data shown.'
               : raw;
         failRegistry(
-          'Service registry unavailable — ' + escapeHtml(cause) + ' No provider data shown — nothing here is simulated.',
-          'Status: ' + escapeHtml(cause) + ' · 0 fabricated records',
+          'Service registry unavailable — ' + escapeHtml(cause) + ' No provider data shown — nothing here is simulated.'
+            + (svcName
+              ? '<details class="at-api-details"><summary>Details</summary>' + escapeHtml('No base URL is set for the ' + svcName + ' API in this website build, so no request was made.') + '</details>'
+              : ''),
+          'Status: ' + escapeHtml(cause) + ' · 0 fabricated records'
+            + (svcName ? ' · <a href="#/settings" class="text-link">Configure in Settings</a>' : ''),
         );
         clearTimeout(timeoutId);
         return;
@@ -10612,7 +10795,7 @@
 
       /* State 1: LOADING — Set synchronously before await, no green LIVE badge */
       if (panelEl) panelEl.setAttribute('data-registry-state', 'loading');
-      if (badgeSlotEl) badgeSlotEl.innerHTML = '<span class="badge-inconclusive">LOADING</span>';
+      if (badgeSlotEl) badgeSlotEl.innerHTML = '<span class="badge-inconclusive"><svg class="at-status-ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 6v6l4 2"/></svg>LOADING</span>';
       if (discoverBadgeEl) { discoverBadgeEl.textContent = 'LOADING'; discoverBadgeEl.className = 'badge-inconclusive'; }
       if (providersH1BadgeEl) { providersH1BadgeEl.textContent = 'LOADING'; providersH1BadgeEl.className = 'badge-inconclusive'; }
       if (statusEl) statusEl.textContent = `GET ${requestUrl} · Loading...`;
@@ -10654,7 +10837,7 @@
         if (!schemaValid) {
           /* State: HTTP 200 + Malformed Schema -> ERROR — INVALID RESPONSE */
           if (panelEl) panelEl.setAttribute('data-registry-state', 'error');
-          if (badgeSlotEl) badgeSlotEl.innerHTML = '<span class="badge-failed">INVALID RESPONSE</span>';
+          if (badgeSlotEl) badgeSlotEl.innerHTML = '<span class="badge-failed"><svg class="at-status-ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m10.29 3.86-8.2 14.14A2 2 0 0 0 3.82 21h16.36a2 2 0 0 0 1.73-3L13.71 3.86a2 2 0 0 0-3.42 0Z"/><path d="M12 9v4"/><path d="M12 17h.01"/></svg>INVALID RESPONSE</span>';
           if (statusEl) statusEl.textContent = 'GET /api/services · 200 · Invalid schema';
           /* T1.1: the header badges also end here — the data is unusable,
              so they read UNAVAILABLE, never the LOADING state above. */
@@ -10663,7 +10846,7 @@
           listEl.innerHTML = `
             <div class="registry-error-box" role="alert">
               <div class="registry-error-main">
-                <div class="registry-error-icon" aria-hidden="true">!</div>
+                <div class="registry-error-icon" aria-hidden="true"><svg class="at-status-ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m10.29 3.86-8.2 14.14A2 2 0 0 0 3.82 21h16.36a2 2 0 0 0 1.73-3L13.71 3.86a2 2 0 0 0-3.42 0Z"/><path d="M12 9v4"/><path d="M12 17h.01"/></svg></div>
                 <div>
                   <div class="registry-error-text">Invalid response schema from GET /api/services (HTTP 200 payload did not match the discovery contract). No provider data shown — nothing here is simulated.</div>
                   <div class="registry-error-sub">Status: Malformed registry payload rejected · 0 fabricated records</div>
@@ -10671,7 +10854,7 @@
               </div>
               <button type="button" class="btn-retry-registry" id="retry-live-registry-btn">
                 <span>Retry Registry Query</span>
-                <span aria-hidden="true">↻</span>
+                <svg class="at-btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M23 4v6h-6"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
               </button>
             </div>
           `;
@@ -10699,7 +10882,7 @@
           listEl.innerHTML = `
             <div class="registry-empty-box">
               <div class="registry-empty-main">
-                <div class="registry-state-icon" aria-hidden="true">0</div>
+                <div class="registry-state-icon" aria-hidden="true"><svg class="at-empty-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M22 12h-6l-2 3h-4l-2-3H2"/><path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"/></svg></div>
                 <div>
                   <div class="registry-empty-text">No services returned for this query. An empty result does not establish that the entire registry is empty; check any search or category filters.</div>
                   <div class="registry-empty-meta">
@@ -10721,12 +10904,12 @@
         const verifiedCount = services.filter(s => s.status === 'active' && s.available === true && s.providerVerification && s.providerVerification.status === 'verified').length;
         if (verifiedCount > 0) {
           if (panelEl) panelEl.setAttribute('data-registry-state', 'live');
-          if (badgeSlotEl) badgeSlotEl.innerHTML = `<span class="badge-live">${verifiedCount} ACTIVE &amp; AVAILABLE · VERIFIED (RECORDED)</span>`;
+          if (badgeSlotEl) badgeSlotEl.innerHTML = `<span class="badge-live"><svg class="at-status-ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="m8.5 12.2 2.4 2.4 4.6-4.8"/></svg>${verifiedCount} ACTIVE &amp; AVAILABLE · VERIFIED (RECORDED)</span>`;
           if (discoverBadgeEl) { discoverBadgeEl.textContent = 'LIVE REGISTRY'; discoverBadgeEl.className = 'badge-live'; }
           if (providersH1BadgeEl) { providersH1BadgeEl.textContent = 'LIVE REGISTRY'; providersH1BadgeEl.className = 'badge-live'; }
         } else {
           if (panelEl) panelEl.setAttribute('data-registry-state', 'available');
-          if (badgeSlotEl) badgeSlotEl.innerHTML = `<span class="badge-inconclusive">${services.length} RETURNED · 0 ACTIVE, AVAILABLE &amp; VERIFIED</span>`;
+          if (badgeSlotEl) badgeSlotEl.innerHTML = `<span class="badge-inconclusive"><svg class="at-status-ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"/><path d="M12 17h.01"/></svg>${services.length} RETURNED · 0 ACTIVE, AVAILABLE &amp; VERIFIED</span>`;
           if (discoverBadgeEl) { discoverBadgeEl.textContent = 'LIVE REGISTRY'; discoverBadgeEl.className = 'badge-live'; }
           if (providersH1BadgeEl) { providersH1BadgeEl.textContent = 'LIVE REGISTRY'; providersH1BadgeEl.className = 'badge-live'; }
         }
@@ -10757,7 +10940,7 @@
       try {
         services = await fetchRegistryServices();
       } catch (err) {
-        const msg = `<div style="font-size:13px;color:var(--text-secondary);padding:12px;">Service registry unavailable — ${escapeHtml(errText(err))} No provider data shown.</div><div style="padding:0 12px 12px;"><button type="button" class="btn-retry-registry retry-providers-btn"><span>Retry Providers Query</span><span aria-hidden="true">↻</span></button></div>`;
+        const msg = `<div style="font-size:13px;color:var(--text-secondary);padding:12px;">Service registry unavailable — ${escapeHtml(errText(err))} No provider data shown.</div><div style="padding:0 12px 12px;"><button type="button" class="btn-retry-registry retry-providers-btn"><span>Retry Providers Query</span><svg class="at-btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M23 4v6h-6"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg></button></div>`;
         topListEl.innerHTML = msg;
         pageProvidersRankedEl.innerHTML = msg;
         if (analyticsTopTableEl) analyticsTopTableEl.innerHTML = msg;
@@ -10854,8 +11037,8 @@
                 <td>${escapeHtml(s.name)}</td>
                 <td>${escapeHtml(LIVE_CATEGORY_LABELS[s.category] || s.category)}</td>
                 <td><strong>${s.pricing ? escapeHtml(String(s.pricing.amountMicroCcd)) + ' µ' + escapeHtml(String(s.pricing.asset)) : 'not available'}</strong></td>
-                <td style="font-family:var(--font-mono);font-size:11px;">${s.pricing && s.pricing.payTo ? escapeHtml(s.pricing.payTo) : 'not available'}</td>
-                <td>${escapeHtml(s.status)}${s.available ? '' : ' (unavailable)'}</td>
+                <td>${s.pricing && s.pricing.payTo ? '<code class="tx-hash" title="' + escapeHtml(s.pricing.payTo) + '">' + escapeHtml(middleTruncate(s.pricing.payTo, 8, 8)) + '</code> <button type="button" class="tx-copy-btn" data-copy="' + escapeHtml(s.pricing.payTo) + '" title="Copy full payTo address"><svg class="at-btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>Copy</button>' : 'not available'}</td>
+                <td>${s.status === 'active' ? '<svg class="at-status-ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="m8.5 12.2 2.4 2.4 4.6-4.8"/></svg>' : '<svg class="at-status-ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"/><path d="M12 17h.01"/></svg>'}${escapeHtml(s.status)}${s.available ? '' : ' (unavailable)'}</td>
               </tr>
             `).join('')}
           </tbody>
@@ -11356,12 +11539,12 @@
       const eventsHtml = auditEventsHtml(events, w.ownerWalletAddress);
       const sendForm = confirmedAddress && w.status === 'active' ? `
         <div style="margin-top:12px;padding:10px 12px;border:1px solid var(--border-hairline);border-radius:var(--radius-xs);background:var(--bg-subtle);">
-          <div style="font-weight:700;font-size:13px;margin-bottom:6px;">Send CCD (x402 checkout)</div>
+          <div style="font-weight:700;font-size:13px;margin-bottom:6px;"><svg class="at-sec-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m22 2-7 20-4-9-9-4Z"/><path d="M22 2 11 13"/></svg>Send CCD (x402 checkout)</div>
           <p style="font-size:12.5px;color:var(--text-secondary);margin:0 0 8px;">Sends CCD from this agent wallet to the recipient below. The payment is prepared on the server, approved by you in the Agent Wallet Approval frame, signed by this wallet's key, and settled through the facilitator. Only a provider-confirmed finalized transaction counts as paid — any other outcome is reported with its own status, never as success.</p>
-          <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:flex-end;">
-            <label style="flex:2;min-width:220px;font-size:12px;color:var(--text-secondary);">Recipient (Concordium account)<input id="agent-send-recipient" type="text" autocomplete="off" spellcheck="false" placeholder="4..." style="width:100%;margin-top:4px;"></label>
-            <label style="flex:0 0 140px;font-size:12px;color:var(--text-secondary);">Amount (CCD)<input id="agent-send-amount" type="text" inputmode="decimal" autocomplete="off" spellcheck="false" placeholder="0.0005" style="width:100%;margin-top:4px;"></label>
-            <button type="button" class="btn-sm-accent" id="agent-send-btn">Prepare &amp; Send</button>
+          <div class="agent-send-form-row" style="display:flex;gap:8px;flex-wrap:wrap;align-items:flex-end;">
+            <label class="agent-send-recipient" style="flex:2;min-width:220px;font-size:12px;color:var(--text-secondary);">Recipient (Concordium account)<input id="agent-send-recipient" type="text" autocomplete="off" spellcheck="false" placeholder="4..." style="width:100%;margin-top:4px;"></label>
+            <label class="agent-send-amount" style="flex:0 0 140px;font-size:12px;color:var(--text-secondary);">Amount (CCD)<input id="agent-send-amount" type="text" inputmode="decimal" autocomplete="off" spellcheck="false" placeholder="0.0005" style="width:100%;margin-top:4px;"></label>
+            <button type="button" class="btn-sm-accent agent-send-submit" id="agent-send-btn"><svg class="at-btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m22 2-7 20-4-9-9-4Z"/><path d="M22 2 11 13"/></svg>Prepare &amp; Send</button>
           </div>
           <div id="agent-send-status" role="status" aria-live="polite" style="font-size:12.5px;color:var(--text-secondary);margin-top:8px;"></div>
           <div id="agent-send-lifecycle" style="margin-top:6px;" aria-live="polite"></div>
@@ -11555,13 +11738,14 @@
             body: JSON.stringify({ checkoutId: checkout.checkoutId, signedTransaction: signed.signedTransaction }),
           }, 30000);
         } catch (err) {
+          setLifecycleBadge('agent-send-lifecycle', 'failed', errText(err));
           say('Confirmation request failed — ' + escapeHtml(errText(err)) + ' The outcome is unknown: check the transaction in the Transactions page before retrying. Do not re-send blindly.');
           return;
         }
         const body = confirmed.body || {};
         const txHash = body.checkout && body.checkout.transaction ? String(body.checkout.transaction) : (body.receipt && body.receipt.transaction ? String(body.receipt.transaction) : null);
         const explorer = body.checkout && body.checkout.explorerUrl ? String(body.checkout.explorerUrl) : (body.receipt && body.receipt.explorerUrl ? String(body.receipt.explorerUrl) : null);
-        const txLine = txHash ? ' Transaction: <code>' + escapeHtml(txHash) + '</code>' + (explorer ? ' · <a target="_blank" rel="noopener" href="' + escapeHtml(explorer) + '">View on CCDExplorer →</a>' : '') : '';
+        const txLine = txHash ? ' Transaction: <code>' + escapeHtml(txHash) + '</code>' + (explorer ? ' · <a target="_blank" rel="noopener" href="' + escapeHtml(explorer) + '">View on CCDExplorer <svg class="at-btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14"/><path d="m12 5 7 7-7 7"/></svg></a>' : '') : '';
         if (confirmed.status === 200 && body.ok === true && body.status === 'finalized') {
           // Lifecycle stays SUBMITTED even when finalized: finality is
           // the outcome text below, never the lifecycle badge.
@@ -11812,11 +11996,10 @@
       statusEl.textContent = res.total + ' task record' + (res.total === 1 ? '' : 's') + ' (showing ' + tasks.length + ').';
       listEl.innerHTML = '<table class="tx-table"><thead><tr><th>Task ID</th><th>Skill</th><th>State</th><th>Payment</th><th>Updated</th><th></th></tr></thead><tbody>' + tasks.map(t => {
         const id = String(t.taskId || '');
-        const shortId = id.length > 13 ? id.slice(0, 8) + '…' + id.slice(-4) : id;
         const state = String(t.taskState || 'not stated');
         const pay = String(t.paymentStatus || 'not stated');
         const updated = t.updatedAt ? new Date(t.updatedAt).toLocaleString() : 'not recorded';
-        return '<tr class="clickable-tx"><td><code>' + escapeHtml(shortId) + '</code></td><td>' + escapeHtml(String(t.skillId || 'not stated')) + '</td><td>' + escapeHtml(state) + '</td><td>' + escapeHtml(pay) + '</td><td>' + escapeHtml(updated) + '</td><td><a class="text-link" href="#/a2a/' + escapeHtml(encodeURIComponent(id)) + '">View →</a></td></tr>';
+        return '<tr class="clickable-tx"><td><code class="tx-hash" title="' + escapeHtml(id) + '">' + escapeHtml(middleTruncate(id, 8, 4)) + '</code> <button type="button" class="tx-copy-btn" data-copy="' + escapeHtml(id) + '" title="Copy full task id"><svg class="at-btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>Copy</button></td><td>' + escapeHtml(String(t.skillId || 'not stated')) + '</td><td>' + escapeHtml(state) + '</td><td>' + escapeHtml(pay) + '</td><td>' + escapeHtml(updated) + '</td><td><a class="text-link" href="#/a2a/' + escapeHtml(encodeURIComponent(id)) + '"><svg class="at-btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14"/><path d="m12 5 7 7-7 7"/></svg>View</a></td></tr>';
       }).join('') + '</tbody></table>';
     }
 
@@ -12280,6 +12463,7 @@
           if (res.status !== 200 || !res.body || !res.body.ok) throw new Error(res.body && res.body.error ? res.body.error : 'challenge failed (HTTP ' + res.status + ')');
           challenge = res.body;
         } catch (err) {
+          setLifecycleBadge('create-agent-lifecycle', 'failed', errText(err));
           say('Pairing challenge failed — ' + escapeHtml(errText(err)) + ' No agent created.');
           return;
         }
@@ -12968,7 +13152,7 @@
       /* T1.8: the Policy Ledger empty state (used wherever the table has
          no rows — not bare headers). The CTA focuses the Spending Policy
          form, which sits above the ledger table. */
-      const permEmptyRow = '<tr><td colspan="6" style="font-size:12.5px;color:var(--text-secondary);">No policies yet — grant your first permission using the form above. <button type="button" class="btn-sm-ghost perm-empty-cta" style="margin-left:8px;">Grant your first permission →</button></td></tr>';
+      const permEmptyRow = '<tr><td colspan="6" style="font-size:12.5px;color:var(--text-secondary);"><svg class="at-status-ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M22 12h-6l-2 3h-4l-2-3H2"/><path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"/></svg>No policies yet — grant your first permission using the form above. <button type="button" class="btn-sm-ghost perm-empty-cta" style="margin-left:8px;">Grant your first permission <svg class="at-btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14"/><path d="m12 5 7 7-7 7"/></svg></button></td></tr>';
       const approvalsMount = document.getElementById('pending-approvals-mount');
       const owner = ownerIdentity();
       if (badge) { badge.className = 'badge-inconclusive'; badge.textContent = 'LOADING'; }
@@ -13714,14 +13898,6 @@
       });
     }
 
-    function openWalletNotImplementedModal() {
-      openModal(
-        'WalletConnect Protocol (Not Implemented)',
-        'WalletConnect is not implemented in this iteration. The live path is the Concordium Browser Wallet extension: it displays the authenticated account address, active network (Testnet), agent, and session status directly from the connected wallet and the pairing server.'
-      );
-    }
-    document.getElementById('connect-wallet-secondary-btn').addEventListener('click', openWalletNotImplementedModal);
-
     /* =========================================================================
        6. AgentTrust CALL STATISTICS ACCENT BAR + SETTLEMENT LINE SVG CHART (7D/30D/90D)
        ========================================================================= */
@@ -13826,17 +14002,8 @@
     const modalHeading = document.getElementById('modal-heading');
     const modalText = document.getElementById('modal-text');
 
-    /* Task 05 P2: modal focus trap + restore (hand-applied to the spliced tail:
-       Argon's output truncated before openModal). */
+    /* Modal focus trap + restore. */
     let modalLastFocused = null;
-    function openModal(title, text) {
-      modalLastFocused = document.activeElement;
-      modalHeading.textContent = title;
-      modalText.textContent = text;
-      modal.classList.add('open');
-      const closeBtn = document.getElementById('close-modal-btn');
-      if (closeBtn) closeBtn.focus();
-    }
     function closeModal() {
       modal.classList.remove('open');
       if (modalLastFocused && document.contains(modalLastFocused)) modalLastFocused.focus();
@@ -13982,6 +14149,22 @@
       }
 
       currentActiveRoute = baseRoute;
+
+      /* Mobile top bar: show the active page title (the only top-bar
+         label on small screens). Local map on purpose: this function is
+         extracted verbatim by tests, so it must not call helpers defined
+         outside it. */
+      const mobilePageTitle = document.getElementById('mobile-page-title');
+      if (mobilePageTitle) {
+        const routeTitles = {
+          dashboard: 'Dashboard', providers: 'Providers', discover: 'Discover',
+          agents: 'Agents', a2a: 'A2A Tasks', wallet: 'Wallet',
+          permissions: 'Permissions', identity: 'Identity',
+          transactions: 'Transactions', analytics: 'Analytics',
+          settings: 'Settings',
+        };
+        mobilePageTitle.textContent = routeTitles[baseRoute] || 'Dashboard';
+      }
 
       /* Leaving the A2A page stops its task-record polling (the A2A server
          has no live push bus, so polling is the only refresh path). */
@@ -14470,8 +14653,8 @@
         title: 'Payment evidence',
         statusText: 'LIVE - TESTNET',
         badgeHtml: '<span class="badge-live">LIVE - TESTNET</span>',
-        note: 'Four sponsored 1 microCCD x402 settlement transactions on Concordium Testnet, explorer-linked below — the historical archive (settlements not in the facilitator records). Three more finalized settlements are in the live facilitator records; see Transactions for all 7.',
-        meta: 'Archive blocks 50652456, 50658601, 50660860, 50665344 · 1 µCCD each · finality not confirmed · 3 finalized in total (blocks 51258594 – 51268084)',
+        note: 'Four sponsored 1 microCCD x402 settlement transactions on Concordium Testnet, explorer-linked below — the historical archive (settlements not in the facilitator records; finality as settlements not confirmed). One finalized settlement is in the live facilitator records; see Transactions.',
+        meta: 'Archive blocks 51258594, 51267157, 51268084, 51496776 · 1 µCCD each · finality not confirmed · 1 finalized in total (block 51854024)',
         colorHex: 0x16a34a
       }
     ];

@@ -207,6 +207,15 @@ test('07. the session dump sits behind a closed details toggle', () => {
   notOk(html.includes('<details class="wallet-details" style="margin-top:8px;" open'), 'identity Technical details start closed');
 });
 
+test('07b. no dead WalletConnect control: the decorative button and its modal are gone', () => {
+  notOk(html.includes('connect-wallet-secondary-btn'), 'secondary WalletConnect button removed');
+  notOk(html.includes('openWalletNotImplementedModal'), 'Not Implemented modal function removed');
+  notOk(html.includes('WalletConnect'), 'no WalletConnect mention left on the page');
+  notOk(html.includes('Not Implemented'), 'no Not Implemented modal left on the page');
+  ok(html.includes('id="header-reconnect-btn"'), 'the live header Reconnect control stays');
+  ok(html.includes('id="header-disconnect-btn"'), 'the live header Disconnect control stays');
+});
+
 test('08. the owner summary truncates; the panel shows a resolving state first', () => {
   const ownerAuth = extractFrom(html, 'renderWalletOwnerAuthorization');
   ok(ownerAuth.includes('Owner authorization (server-confirmed): '), 'summary keeps its label');

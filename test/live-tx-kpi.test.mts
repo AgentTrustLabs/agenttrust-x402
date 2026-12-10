@@ -1187,15 +1187,15 @@ function __snapshot() {
     shortHash: hash.slice(0, 8) + '...' + hash.slice(-8),
     block,
     amount: '1 µCCD',
-    fee: '4.6 CCD',
-    timestamp: '11 Nov 2026 09:16 WIB',
+    fee: 'not recorded',
+    timestamp: '25 Nov 2026 10:03 WIB',
     url: 'https://testnet.ccdscan.io/?dcount=1&dentity=transaction&dhash=' + hash,
     rank,
   });
   const archiveRows = [
-    archiveRow(digestA, 1, '50652456'),
-    archiveRow(digestB, 2, '50658601'),
-    archiveRow(digestOther, 3, '50660860'),
+    archiveRow(digestA, 1, '51258594'),
+    archiveRow(digestB, 2, '51267157'),
+    archiveRow(digestOther, 3, '51268084'),
   ];
   const rendererFns = [
     'escapeHtml', 'liveProofProgress', 'liveRowStateBadge', 'shortAddr',
