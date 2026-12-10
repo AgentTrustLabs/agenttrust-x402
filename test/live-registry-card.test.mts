@@ -46,10 +46,11 @@ function extractFunctionSource(name: string): string {
 const cardSession = new CapabilityFreeSession({
   sources: [
     extractFunctionSource('escapeHtml'),
+    extractFunctionSource('isLoopbackEndpoint'),
     extractFunctionSource('getServiceVerificationBadge'),
     extractFunctionSource('buildLiveServiceCardHTML'),
   ],
-  exports: ['escapeHtml', 'getServiceVerificationBadge', 'buildLiveServiceCardHTML'],
+  exports: ['escapeHtml', 'isLoopbackEndpoint', 'getServiceVerificationBadge', 'buildLiveServiceCardHTML'],
 });
 const escapeHtml = (s: unknown) => cardSession.callSync('escapeHtml', [s]).value as string;
 const getServiceVerificationBadge = (s: unknown) => cardSession.callSync('getServiceVerificationBadge', [s]).value as { badgeHtml: string; labelText: string };
@@ -215,6 +216,7 @@ function __snapshot() {
       "const VALID_SERVICE_CATEGORIES = new Set(['data', 'compute', 'content', 'communication', 'utility', 'other']);",
       "const VALID_VERIFICATION_STATUSES = new Set(['registered', 'verified', 'rejected', 'unverified']);",
       extractFunctionSource('escapeHtml'),
+      extractFunctionSource('isLoopbackEndpoint'),
       validatorSrc,
       extractFunctionSource('getServiceVerificationBadge'),
       extractFunctionSource('buildLiveServiceCardHTML'),
@@ -230,6 +232,7 @@ function __snapshot() {
       'liveRegistryAbortController', 'activeCategoryFilter', 'categoryApiMap',
       'searchInput', 'VALID_SERVICE_CATEGORIES', 'VALID_VERIFICATION_STATUSES',
       'escapeHtml', 'isValidLiveRegistryResponse',
+      'isLoopbackEndpoint',
       'getServiceVerificationBadge', 'buildLiveServiceCardHTML', 'bindPayButtons',
       // startAgentPayment is only invoked from a pay-button click handler
       // (bindPayButtons); no test clicks a pay button, so the loader's
