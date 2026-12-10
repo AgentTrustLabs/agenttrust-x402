@@ -104,6 +104,8 @@ export interface ProviderPaymentExecutorOptions {
    * signing, and any facilitator contact; a refusal aborts the payment with
    * nothing signed and nothing settled. Used for the unified policy decision
    * (payment.authorize) so policy is never evaluated after settlement.
+   * This hook IS the signing-boundary call site for this executor: the
+   * launcher wires it to the boundary, and no logic change is needed here.
    */
   authorize?: (args: {
     agentId: string;

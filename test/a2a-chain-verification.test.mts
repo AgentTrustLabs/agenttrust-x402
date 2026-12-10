@@ -203,7 +203,8 @@ interface World {
  * Build a world with the given chain verifier. `null` means NO verifier
  * is wired into the server (the absent-verifier fail-closed case).
  */
-async function buildWorld(chainVerifier: ConfigurableChainVerifier | null, policy?: unknown, policyOwner?: string): Promise<World> {
+async function buildWorld(chainVerifier: ConfigurableChainVerifier | null, policy?: unknown, policyOwner?: string, noPolicy?: boolean): Promise<World> {
+  const effectivePolicy = noPolicy ? undefined : (policy ?? paymentPolicy());
   const dir = mkdtempSync(join(tmpdir(), 'a2a-chain-verify-'));
   const stateDbPath = join(dir, 'state.db');
   const now = () => Date.now();
@@ -238,7 +239,7 @@ async function buildWorld(chainVerifier: ConfigurableChainVerifier | null, polic
   const port = agentWalletsPort(mgr);
   const factory = createAgentPaymentPayloadFactory({ wallets: port, getNextNonce, now });
   const facilitator = new TestFacilitator();
-  const executor = createAgentTrustPaymentExecutor({ permissions, facilitator, createPaymentPayload: factory, ...(policy ? { authorize: (a: { agentId: string; ownerWalletAddress: string; network: string; payTo: string; amountMicroCcd: string; resourceUrl: string }) => { const d = (policy as { decide: (r: Record<string, unknown>) => { result: string; reasonCode: string } }).decide({ agentId: a.agentId, owner: a.ownerWalletAddress, action: 'payment.authorize', resource: 'reverse_text', network: a.network, amountMicroCcd: a.amountMicroCcd, recipient: a.payTo }); return d.result === 'ALLOW' ? { ok: true as const } : { ok: false as const, reason: 'policy_' + d.result.toLowerCase() + ':' + d.reasonCode }; } } : {}) });
+  const executor = createAgentTrustPaymentExecutor({ permissions, facilitator, createPaymentPayload: factory, ...(effectivePolicy ? { authorize: (a: { agentId: string; ownerWalletAddress: string; network: string; payTo: string; amountMicroCcd: string; resourceUrl: string }) => { const d = (effectivePolicy as { decide: (r: Record<string, unknown>) => { result: string; reasonCode: string } }).decide({ agentId: a.agentId, owner: a.ownerWalletAddress, action: 'payment.authorize', resource: 'reverse_text', network: a.network, amountMicroCcd: a.amountMicroCcd, recipient: a.payTo }); return d.result === 'ALLOW' ? { ok: true as const } : { ok: false as const, reason: 'policy_' + d.result.toLowerCase() + ':' + d.reasonCode }; } } : {}) });
 
   const httpServer = createServer();
   await new Promise<void>((resolve) => httpServer.listen(0, '127.0.0.1', () => resolve()));
@@ -257,7 +258,7 @@ async function buildWorld(chainVerifier: ConfigurableChainVerifier | null, polic
     feePayer: FEE_PAYER,
     network: CAIP2,
     ...(chainVerifier ? { chainVerifier } : {}),
-    ...(policy ? { policy: policy as never, policyOwner: policyOwner ?? OWNER } : {}),
+    ...(effectivePolicy ? { policy: effectivePolicy as never, policyOwner: policyOwner ?? OWNER } : {}),
   });
   httpServer.on('request', server.requestListener);
   return {
@@ -683,6 +684,22 @@ test('policy pre-settlement: each paid task settles exactly once (distinct tasks
     ok(second.paid, 'second (distinct) task paid');
     eq(w.facilitator.settleCalls, 2, 'one settlement per task — resubmission idempotency is covered by the chain-gate recovery tests above');
     notOk(first.task.id === second.task.id, 'distinct tasks');
+  } finally { await w.close(); }
+});
+
+test('R-01.17 A2A server without a policy refuses paid tasks', async () => {
+  // Note: the caller-side executor settles before submitting (its
+  // authorize hook is the client-side control and is unwired here), so
+  // the server-side guard is what this test proves: the server refuses
+  // the task, never executes the skill, and returns no artifact.
+  const w = await buildWorld(new ConfigurableChainVerifier({ kind: 'summary', summary: chainSummary() }), undefined, undefined, true);
+  try {
+    const result = await runPaid(w);
+    notOk(result.paid, 'not paid without a policy');
+    eq(result.task.status.state, 'TASK_STATE_FAILED', 'task failed');
+    const messageText = String(result.task.status.message?.parts.find((p) => typeof p.text === 'string')?.text ?? '');
+    ok(messageText.includes('policy_'), 'failure names the policy outcome: ' + messageText);
+    ok(!result.task.artifacts || result.task.artifacts.length === 0, 'no artifact');
   } finally { await w.close(); }
 });
 

@@ -25,6 +25,7 @@ import { AccountAddress } from '@concordium/web-sdk';
 import { PairingStore, verifyOwnership, type AgentIdentityVerification } from './pairing.js';
 import type { SessionManager, SessionRecord } from './sessions.js';
 import { createWalletChallenge } from './agenticWallet.js';
+import { assertSigningDeps, signWithPolicy } from './signingBoundary.js';
 import { receiptFromTaskRecord } from '../a2a/commerceReceipt.js';
 import { estimateDeploymentFeeMicroCcd } from './agentCredentialDeployment.js';
 import { validateCard, postJsonPinned, type PostJsonResult } from '../verify/crossAgent.js';
@@ -222,9 +223,10 @@ export interface PairingServerDeps {
   workflowsAgentOwner?: (agentId: string) => string | null;
   /**
    * Unified policy engine. Optional: when absent, policy routes fail closed
-   * with 503 policy_unavailable and the signing boundary relies on the
-   * signing service's own checks alone (documented, never presented as
-   * policy-enforced). The launcher wires the SQLite-backed engine.
+   * with 503 policy_unavailable. Absent `policy` with `signing` wired
+   * refuses startup (`assertSigningDeps`); the signing boundary never
+   * proceeds without a valid policy decision. The launcher wires the
+   * SQLite-backed engine.
    */
   policy?: PolicyEngine;
   /**
@@ -233,7 +235,8 @@ export interface PairingServerDeps {
    * only process that can reach signing keys; a runtime presents its own
    * credential but never sees key material. When absent (or the vault is
    * locked inside the manager), signing fails closed — there is no fallback
-   * signer.
+   * signer. Only reachable via `signWithPolicy`; no direct call site
+   * exists in this file.
    */
   signing?: {
     signDigest(args: {
@@ -529,6 +532,10 @@ export function createPairingHandler(
   deps: PairingServerDeps,
   opts: PairingHandlerOptions = {},
 ): (req: IncomingMessage, res: ServerResponse) => void {
+  // Fail-closed startup: a signer wired without a valid policy engine or
+  // permission store refuses construction — no request can ever reach a
+  // policy-less signer.
+  assertSigningDeps(deps);
   const api = createApiHandler(deps);
   return (req, res) => {
     if (opts.staticHandler?.(req, res)) return;
@@ -2155,6 +2162,16 @@ function createApiHandler(deps: PairingServerDeps) {
         return;
       }
       if (!result.ok) {
+        // Policy refusals from the embedded-wallet context carry the
+        // signing error taxonomy, not the route's generic 422.
+        if (result.reason === 'policy_denied') {
+          json(res, 403, { ok: false, error: 'policy_denied', reason: result.reason });
+          return;
+        }
+        if (result.reason === 'policy_unavailable' || result.reason === 'approval_required') {
+          json(res, 503, { ok: false, error: result.reason === 'approval_required' ? 'approval_required' : 'policy_unavailable', reason: result.reason });
+          return;
+        }
         json(res, 422, { ok: false, error: result.reason });
         return;
       }
@@ -4011,10 +4028,15 @@ function createApiHandler(deps: PairingServerDeps) {
         runtimeJson(res, 400, { ok: false, error: 'invalid_sign_request' });
         return;
       }
-      const fail = (status: number, error: string): void => {
+      const fail = (status: number, error: string, detail?: { reason?: string; decisionId?: string | null }): void => {
         runtimeLimiter.recordFailure(limiterKey);
         console.log(`runtime sign rejected agentId=${agentId} walletId=${walletId} error=${error}`);
-        runtimeJson(res, status, { ok: false, error });
+        runtimeJson(res, status, {
+          ok: false,
+          error,
+          ...(detail?.reason !== undefined ? { reason: detail.reason } : {}),
+          ...(detail?.decisionId !== undefined && detail.decisionId !== null ? { decisionId: detail.decisionId } : {}),
+        });
       };
       if (parsedCred === null) {
         fail(401, 'malformed_credential');
@@ -4062,12 +4084,25 @@ function createApiHandler(deps: PairingServerDeps) {
         runtimeJson(res, 503, { ok: false, error: 'signing_unavailable' });
         return;
       }
-      // Unified policy boundary: every signing request is decided here
-      // before the signing service is touched. A deny never reaches the
-      // signer; an approval requirement must be satisfied by a single-use
-      // approval bound to this exact request digest.
-      if (deps.policy) {
-        const decision = deps.policy.decide({
+      // Defence-in-depth: the startup check already guarantees a policy
+      // engine and permission store when a signer is wired; these presence
+      // checks fail closed if a future refactor bypasses construction.
+      if (!deps.policy) {
+        runtimeJson(res, 503, { ok: false, error: 'policy_unavailable' });
+        return;
+      }
+      if (!deps.permissions) {
+        runtimeJson(res, 503, { ok: false, error: 'permission_store_unavailable' });
+        return;
+      }
+      // The single signing boundary: a valid policy decision is required
+      // before the signer is touched. Only ALLOW, or REQUIRE_APPROVAL with
+      // a consumed single-use token, proceeds to the signer.
+      const signed = await signWithPolicy({
+        policy: deps.policy,
+        permissions: deps.permissions,
+        signing: deps.signing,
+        request: {
           agentId,
           runtimeId: rec.runtimeId,
           owner: wallet.ownerWalletAddress,
@@ -4083,39 +4118,29 @@ function createApiHandler(deps: PairingServerDeps) {
             });
             return assessed.ok ? { ok: true } : { ok: false, reason: assessed.reason };
           },
-        });
-        if (decision.result === 'DENY') {
-          runtimeJson(res, 403, { ok: false, error: 'policy_denied', reason: decision.reasonCode, decisionId: decision.decisionId });
-          return;
-        }
-        if (decision.result === 'REQUIRE_APPROVAL') {
-          if (typeof approvalToken !== 'string' || approvalToken === '') {
-            runtimeJson(res, 409, { ok: false, error: 'approval_required', reason: decision.reasonCode, decisionId: decision.decisionId });
-            return;
-          }
-          const consumed = deps.permissions?.consumeApproval(approvalToken, {
-            walletAddress: wallet.ownerWalletAddress, agentId, network,
-            recipient: recipient ?? '', amountMicroCcd: amountMicroCcd ?? '0', context: digestHex,
-          });
-          if (!consumed?.ok) {
-            runtimeJson(res, 403, { ok: false, error: 'approval_invalid', reason: consumed?.reason ?? 'approval_unavailable', decisionId: decision.decisionId });
-            return;
-          }
-        }
-      }
-      const result = deps.signing.signDigest({
-        walletId,
-        agentId,
-        ownerWalletAddress: wallet.ownerWalletAddress,
-        network,
-        digest: Buffer.from(digestHex, 'hex'),
-        ...(reservationId !== undefined ? { reservationId } : {}),
-        params: {
-          ...(recipient !== undefined ? { recipient } : {}),
-          ...(amountMicroCcd !== undefined ? { amountMicroCcd } : {}),
-          ...(context !== undefined ? { context } : {}),
         },
+        signArgs: {
+          walletId,
+          agentId,
+          ownerWalletAddress: wallet.ownerWalletAddress,
+          network,
+          digest: Buffer.from(digestHex, 'hex'),
+          ...(reservationId !== undefined ? { reservationId } : {}),
+          params: {
+            ...(recipient !== undefined ? { recipient } : {}),
+            ...(amountMicroCcd !== undefined ? { amountMicroCcd } : {}),
+            ...(context !== undefined ? { context } : {}),
+          },
+        },
+        ...(approvalToken !== undefined ? { approvalToken } : {}),
+        approvalContext: digestHex,
       });
+      if (!signed.ok) {
+        // Policy/approval refusals go through fail() so the limiter records them.
+        fail(signed.status, signed.error, { reason: signed.reason, decisionId: signed.decisionId });
+        return;
+      }
+      const result = signed.result;
       if (!result.ok) {
         const status =
           result.reason === 'vault_locked' || result.reason === 'signing_identity_missing' || result.reason === 'key_absent'
@@ -4130,7 +4155,7 @@ function createApiHandler(deps: PairingServerDeps) {
         return;
       }
       runtimeLimiter.reset(limiterKey);
-      console.log(`runtime sign ok runtimeId=${rec.runtimeId} agentId=${agentId} walletId=${walletId} digest=${digestHex.slice(0, 8)}`);
+      console.log(`runtime sign ok runtimeId=${rec.runtimeId} agentId=${agentId} walletId=${walletId} digest=${digestHex.slice(0, 8)} decisionId=${signed.decision.decisionId}`);
       runtimeJson(res, 200, {
         ok: true,
         runtimeId: rec.runtimeId,

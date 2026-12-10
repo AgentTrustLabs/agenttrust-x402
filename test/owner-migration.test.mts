@@ -49,6 +49,7 @@ import { createPersistentStores } from '../src/pairing/persistentStores.js';
 import { WalletSession } from '../src/pairing/walletSession.js';
 import { createPairingHandler } from '../src/pairing/server.js';
 import { AgenticWalletManager } from '../src/pairing/agenticWallet.js';
+import { PermissionManager } from '../src/pairing/permissions.js';
 import { InMemoryWalletKeyStore } from '../src/pairing/walletSigner.js';
 import { WalletSkills } from '../src/pairing/walletSkills.js';
 
@@ -674,6 +675,7 @@ function openGateStack(f: Fixture) {
   const mgr = new AgenticWalletManager({
     store: walletStore,
     keyStore: new InMemoryWalletKeyStore(),
+    permissions: new PermissionManager({ now: () => 1796000000000 }),
     now: () => 1796000000000,
   });
   const skills = new WalletSkills({ wallets: mgr });
@@ -840,7 +842,7 @@ test('22. handler authorize on a migrated fixture: new owner creates the first g
     const stores = createPersistentStores(f.dir, { ownerAuthorizationAllowedOwner: NEW_OWNER });
     delete process.env.AGENTTRUST_STATE_DB;
     const walletStore = new WalletStore({ path: f.walletPath });
-    const mgr = new AgenticWalletManager({ store: walletStore, keyStore: new InMemoryWalletKeyStore(), now: () => 1796000000000 });
+    const mgr = new AgenticWalletManager({ store: walletStore, keyStore: new InMemoryWalletKeyStore(), permissions: new PermissionManager({ now: () => 1796000000000 }), now: () => 1796000000000 });
     const newKey = await makeTestKey(NEW_OWNER);
     const oldKey = await makeTestKey(OLD_OWNER);
     const accounts = new Map<string, unknown>([

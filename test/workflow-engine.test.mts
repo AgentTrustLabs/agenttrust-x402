@@ -27,6 +27,27 @@ import type { Task } from '../src/a2a/types.js';
 const tests: Array<[string, () => Promise<void> | void]> = [];
 const test = (name: string, fn: () => Promise<void> | void) => { tests.push([name, fn]); };
 
+// Policy double for workflow-behavior tests: allows every step dispatch
+// (the fail-closed boundary is covered in runtime-sign-policy-fail-closed).
+// decide() builds an ALLOW echoing the live request and records the call.
+let workflowPolicySeq = 0;
+class WorkflowPolicyDouble {
+  decideCalls: Array<Record<string, unknown>> = [];
+  isAvailable() { return true; }
+  decide(req: Record<string, unknown>): Record<string, unknown> {
+    this.decideCalls.push(req);
+    workflowPolicySeq += 1;
+    return {
+      decisionId: `dec_test_${workflowPolicySeq}`, result: 'ALLOW', policyId: null,
+      policyVersion: null, agentId: req.agentId as string, runtimeId: (req.runtimeId as string) ?? null,
+      action: req.action as string, resource: req.resource as string, network: req.network as string,
+      amountMicroCcd: (req.amountMicroCcd as string) ?? null, recipient: (req.recipient as string) ?? null,
+      reasonCode: 'allowed', approvalId: null, decidedAt: 1700000000, digest: 'dd'.repeat(32),
+    };
+  }
+}
+const workflowPolicy = new WorkflowPolicyDouble();
+
 const OWNER = '4dWn8miA4PB7qE7mQpAPtG71JNWz5BBsNJPuq98znRF5evZg4d';
 const OTHER_OWNER = '32VsMpTYVive9NbxYWdZw8AE5YYxNbkxmXfqocvUJaU7XdDU2E';
 const AGENT_A = '1004';
@@ -71,7 +92,7 @@ function def(over: Partial<WorkflowDefinition> = {}): WorkflowDefinition {
 // ── Workflow definition ─────────────────────────────────────────────────
 
 test('01. valid workflow definition accepted and stored with integrity hash', () => {
-  const e = new WorkflowEngine({ backend: new InMemoryWorkflowBackend() });
+  const e = new WorkflowEngine({ policy: workflowPolicy as never, backend: new InMemoryWorkflowBackend() });
   const out = e.define(def(), ctx());
   ok(out.ok, 'valid definition accepted');
   if (out.ok) {
@@ -81,7 +102,7 @@ test('01. valid workflow definition accepted and stored with integrity hash', ()
 });
 
 test('02. invalid definition rejected (shape, unknown field, bad semver)', () => {
-  const e = new WorkflowEngine({ backend: new InMemoryWorkflowBackend() });
+  const e = new WorkflowEngine({ policy: workflowPolicy as never, backend: new InMemoryWorkflowBackend() });
   for (const [label, bad] of [
     ['not an object', 'nope'],
     ['missing steps', { ...def(), steps: [] }],
@@ -98,7 +119,7 @@ test('02. invalid definition rejected (shape, unknown field, bad semver)', () =>
 });
 
 test('03. dependency cycle rejected', () => {
-  const e = new WorkflowEngine({ backend: new InMemoryWorkflowBackend() });
+  const e = new WorkflowEngine({ policy: workflowPolicy as never, backend: new InMemoryWorkflowBackend() });
   const cyclic = def({
     steps: [
       { stepId: 'a', agentId: AGENT_A, skillId: 'echo', skillVersion: '1.0.0', input: { kind: 'literal', value: 'x' }, dependsOn: ['b'] },
@@ -111,7 +132,7 @@ test('03. dependency cycle rejected', () => {
 });
 
 test('04. unknown agent and unknown skill rejected', () => {
-  const e = new WorkflowEngine({ backend: new InMemoryWorkflowBackend() });
+  const e = new WorkflowEngine({ policy: workflowPolicy as never, backend: new InMemoryWorkflowBackend() });
   const unknownAgent = e.define(def({ steps: [{ ...def().steps[0]!, agentId: '424242' }] }), ctx());
   eq(unknownAgent.ok, false, 'unknown agent rejected');
   const unknownSkill = e.define(def({ steps: [{ ...def().steps[0]!, skillId: 'no_such_skill' }] }), ctx());
@@ -122,7 +143,7 @@ test('04. unknown agent and unknown skill rejected', () => {
 
 test('05. explicit skill version preserved through storage and instance', () => {
   const backend = new InMemoryWorkflowBackend();
-  const e = new WorkflowEngine({ backend });
+  const e = new WorkflowEngine({ policy: workflowPolicy as never, backend });
   ok(e.define(def(), ctx()).ok, 'defined');
   const started = e.start({ workflowId: 'demo_flow', version: '1.0.0', owner: OWNER, idempotencyKey: 'k1' });
   ok(started.ok, 'started');
@@ -133,7 +154,7 @@ test('05. explicit skill version preserved through storage and instance', () => 
 });
 
 test('06. conditional branch validated and only runs when the condition holds', () => {
-  const e = new WorkflowEngine({ backend: new InMemoryWorkflowBackend() });
+  const e = new WorkflowEngine({ policy: workflowPolicy as never, backend: new InMemoryWorkflowBackend() });
   const withCond = def({
     steps: [
       { stepId: 'a', agentId: AGENT_A, skillId: 'echo', skillVersion: '1.0.0', input: { kind: 'literal', value: 'go' }, dependsOn: [] },
@@ -147,7 +168,7 @@ test('06. conditional branch validated and only runs when the condition holds', 
 
 test('07. definition update does not change a running workflow', () => {
   const backend = new InMemoryWorkflowBackend();
-  const e = new WorkflowEngine({ backend });
+  const e = new WorkflowEngine({ policy: workflowPolicy as never, backend });
   ok(e.define(def(), ctx()).ok, 'v1 defined');
   const started = e.start({ workflowId: 'demo_flow', version: '1.0.0', owner: OWNER, idempotencyKey: 'k1' });
   ok(started.ok, 'started on v1');
@@ -166,7 +187,7 @@ test('08. sequential execution follows dependencies', async () => {
   const tasks = new A2ATaskStore({ path: ':memory:' });
   try {
     const skills = seededSkills();
-    const e = new WorkflowEngine({ backend: new InMemoryWorkflowBackend(), tasks, skills, agentOwner });
+    const e = new WorkflowEngine({ policy: workflowPolicy as never, backend: new InMemoryWorkflowBackend(), tasks, skills, agentOwner });
     ok(e.define(def(), ctx(skills)).ok, 'defined');
     const s = e.start({ workflowId: 'demo_flow', version: '1.0.0', owner: OWNER, idempotencyKey: 'seq' });
     ok(s.ok, 'started');
@@ -188,7 +209,7 @@ test('08. sequential execution follows dependencies', async () => {
 test('09. parallel independent steps run together', () => {
   const tasks = new A2ATaskStore({ path: ':memory:' });
   try {
-    const e = new WorkflowEngine({ backend: new InMemoryWorkflowBackend(), tasks, skills: seededSkills(), agentOwner });
+    const e = new WorkflowEngine({ policy: workflowPolicy as never, backend: new InMemoryWorkflowBackend(), tasks, skills: seededSkills(), agentOwner });
     const par = def({
       steps: [
         { stepId: 'a', agentId: AGENT_A, skillId: 'echo', skillVersion: '1.0.0', input: { kind: 'literal', value: '1' }, dependsOn: [] },
@@ -208,7 +229,7 @@ test('09. parallel independent steps run together', () => {
 test('10. dependent task waits for prerequisite success', () => {
   const tasks = new A2ATaskStore({ path: ':memory:' });
   try {
-    const e = new WorkflowEngine({ backend: new InMemoryWorkflowBackend(), tasks, skills: seededSkills(), agentOwner });
+    const e = new WorkflowEngine({ policy: workflowPolicy as never, backend: new InMemoryWorkflowBackend(), tasks, skills: seededSkills(), agentOwner });
     ok(e.define(def(), ctx()).ok, 'defined');
     const s = e.start({ workflowId: 'demo_flow', version: '1.0.0', owner: OWNER, idempotencyKey: 'dep' });
     ok(s.ok, 'started');
@@ -220,7 +241,7 @@ test('10. dependent task waits for prerequisite success', () => {
 test('11. failed required step blocks dependents and fails the workflow', () => {
   const tasks = new A2ATaskStore({ path: ':memory:' });
   try {
-    const e = new WorkflowEngine({ backend: new InMemoryWorkflowBackend(), tasks, skills: seededSkills(), agentOwner });
+    const e = new WorkflowEngine({ policy: workflowPolicy as never, backend: new InMemoryWorkflowBackend(), tasks, skills: seededSkills(), agentOwner });
     ok(e.define(def(), ctx()).ok, 'defined');
     const s = e.start({ workflowId: 'demo_flow', version: '1.0.0', owner: OWNER, idempotencyKey: 'fail' });
     ok(s.ok, 'started');
@@ -242,7 +263,7 @@ test('11. failed required step blocks dependents and fails the workflow', () => 
 test('12. optional step follows explicit semantics', () => {
   const tasks = new A2ATaskStore({ path: ':memory:' });
   try {
-    const e = new WorkflowEngine({ backend: new InMemoryWorkflowBackend(), tasks, skills: seededSkills(), agentOwner });
+    const e = new WorkflowEngine({ policy: workflowPolicy as never, backend: new InMemoryWorkflowBackend(), tasks, skills: seededSkills(), agentOwner });
     const opt = def({
       steps: [
         { stepId: 'a', agentId: AGENT_A, skillId: 'echo', skillVersion: '1.0.0', input: { kind: 'literal', value: 'x' }, dependsOn: [], optional: true },
@@ -268,7 +289,7 @@ test('12. optional step follows explicit semantics', () => {
 test('13. parallelism limit enforced', () => {
   const tasks = new A2ATaskStore({ path: ':memory:' });
   try {
-    const e = new WorkflowEngine({ backend: new InMemoryWorkflowBackend(), tasks, skills: seededSkills(), agentOwner, maxParallel: 2 });
+    const e = new WorkflowEngine({ policy: workflowPolicy as never, backend: new InMemoryWorkflowBackend(), tasks, skills: seededSkills(), agentOwner, maxParallel: 2 });
     const many = def({ steps: [1, 2, 3, 4].map((i) => ({ stepId: 'step' + i, agentId: AGENT_A, skillId: 'echo', skillVersion: '1.0.0', input: { kind: 'literal' as const, value: String(i) }, dependsOn: [] })) });
     ok(e.define(many, ctx()).ok, 'defined');
     const s = e.start({ workflowId: 'demo_flow', version: '1.0.0', owner: OWNER, idempotencyKey: 'limit' });
@@ -283,7 +304,7 @@ test('14. cancellation race: cancel wins over a later worker completion', async 
   const tasks = new A2ATaskStore({ path: ':memory:' });
   try {
     const skills = seededSkills();
-    const e = new WorkflowEngine({ backend: new InMemoryWorkflowBackend(), tasks, skills, agentOwner });
+    const e = new WorkflowEngine({ policy: workflowPolicy as never, backend: new InMemoryWorkflowBackend(), tasks, skills, agentOwner });
     ok(e.define(def(), ctx(skills)).ok, 'defined');
     const s = e.start({ workflowId: 'demo_flow', version: '1.0.0', owner: OWNER, idempotencyKey: 'race' });
     ok(s.ok, 'started');
@@ -311,7 +332,7 @@ test('15. multi-agent delegation: step runs on the delegated agent runtime', asy
   const tasks = new A2ATaskStore({ path: ':memory:' });
   try {
     const skills = seededSkills();
-    const e = new WorkflowEngine({ backend: new InMemoryWorkflowBackend(), tasks, skills, agentOwner });
+    const e = new WorkflowEngine({ policy: workflowPolicy as never, backend: new InMemoryWorkflowBackend(), tasks, skills, agentOwner });
     const delegated = def({
       steps: [{ stepId: 'a', agentId: AGENT_B, skillId: 'echo', skillVersion: '1.0.0', input: { kind: 'literal', value: 'delegated work' }, dependsOn: [] }],
     });
@@ -346,7 +367,7 @@ test('16. wrong agent/runtime rejected', async () => {
 });
 
 test('17. cross-owner delegation unauthorized is rejected at definition', () => {
-  const e = new WorkflowEngine({ backend: new InMemoryWorkflowBackend() });
+  const e = new WorkflowEngine({ policy: workflowPolicy as never, backend: new InMemoryWorkflowBackend() });
   const cross = def({ steps: [{ ...def().steps[0]!, agentId: '7007' }] });
   const out = e.define(cross, ctx());
   eq(out.ok, false, 'cross-owner delegation rejected');
@@ -357,7 +378,7 @@ test('18. context and capability do not leak to the delegated agent', async () =
   const tasks = new A2ATaskStore({ path: ':memory:' });
   try {
     const skills = seededSkills();
-    const e = new WorkflowEngine({ backend: new InMemoryWorkflowBackend(), tasks, skills, agentOwner });
+    const e = new WorkflowEngine({ policy: workflowPolicy as never, backend: new InMemoryWorkflowBackend(), tasks, skills, agentOwner });
     const mapped = def({
       steps: [
         { stepId: 'a', agentId: AGENT_A, skillId: 'echo', skillVersion: '1.0.0', input: { kind: 'literal', value: 'SECRET-CALLER-CONTEXT' }, dependsOn: [] },
@@ -382,7 +403,7 @@ test('18. context and capability do not leak to the delegated agent', async () =
 test('19. invalid child result rejected (output mapping requires a completed prerequisite)', () => {
   const tasks = new A2ATaskStore({ path: ':memory:' });
   try {
-    const e = new WorkflowEngine({ backend: new InMemoryWorkflowBackend(), tasks, skills: seededSkills(), agentOwner });
+    const e = new WorkflowEngine({ policy: workflowPolicy as never, backend: new InMemoryWorkflowBackend(), tasks, skills: seededSkills(), agentOwner });
     const tpl = def({
       steps: [
         { stepId: 'a', agentId: AGENT_A, skillId: 'echo', skillVersion: '1.0.0', input: { kind: 'literal', value: 'x' }, dependsOn: [] },
@@ -399,7 +420,7 @@ test('19. invalid child result rejected (output mapping requires a completed pre
 
 test('20. recursive delegation bounded: delegated steps are flat, no self-spawn', () => {
   const backend = new InMemoryWorkflowBackend();
-  const e = new WorkflowEngine({ backend });
+  const e = new WorkflowEngine({ policy: workflowPolicy as never, backend });
   const nested = def({ steps: [{ ...def().steps[0]!, agentId: AGENT_B }] });
   ok(e.define(nested, ctx()).ok, 'delegated step accepted');
   const s = e.start({ workflowId: 'demo_flow', version: '1.0.0', owner: OWNER, idempotencyKey: 'rec' });
@@ -416,7 +437,7 @@ test('21. runtime crash BEFORE side effect: task still SUBMITTED, step stays wor
   const tasks = new A2ATaskStore({ path: ':memory:' });
   try {
     const skills = seededSkills();
-    const e = new WorkflowEngine({ backend: new InMemoryWorkflowBackend(), tasks, skills, agentOwner });
+    const e = new WorkflowEngine({ policy: workflowPolicy as never, backend: new InMemoryWorkflowBackend(), tasks, skills, agentOwner });
     ok(e.define(def(), ctx(skills)).ok, 'defined');
     const s = e.start({ workflowId: 'demo_flow', version: '1.0.0', owner: OWNER, idempotencyKey: 'crash1' });
     ok(s.ok, 'started');
@@ -436,7 +457,7 @@ test('22. crash AFTER side effect but before acknowledgement: held for reconcili
   const tasks = new A2ATaskStore({ path: ':memory:' });
   try {
     let clock = 1_000_000;
-    const e = new WorkflowEngine({ backend: new InMemoryWorkflowBackend(), tasks, skills: seededSkills(), agentOwner, now: () => clock });
+    const e = new WorkflowEngine({ policy: workflowPolicy as never, backend: new InMemoryWorkflowBackend(), tasks, skills: seededSkills(), agentOwner, now: () => clock });
     const withTimeout = def({ steps: [{ ...def().steps[0]!, timeoutMs: 100 }] });
     ok(e.define(withTimeout, ctx()).ok, 'defined');
     const s = e.start({ workflowId: 'demo_flow', version: '1.0.0', owner: OWNER, idempotencyKey: 'crash2' });
@@ -457,7 +478,7 @@ test('22. crash AFTER side effect but before acknowledgement: held for reconcili
 });
 
 test('23. duplicate delivery: same idempotency key returns the same instance', () => {
-  const e = new WorkflowEngine({ backend: new InMemoryWorkflowBackend() });
+  const e = new WorkflowEngine({ policy: workflowPolicy as never, backend: new InMemoryWorkflowBackend() });
   ok(e.define(def(), ctx()).ok, 'defined');
   const first = e.start({ workflowId: 'demo_flow', version: '1.0.0', owner: OWNER, idempotencyKey: 'dup' });
   const second = e.start({ workflowId: 'demo_flow', version: '1.0.0', owner: OWNER, idempotencyKey: 'dup' });
@@ -476,7 +497,7 @@ test('24. control plane restart: state is durable in SQLite and resumes', () => 
     const taskDb = join(dir, 'tasks.db');
     const tasks1 = new A2ATaskStore({ path: taskDb });
     const b1 = new SqliteWorkflowBackend(db);
-    const e1 = new WorkflowEngine({ backend: b1, tasks: tasks1, skills: seededSkills(), agentOwner });
+    const e1 = new WorkflowEngine({ policy: workflowPolicy as never, backend: b1, tasks: tasks1, skills: seededSkills(), agentOwner });
     ok(e1.define(def(), ctx()).ok, 'defined');
     const s = e1.start({ workflowId: 'demo_flow', version: '1.0.0', owner: OWNER, idempotencyKey: 'restart' });
     ok(s.ok, 'started');
@@ -488,7 +509,7 @@ test('24. control plane restart: state is durable in SQLite and resumes', () => 
     // Restart: reopen the same files.
     const tasks2 = new A2ATaskStore({ path: taskDb });
     const b2 = new SqliteWorkflowBackend(db);
-    const e2 = new WorkflowEngine({ backend: b2, tasks: tasks2, skills: seededSkills(), agentOwner });
+    const e2 = new WorkflowEngine({ policy: workflowPolicy as never, backend: b2, tasks: tasks2, skills: seededSkills(), agentOwner });
     const after = e2.stepsOf(id);
     eq(after.length, before.length, 'steps survived restart');
     eq(after.find((x) => x.stepId === 'a')!.taskId, before.find((x) => x.stepId === 'a')!.taskId, 'task identity stable across restart');
@@ -503,7 +524,7 @@ test('24. control plane restart: state is durable in SQLite and resumes', () => 
 test('25. agent offline: bounded retry with backoff, then terminal failure', () => {
   const tasks = new A2ATaskStore({ path: ':memory:' });
   try {
-    const e = new WorkflowEngine({ backend: new InMemoryWorkflowBackend(), tasks, skills: seededSkills(), agentOwner });
+    const e = new WorkflowEngine({ policy: workflowPolicy as never, backend: new InMemoryWorkflowBackend(), tasks, skills: seededSkills(), agentOwner });
     const retryDef = def({ steps: [{ ...def().steps[0]!, retry: { maxAttempts: 2, backoffMs: 100 } }] });
     ok(e.define(retryDef, ctx()).ok, 'defined');
     const s = e.start({ workflowId: 'demo_flow', version: '1.0.0', owner: OWNER, idempotencyKey: 'offline' });
@@ -527,7 +548,7 @@ test('26. ambiguous side effect goes to reconciliation, not duplicate execution'
   const tasks = new A2ATaskStore({ path: ':memory:' });
   try {
     let clock = 2_000_000;
-    const e = new WorkflowEngine({ backend: new InMemoryWorkflowBackend(), tasks, skills: seededSkills(), agentOwner, now: () => clock });
+    const e = new WorkflowEngine({ policy: workflowPolicy as never, backend: new InMemoryWorkflowBackend(), tasks, skills: seededSkills(), agentOwner, now: () => clock });
     ok(e.define(def({ steps: [{ ...def().steps[0]!, timeoutMs: 100 }] }), ctx()).ok, 'defined');
     const s = e.start({ workflowId: 'demo_flow', version: '1.0.0', owner: OWNER, idempotencyKey: 'amb' });
     ok(s.ok, 'started');
@@ -554,7 +575,7 @@ test('26. ambiguous side effect goes to reconciliation, not duplicate execution'
 test('27. cancellation never turns into false completion', () => {
   const tasks = new A2ATaskStore({ path: ':memory:' });
   try {
-    const e = new WorkflowEngine({ backend: new InMemoryWorkflowBackend(), tasks, skills: seededSkills(), agentOwner });
+    const e = new WorkflowEngine({ policy: workflowPolicy as never, backend: new InMemoryWorkflowBackend(), tasks, skills: seededSkills(), agentOwner });
     ok(e.define(def(), ctx()).ok, 'defined');
     const s = e.start({ workflowId: 'demo_flow', version: '1.0.0', owner: OWNER, idempotencyKey: 'c27' });
     ok(s.ok, 'started');
@@ -573,7 +594,7 @@ test('28. unauthorized skill rejected: no grant → task fails honestly, no sand
   try {
     const skills = new SkillRegistry(new InMemorySkillRegistryBackend());
     ok(skills.register(skillManifest()).ok, 'echo registered (no grant)');
-    const e = new WorkflowEngine({ backend: new InMemoryWorkflowBackend(), tasks, skills, agentOwner });
+    const e = new WorkflowEngine({ policy: workflowPolicy as never, backend: new InMemoryWorkflowBackend(), tasks, skills, agentOwner });
     ok(e.define(def(), ctx(skills)).ok, 'defined');
     const s = e.start({ workflowId: 'demo_flow', version: '1.0.0', owner: OWNER, idempotencyKey: 'nogrant' });
     ok(s.ok, 'started');
@@ -592,7 +613,7 @@ test('29. revoked skill rejected', async () => {
     const skills = seededSkills();
     ok(skills.grant({ agentId: AGENT_A, skillId: 'echo', version: '1.0.0', grantedBy: OWNER }).ok, 'granted');
     ok(skills.setStatus('echo', '1.0.0', 'revoked').ok, 'revoked');
-    const e = new WorkflowEngine({ backend: new InMemoryWorkflowBackend(), tasks, skills, agentOwner });
+    const e = new WorkflowEngine({ policy: workflowPolicy as never, backend: new InMemoryWorkflowBackend(), tasks, skills, agentOwner });
     // Definition validation refuses a revoked skill.
     const d = e.define(def(), ctx(skills));
     eq(d.ok, false, 'revoked skill cannot enter a workflow definition');
@@ -608,7 +629,7 @@ test('30. sandbox failure never yields workflow success', async () => {
     ok(skills.register(skillManifest({ skillId: 'test_slow', name: 'Slow', resourceLimits: { timeoutMs: 500, maxOutputBytes: 1024, maxConcurrency: 1, maxMemoryKb: 65536 } })).ok, 'slow registered');
     ok(skills.grant({ agentId: AGENT_A, skillId: 'test_slow', version: '1.0.0', grantedBy: OWNER }).ok, 'granted');
     const slowDef = def({ steps: [{ stepId: 'a', agentId: AGENT_A, skillId: 'test_slow', skillVersion: '1.0.0', input: { kind: 'literal', value: 'hang' }, dependsOn: [] }] });
-    const e = new WorkflowEngine({ backend: new InMemoryWorkflowBackend(), tasks, skills, agentOwner });
+    const e = new WorkflowEngine({ policy: workflowPolicy as never, backend: new InMemoryWorkflowBackend(), tasks, skills, agentOwner });
     ok(e.define(slowDef, ctx(skills)).ok, 'defined');
     const s = e.start({ workflowId: 'demo_flow', version: '1.0.0', owner: OWNER, idempotencyKey: 'sbxfail' });
     ok(s.ok, 'started');
@@ -624,7 +645,7 @@ test('30. sandbox failure never yields workflow success', async () => {
 });
 
 test('31. workflow engine has no wallet private key or vault access', () => {
-  const e = new WorkflowEngine({ backend: new InMemoryWorkflowBackend() });
+  const e = new WorkflowEngine({ policy: workflowPolicy as never, backend: new InMemoryWorkflowBackend() });
   const surface = Object.getOwnPropertyNames(e).concat(Object.getOwnPropertyNames(WorkflowEngine.prototype)).join(' ');
   for (const forbidden of ['vault', 'privateKey', 'seed', 'mnemonic', 'sign', 'settle', 'transfer']) {
     ok(!new RegExp(forbidden, 'i').test(surface), 'no ' + forbidden + ' on the engine surface');
@@ -633,7 +654,7 @@ test('31. workflow engine has no wallet private key or vault access', () => {
 });
 
 test('32. payment gate cannot be bypassed: paid skills refused at definition', () => {
-  const e = new WorkflowEngine({ backend: new InMemoryWorkflowBackend() });
+  const e = new WorkflowEngine({ policy: workflowPolicy as never, backend: new InMemoryWorkflowBackend() });
   const paid = def({ steps: [{ ...def().steps[0]!, skillId: 'reverse_text' }] });  // a paid A2A skill
   const out = e.define(paid, ctx());
   eq(out.ok, false, 'paid skill refused');
@@ -641,7 +662,7 @@ test('32. payment gate cannot be bypassed: paid skills refused at definition', (
 });
 
 test('33. cross-owner data access rejected: instances are owner-scoped', () => {
-  const e = new WorkflowEngine({ backend: new InMemoryWorkflowBackend() });
+  const e = new WorkflowEngine({ policy: workflowPolicy as never, backend: new InMemoryWorkflowBackend() });
   ok(e.define(def(), ctx()).ok, 'defined');
   const s = e.start({ workflowId: 'demo_flow', version: '1.0.0', owner: OWNER, idempotencyKey: 'scope' });
   ok(s.ok, 'started');
@@ -660,6 +681,47 @@ test('34. regression: skills registry and sandbox still behave (registry/sandbox
   const out = await sb.run('echo', { skillId: 'echo', input: 'regression', limits: { timeoutMs: 8000, maxOutputBytes: 65536, maxConcurrency: 1, network: false } });
   ok(out.ok, 'sandbox intact');
   if (out.ok) eq((out.output as { text: string }).text, 'regression', 'sandbox output intact');
+});
+
+test('R-01.18a workflow advance without a policy dispatches nothing', () => {
+  const backend = new InMemoryWorkflowBackend();
+  const tasks = new A2ATaskStore({ path: ':memory:' });
+  const e = new WorkflowEngine({ backend, tasks, skills: seededSkills(), agentOwner });
+  ok(e.define(def(), ctx()).ok, 'defined');
+  const started = e.start({ workflowId: 'demo_flow', version: '1.0.0', owner: OWNER, idempotencyKey: 'k-r0118a' });
+  ok(started.ok, 'started');
+  if (!started.ok) return;
+  const after = e.advance(started.instance.instanceId);
+  ok(after !== null, 'advance returns an instance');
+  const stepA = e.stepsOf(started.instance.instanceId).find((s) => s.stepId === 'a')!;
+  eq(stepA.state, 'failed', 'step failed without policy');
+  ok(stepA.detail?.startsWith('policy_policy_unavailable'), 'policy reason: ' + stepA.detail);
+  tasks.close();
+});
+
+test('R-01.18b workflow advance with a DENY policy dispatches nothing', () => {
+  const backend = new InMemoryWorkflowBackend();
+  const tasks = new A2ATaskStore({ path: ':memory:' });
+  const denyPolicy = {
+    isAvailable: () => true,
+    decide: (req: Record<string, unknown>) => ({
+      decisionId: 'dec_deny_1', result: 'DENY', policyId: null, policyVersion: null,
+      agentId: req.agentId as string, runtimeId: null, action: req.action as string,
+      resource: req.resource as string, network: req.network as string,
+      amountMicroCcd: null, recipient: null, reasonCode: 'policy_not_found',
+      approvalId: null, decidedAt: 1700000000, digest: 'dd'.repeat(32),
+    }),
+  };
+  const e = new WorkflowEngine({ backend, tasks, skills: seededSkills(), agentOwner, policy: denyPolicy as never });
+  ok(e.define(def(), ctx()).ok, 'defined');
+  const started = e.start({ workflowId: 'demo_flow', version: '1.0.0', owner: OWNER, idempotencyKey: 'k-r0118b' });
+  ok(started.ok, 'started');
+  if (!started.ok) return;
+  e.advance(started.instance.instanceId);
+  const stepA = e.stepsOf(started.instance.instanceId).find((s) => s.stepId === 'a')!;
+  eq(stepA.state, 'failed', 'step failed on DENY');
+  ok(stepA.detail?.startsWith('policy_policy_denied'), 'policy reason: ' + stepA.detail);
+  tasks.close();
 });
 
 let failed = 0;

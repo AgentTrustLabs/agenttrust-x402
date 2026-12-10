@@ -49,6 +49,8 @@ export interface AgentWalletContextRegistryOptions {
    * capacity twice.
    */
   resolveReservationId?: (digestHex: string) => string | undefined;
+  /** Policy engine forwarded to the contexts (the approve path refuses without it). */
+  policy?: unknown;
 }
 
 export interface AgentWalletContextRegistry {
@@ -93,6 +95,10 @@ export function createAgentWalletContextRegistry(
       sessionId,
       walletId: wallet.walletId,
       expectedSender: wallet.accountAddress,
+      ...(opts.policy !== undefined ? { policy: opts.policy } : {}),
+      agentId: pairing.agentId,
+      ownerWalletAddress: wallet.ownerWalletAddress,
+      network: pairing.network,
       signer: managerSignerPort(opts.manager, {
         walletId: wallet.walletId,
         agentId: pairing.agentId,

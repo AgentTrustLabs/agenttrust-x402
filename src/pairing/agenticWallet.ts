@@ -415,6 +415,9 @@ export class AgenticWalletManager {
     const keyStore = opts.keyStore ?? (opts.keyStoreRoot ? new FileWalletKeyStore(opts.keyStoreRoot) : null);
     if (!keyStore) throw new Error('AgenticWalletManager: keyStore or keyStoreRoot is required');
     this.keyStore = keyStore;
+    // A signing-capable manager without a permission manager fails open:
+    // the permission gate inside signDigest would be skipped.
+    if (!opts.permissions) throw new Error('AgenticWalletManager: permissions is required — a signing-capable manager without a permission manager fails open (R-04)');
     this.permissions = opts.permissions;
     this.pairingStore = opts.pairingStore;
     this.sponsorReadiness = opts.sponsorReadiness;

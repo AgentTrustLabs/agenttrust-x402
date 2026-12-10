@@ -55,6 +55,7 @@ import { createPersistentStores } from '../src/pairing/persistentStores.js';
 import { WalletSession } from '../src/pairing/walletSession.js';
 import { createPairingHandler } from '../src/pairing/server.js';
 import { AgenticWalletManager } from '../src/pairing/agenticWallet.js';
+import { PermissionManager } from '../src/pairing/permissions.js';
 import { InMemoryWalletKeyStore } from '../src/pairing/walletSigner.js';
 import { WalletSkills } from '../src/pairing/walletSkills.js';
 import {
@@ -549,6 +550,7 @@ test('05. real pairing server on a migrated scratch copy at an ephemeral port an
     const mgr = new AgenticWalletManager({
       store: walletStore,
       keyStore: new InMemoryWalletKeyStore(),
+      permissions: new PermissionManager({ now: () => 1796000000000 }),
       now: () => 1796000000000,
     });
     const skills = new WalletSkills({ wallets: mgr, permissions: stores.permissions });

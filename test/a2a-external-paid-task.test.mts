@@ -80,6 +80,7 @@ import type { PaymentPayload, PaymentRequirements } from '@x402/core/types';
 import type { PostJsonResult } from '../src/verify/crossAgent.js';
 import { WalletSession } from '../src/pairing/walletSession.js';
 import { createPairingHandler } from '../src/pairing/server.js';
+import { authorizeSigningSync } from '../src/pairing/signingBoundary.js';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -862,6 +863,63 @@ test('14. route: POST /api/a2a/external/pay stops at the mock boundary end to en
 });
 
 // ── runner ──────────────────────────────────────────────────────────────────
+
+test('15. policy authorize refusal never reaches the payment factory', async () => {
+  const w = await buildWorld();
+  try {
+    let factoryCalls = 0;
+    const countingFactory = (async (requirements: PaymentRequirements, agent: unknown) => {
+      factoryCalls++;
+      return w.factory(requirements, agent as never);
+    }) as never;
+    const denyPolicy = {
+      isAvailable: () => true,
+      decide: (req: Record<string, unknown>) => ({
+        decisionId: 'dec_deny_1', result: 'DENY', policyId: null, policyVersion: null,
+        agentId: req.agentId as string, runtimeId: null, action: req.action as string,
+        resource: req.resource as string, network: req.network as string,
+        amountMicroCcd: null, recipient: null, reasonCode: 'policy_not_found',
+        approvalId: null, decidedAt: 1700000000, digest: 'dd'.repeat(32),
+      }),
+    };
+    const gated = createAgentTrustPaymentExecutor({
+      permissions: w.permissions,
+      facilitator: w.facilitator,
+      createPaymentPayload: countingFactory,
+      authorize: (a) => {
+        const auth = authorizeSigningSync({
+          policy: denyPolicy as never,
+          request: {
+            agentId: a.agentId, owner: a.ownerWalletAddress, action: 'payment.authorize',
+            resource: 'external_paid_task', network: a.network,
+            amountMicroCcd: a.amountMicroCcd, recipient: a.payTo,
+          },
+        });
+        if (!auth.ok) return { ok: false as const, reason: `policy_${auth.error}:${auth.reason}` };
+        return auth.decision.result === 'ALLOW'
+          ? { ok: true as const }
+          : { ok: false as const, reason: `policy_${auth.decision.result.toLowerCase()}:${auth.decision.reasonCode}` };
+      },
+    });
+    const out = await gated.pay({
+      requirement: {
+        scheme: 'exact', network: CAIP2, amount: '1', asset: 'CCD', payTo: OWNER_1804,
+        maxTimeoutSeconds: 300, extra: { feePayer: FEE_PAYER },
+      } as unknown as PaymentRequirements,
+      resourceUrl: A2A_ENDPOINT_1804,
+      requestId: 'req-r0115',
+      agent: { agentId: 'agent-a', ownerWalletAddress: OWNER, network: CAIP2 },
+    });
+    eq(out.ok, false, 'refused');
+    ok((out as { reason: string }).reason.startsWith('policy_policy_denied'), 'policy reason: ' + (out as { reason: string }).reason);
+    eq(factoryCalls, 0, 'the payment factory was never called');
+    eq(w.nonceCalls.count, 0, 'no nonce fetch (no signing)');
+    eq(w.facilitator.verifyCalls, 0, 'no facilitator verify');
+    eq(w.facilitator.settleCalls, 0, 'no facilitator settle');
+  } finally {
+    w.close();
+  }
+});
 
 let failed = 0;
 let n = 0;

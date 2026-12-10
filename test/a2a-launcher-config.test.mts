@@ -59,6 +59,7 @@ import { PairingStore } from '../src/pairing/pairing.js';
 import { WalletStore } from '../src/pairing/walletStore.js';
 import { InMemoryWalletKeyStore } from '../src/pairing/walletSigner.js';
 import { AgenticWalletManager, createWalletChallenge } from '../src/pairing/agenticWallet.js';
+import { PermissionManager } from '../src/pairing/permissions.js';
 import { createA2AClient } from '../src/a2a/client.js';
 
 const CAIP2 = 'ccd:4221332d34e1694168c2a0c0b3fd0f27';
@@ -250,6 +251,7 @@ async function seedOwnerWalletRow(stateDb: string): Promise<string> {
     store: walletStore,
     keyStore: new InMemoryWalletKeyStore(),
     pairingStore: pairing,
+    permissions: new PermissionManager({ now }),
     now,
   });
   const { signer, accountInfo } = makeTestKey(OWNER);

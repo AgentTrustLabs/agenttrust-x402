@@ -30,6 +30,7 @@ import { a2aTimestamp, type Artifact, type Task } from '../a2a/types.js';
 import type { SkillRegistry } from './skillRegistry.js';
 import type { SkillSandbox } from './skillSandbox.js';
 import type { PolicyEngine } from './policyEngine.js';
+import { authorizeSigning } from './signingBoundary.js';
 
 /** The subset of A2ATaskStore the worker needs (structurally satisfied by it). */
 export interface RuntimeTaskStore {
@@ -161,21 +162,27 @@ export class RuntimeWorker {
       if (this.opts.policy) {
         // Unified policy boundary: the registry authorization runs as the
         // decision's domain check, so a registry refusal still wins.
-        const decision = this.opts.policy.decide({
-          agentId: this.opts.agentId,
-          runtimeId: this.opts.runtimeId,
-          owner: this.opts.policyOwner ?? '',
-          action: 'skill.invoke',
-          resource: record.skillId,
-          network: this.opts.network ?? '',
-          capabilities: this.opts.providedCapabilities ?? [],
-          domainCheck: () => {
-            const r = registry.authorizeExecution(this.opts.agentId, record.skillId, version!, this.opts.providedCapabilities ?? []);
-            return r.ok ? { ok: true } : { ok: false, reason: r.reason };
+        const auth = await authorizeSigning({
+          policy: this.opts.policy,
+          request: {
+            agentId: this.opts.agentId,
+            runtimeId: this.opts.runtimeId,
+            owner: this.opts.policyOwner ?? '',
+            action: 'skill.invoke',
+            resource: record.skillId,
+            network: this.opts.network ?? '',
+            capabilities: this.opts.providedCapabilities ?? [],
+            domainCheck: () => {
+              const r = registry.authorizeExecution(this.opts.agentId, record.skillId, version!, this.opts.providedCapabilities ?? []);
+              return r.ok ? { ok: true } : { ok: false, reason: r.reason };
+            },
           },
         });
-        if (decision.result !== 'ALLOW') {
-          return { taskId: record.taskId, skillId: record.skillId, skillVersion: version, outcome: 'failed', reason: `policy_deny:${decision.reasonCode}` };
+        if (!auth.ok) {
+          return { taskId: record.taskId, skillId: record.skillId, skillVersion: version, outcome: 'failed', reason: `policy_deny:${auth.reason}` };
+        }
+        if (auth.decision.result !== 'ALLOW') {
+          return { taskId: record.taskId, skillId: record.skillId, skillVersion: version, outcome: 'failed', reason: `policy_deny:${auth.decision.reasonCode}` };
         }
         integrityHash = registry.get(record.skillId, version).stored?.integrityHash;
       } else {

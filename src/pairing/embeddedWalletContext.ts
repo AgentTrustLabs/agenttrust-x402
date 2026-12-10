@@ -47,6 +47,7 @@ import {
   DEFAULT_MAX_TOTAL_ENERGY,
 } from '../x402/localSenderSigning.js';
 import type { AgenticWalletManager } from './agenticWallet.js';
+import { authorizeSigning } from './signingBoundary.js';
 import {
   EMBEDDED_WALLET_APPROVAL_REQUIRED_TYPE,
   EMBEDDED_WALLET_RESPONSE_TYPE,
@@ -99,6 +100,14 @@ export interface EmbeddedWalletContextOptions {
   walletId: string;
   /** Expected sender address (the wallet's on-chain account). */
   expectedSender: string;
+  /** Policy engine for the approve path. Absent = every approve refuses with `policy_unavailable`. */
+  policy?: unknown;
+  /** Agent id of the wallet (for the policy decision). */
+  agentId?: string;
+  /** Owner account of the wallet (for the policy decision — never the request body). */
+  ownerWalletAddress?: string;
+  /** Network the wallet lives on (for the policy decision). */
+  network?: string;
   /** Digest signer (the manager boundary). */
   signer: ContextSignerPort;
   /** Clock in milliseconds. Defaults to `Date.now`. Injected for tests. */
@@ -355,6 +364,33 @@ export function createEmbeddedWalletContext(opts: EmbeddedWalletContextOptions):
     if (!entry) {
       prune();
       return { ok: false, reason: 'unknown_approval_token' };
+    }
+    if (args.decision === 'approve') {
+      // Policy gate before the token is consumed: a refusal leaves the
+      // token live so the human can retry after the policy is fixed.
+      const auth = await authorizeSigning({
+        policy: opts.policy,
+        request: {
+          agentId: opts.agentId ?? '',
+          owner: opts.ownerWalletAddress ?? '',
+          action: 'wallet.sign',
+          resource: opts.walletId,
+          network: opts.network ?? '',
+          amountMicroCcd: entry.summary.amountMicroCcd,
+          recipient: entry.summary.recipient,
+        },
+      });
+      if (!auth.ok) {
+        if (auth.decisionId !== null && auth.error === 'policy_denied') {
+          return { ok: false, reason: 'policy_denied' };
+        }
+        return { ok: false, reason: 'policy_unavailable' };
+      }
+      if (auth.decision.result === 'REQUIRE_APPROVAL') {
+        // This path has no approval-token mechanism; a policy demanding
+        // owner approval cannot be satisfied here, so it fails closed.
+        return { ok: false, reason: 'approval_required' };
+      }
     }
     // Single-use: consume the token before doing anything else.
     pending.delete(requestId);

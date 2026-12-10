@@ -327,6 +327,7 @@ test('cross-process: Agent A (driver process) â†” Agent B (a2a-server process) â
         store: walletStore,
         keyStore: new InMemoryWalletKeyStore(),
         pairingStore: pairing,
+        permissions: new PermissionManager({ now }),
         now,
       });
       const provider = await provisionWallet(mgr, OWNER, PROVIDER_AGENT_ID);

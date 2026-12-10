@@ -51,6 +51,32 @@ const PAY_TO = '4EfgogKPXiP1PZpEE4YVZkU4KYFMyvtRKCQ8JEJLdhtaPdQuT5';
 const ORIGIN = 'http://127.0.0.1:4518';
 const SESSION = 'server-test-session';
 
+// DENY-by-default policy double: an unscripted decide() returns DENY
+// policy_not_found, never ALLOW. Scripted ALLOWs echo the live request.
+let serverPolicySeq = 0;
+class ServerPolicyDouble {
+  decideCalls: Array<Record<string, unknown>> = [];
+  private script: Array<'ALLOW' | { deny: string }> = [];
+  isAvailable() { return true; }
+  scriptAllow() { this.script.push('ALLOW'); }
+  scriptDeny(reasonCode: string) { this.script.push({ deny: reasonCode }); }
+  decide(req: Record<string, unknown>): Record<string, unknown> {
+    this.decideCalls.push(req);
+    const next = this.script.shift();
+    serverPolicySeq += 1;
+    const base = {
+      decisionId: `dec_test_${serverPolicySeq}`, policyId: null, policyVersion: null,
+      agentId: req.agentId as string, runtimeId: (req.runtimeId as string) ?? null,
+      action: req.action as string, resource: req.resource as string, network: req.network as string,
+      amountMicroCcd: (req.amountMicroCcd as string) ?? null, recipient: (req.recipient as string) ?? null,
+      approvalId: null, decidedAt: 1700000000, digest: 'dd'.repeat(32),
+    };
+    if (next === undefined) return { ...base, result: 'DENY', reasonCode: 'policy_not_found' };
+    if (next === 'ALLOW') return { ...base, result: 'ALLOW', reasonCode: 'allowed' };
+    return { ...base, result: 'DENY', reasonCode: next.deny };
+  }
+}
+
 function makeTestKey(address = OWNER) {
   const { publicKey, privateKey } = generateKeyPairSync('ed25519');
   const rawPub = publicKey.export({ type: 'spki', format: 'der' }).subarray(-32).toString('hex');
@@ -156,6 +182,7 @@ async function buildManager() {
 
 async function buildServer() {
   const { mgr, wallet, signingPublicKeyHex } = await buildManager();
+  const policy = new ServerPolicyDouble();
   const ctx = createEmbeddedWalletContext({
     allowedOrigins: [ORIGIN],
     sessionId: SESSION,
@@ -165,6 +192,10 @@ async function buildServer() {
       walletId: wallet.walletId, agentId: 'agent-1', ownerWalletAddress: OWNER, network: CAIP2,
     }),
     now: () => NOW_MS,
+    policy: policy as never,
+    agentId: 'agent-1',
+    ownerWalletAddress: OWNER,
+    network: CAIP2,
   });
   const session = new WalletSession();
   const store = new PairingStore({ now: () => NOW_MS });
@@ -176,7 +207,7 @@ async function buildServer() {
     verifyAgentIdentity: async () => ({ trusted: true, verdict: 'TRUSTED' }),
     agentWallet: { context: ctx },
   });
-  return { h, mgr, wallet, signingPublicKeyHex };
+  return { h, mgr, wallet, signingPublicKeyHex, policy };
 }
 
 // Test-only seed (BIP39 test-vector bytes) and vault builder: same wallet
@@ -228,6 +259,7 @@ async function buildVaultManager() {
 
 async function buildVaultServer(extraDeps: Record<string, unknown> = {}) {
   const { mgr, wallet, signingPublicKeyHex, vault, pass, root } = await buildVaultManager();
+  const policy = new ServerPolicyDouble();
   const ctx = createEmbeddedWalletContext({
     allowedOrigins: [ORIGIN],
     sessionId: SESSION,
@@ -237,6 +269,10 @@ async function buildVaultServer(extraDeps: Record<string, unknown> = {}) {
       walletId: wallet.walletId, agentId: 'agent-1', ownerWalletAddress: OWNER, network: CAIP2,
     }),
     now: () => NOW_MS,
+    policy: policy as never,
+    agentId: 'agent-1',
+    ownerWalletAddress: OWNER,
+    network: CAIP2,
   });
   const session = new WalletSession();
   const store = new PairingStore({ now: () => NOW_MS });
@@ -253,11 +289,12 @@ async function buildVaultServer(extraDeps: Record<string, unknown> = {}) {
     ...extraDeps,
     agentWallet: { context: ctx },
   });
-  return { h, mgr, wallet, signingPublicKeyHex, vault, pass, root, vaultAuth, ownerToken: token };
+  return { h, mgr, wallet, signingPublicKeyHex, vault, pass, root, vaultAuth, ownerToken: token, policy };
 }
 
 test('01. request → approve → signed transaction, verified against the wallet key', async () => {
-  const { h, mgr, wallet, signingPublicKeyHex } = await buildServer();
+  const { h, mgr, wallet, signingPublicKeyHex, policy } = await buildServer();
+  policy.scriptAllow();
   try {
     const req = await api(h.port, '/api/agent-wallet/request', {
       origin: ORIGIN, requestId: 'req-1', sessionId: SESSION, nonce: 'nonce-1', txJson: validTx(),
@@ -569,7 +606,10 @@ test('09. vault unlock validates the passphrase against the sealed files', async
 });
 
 test('10. vault-backed signing: unlock signs, lock refuses, unlock restores', async () => {
-  const { h, mgr, wallet, signingPublicKeyHex, vault, pass, root, vaultAuth } = await buildVaultServer();
+  const { h, mgr, wallet, signingPublicKeyHex, vault, pass, root, vaultAuth , policy } = await buildVaultServer();
+  policy.scriptAllow();
+  policy.scriptAllow();
+  policy.scriptAllow();
   try {
     const signedBefore = await api(h.port, '/api/vault/status');
     eq(signedBefore.json.locked, false, 'starts unlocked (builder unlocked it to provision)');
@@ -640,7 +680,8 @@ test('10. vault-backed signing: unlock signs, lock refuses, unlock restores', as
 });
 
 test('11. an approval token minted before the lock cannot sign after it', async () => {
-  const { h, mgr, wallet, root, vaultAuth } = await buildVaultServer();
+  const { h, mgr, wallet, root, vaultAuth , policy } = await buildVaultServer();
+  policy.scriptAllow();
   try {
     const req = await api(h.port, '/api/agent-wallet/request', {
       origin: ORIGIN, requestId: 'req-1', sessionId: SESSION, nonce: 'nonce-1', txJson: validTx(),
@@ -813,6 +854,26 @@ test('15. wallet serialisation carries the six-stage lifecycle from record + vau
     await h.close();
     rmSync(root, { recursive: true, force: true });
   }
+});
+
+test('16. policy DENY refuses the decision before signing and the token survives', async () => {
+  const { h, policy } = await buildServer();
+  try {
+    const req = await api(h.port, '/api/agent-wallet/request', {
+      origin: ORIGIN, requestId: 'req-1', sessionId: SESSION, nonce: 'nonce-1', txJson: validTx(),
+    });
+    eq(req.status, 200, 'request minted');
+    const token = req.json.approvalToken as string;
+    policy.scriptDeny('policy_not_found');
+    const denied = await api(h.port, '/api/agent-wallet/decision', { approvalToken: token, decision: 'approve' });
+    eq(denied.status, 403, 'denied: ' + JSON.stringify(denied.json));
+    eq(denied.json.error, 'policy_denied', 'policy_denied');
+    eq(policy.decideCalls.length, 1, 'decide called once');
+    // The token stays live: after the policy is fixed, the same token signs.
+    policy.scriptAllow();
+    const approved = await api(h.port, '/api/agent-wallet/decision', { approvalToken: token, decision: 'approve' });
+    eq(approved.status, 200, 'retry after policy fix signs: ' + JSON.stringify(approved.json));
+  } finally { await h.close(); }
 });
 
 let failed = 0;

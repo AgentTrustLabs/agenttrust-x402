@@ -22,6 +22,44 @@ import {
   type ContextSignerPort,
 } from '../src/pairing/embeddedWalletContext.js';
 
+// DENY-by-default policy double: an unscripted decide() returns DENY
+// policy_not_found, never ALLOW. Scripted entries are built from the live
+// request so the decision echoes it (agent, action, resource, network).
+type PolicyDecisionLike = {
+  decisionId: string; result: 'ALLOW' | 'DENY' | 'REQUIRE_APPROVAL';
+  policyId: string | null; policyVersion: string | null; agentId: string;
+  runtimeId: string | null; action: string; resource: string; network: string;
+  amountMicroCcd: string | null; recipient: string | null; reasonCode: string;
+  approvalId: string | null; decidedAt: number; digest: string;
+};
+let policyDecisionSeq = 0;
+class PolicyDouble {
+  decideCalls: Array<Record<string, unknown>> = [];
+  private script: Array<'ALLOW' | { deny: string } | 'THROW' | 'NEVER'> = [];
+  private availableFlag = true;
+  isAvailable() { return this.availableFlag; }
+  setAvailable(v: boolean) { this.availableFlag = v; }
+  scriptAllow() { this.script.push('ALLOW'); }
+  scriptDeny(reasonCode: string) { this.script.push({ deny: reasonCode }); }
+  decide(req: Record<string, unknown>): PolicyDecisionLike {
+    this.decideCalls.push(req);
+    const next = this.script.shift();
+    policyDecisionSeq += 1;
+    const base = {
+      decisionId: `dec_test_${policyDecisionSeq}`, policyId: null, policyVersion: null,
+      agentId: req.agentId as string, runtimeId: (req.runtimeId as string) ?? null,
+      action: req.action as string, resource: req.resource as string, network: req.network as string,
+      amountMicroCcd: (req.amountMicroCcd as string) ?? null, recipient: (req.recipient as string) ?? null,
+      approvalId: null, decidedAt: 1700000000, digest: 'dd'.repeat(32),
+    };
+    if (next === undefined) return { ...base, result: 'DENY', reasonCode: 'policy_not_found' };
+    if (next === 'THROW') throw new Error('policy double threw');
+    if (next === 'NEVER') return new Promise<PolicyDecisionLike>(() => {}) as unknown as PolicyDecisionLike;
+    if (next === 'ALLOW') return { ...base, result: 'ALLOW', reasonCode: 'allowed' };
+    return { ...base, result: 'DENY', reasonCode: next.deny };
+  }
+}
+
 const tests: Array<[string, () => Promise<void> | void]> = [];
 const test = (name: string, fn: () => Promise<void> | void) => tests.push([name, fn]);
 
@@ -62,6 +100,7 @@ function makeSignerPort() {
 
 function makeContext(opts: { now?: () => number; requestTimeoutMs?: number; sessionId?: string } = {}) {
   const signer = makeSignerPort();
+  const policy = new PolicyDouble();
   const ctx = createEmbeddedWalletContext({
     allowedOrigins: [ORIGIN],
     sessionId: opts.sessionId ?? SESSION,
@@ -70,8 +109,12 @@ function makeContext(opts: { now?: () => number; requestTimeoutMs?: number; sess
     signer: signer.port,
     now: opts.now ?? (() => NOW_MS),
     requestTimeoutMs: opts.requestTimeoutMs ?? 120_000,
+    policy: policy as never,
+    agentId: '1004',
+    ownerWalletAddress: SENDER,
+    network: 'ccd:4221332d34e1694168c2a0c0b3fd0f27',
   });
-  return { ctx, signer };
+  return { ctx, signer, policy };
 }
 
 function request(ctx: ReturnType<typeof createEmbeddedWalletContext>, overrides: Record<string, unknown> = {}) {
@@ -86,7 +129,8 @@ function request(ctx: ReturnType<typeof createEmbeddedWalletContext>, overrides:
 }
 
 test('01. happy path: request mints a token, approval signs, signature verifies', async () => {
-  const { ctx, signer } = makeContext();
+  const { ctx, signer, policy } = makeContext();
+  policy.scriptAllow();
   const handled = request(ctx);
   eq(handled.ok, true, 'request accepted');
   if (!handled.ok) return;
@@ -199,7 +243,8 @@ test('08. an invalid transaction is refused before approval', () => {
 
 test('09. an expired request cannot be approved', async () => {
   let nowMs = NOW_MS;
-  const { ctx, signer } = makeContext({ now: () => nowMs, requestTimeoutMs: 60_000 });
+  const { ctx, signer, policy } = makeContext({ now: () => nowMs, requestTimeoutMs: 60_000 });
+  policy.scriptAllow();
   const handled = request(ctx);
   eq(handled.ok, true, 'request accepted');
   if (!handled.ok) return;
@@ -227,9 +272,15 @@ test('11. a signer-port refusal is returned, not a signature', async () => {
   const refusing: ContextSignerPort = {
     signDigest: () => ({ ok: false, reason: 'permission_denied' }),
   };
+  const policy = new PolicyDouble();
+  policy.scriptAllow();
   const ctx = createEmbeddedWalletContext({
     allowedOrigins: [ORIGIN],
     sessionId: SESSION,
+    policy: policy as never,
+    agentId: '1004',
+    ownerWalletAddress: SENDER,
+    network: 'ccd:4221332d34e1694168c2a0c0b3fd0f27',
     walletId: 'w_test',
     expectedSender: SENDER,
     signer: refusing,
@@ -247,7 +298,8 @@ test('11. a signer-port refusal is returned, not a signature', async () => {
 });
 
 test('12. the approval response carries no key material', async () => {
-  const { ctx } = makeContext();
+  const { ctx, policy } = makeContext();
+  policy.scriptAllow();
   const handled = request(ctx);
   eq(handled.ok, true, 'request accepted');
   if (!handled.ok) return;
@@ -256,6 +308,42 @@ test('12. the approval response carries no key material', async () => {
   const raw = JSON.stringify(decided.response);
   notOk(/privateKey|seed|mnemonic|passphrase/i.test(raw), 'no key material in the response');
   ok(!('approvalToken' in decided.response), 'no approval token in the parent-facing response');
+});
+
+test('13. policy DENY refuses approval before signing and the token survives', async () => {
+  const { ctx, signer, policy } = makeContext();
+  const handled = request(ctx);
+  ok(handled.ok, 'request minted');
+  policy.scriptDeny('policy_not_found');
+  const denied = await ctx.decideApproval({ approvalToken: handled.approvalToken, decision: 'approve' });
+  eq(denied.ok, false, 'denied');
+  eq((denied as { reason: string }).reason, 'policy_denied', 'policy_denied');
+  eq(signer.calls(), 0, 'signer never reached');
+  eq(policy.decideCalls.length, 1, 'decide called once');
+  // The token stays live: after the policy is fixed, the same token signs.
+  policy.scriptAllow();
+  const approved = await ctx.decideApproval({ approvalToken: handled.approvalToken, decision: 'approve' });
+  eq(approved.ok, true, 'retry after policy fix signs');
+  eq(signer.calls(), 1, 'signer called once');
+});
+
+test('14. no policy wired refuses approval with policy_unavailable and never signs', async () => {
+  const signer = makeSignerPort();
+  const ctx = createEmbeddedWalletContext({
+    allowedOrigins: [ORIGIN],
+    sessionId: SESSION,
+    walletId: 'w_test',
+    expectedSender: SENDER,
+    signer: signer.port,
+    now: () => NOW_MS,
+    requestTimeoutMs: 120_000,
+  });
+  const handled = request(ctx);
+  ok(handled.ok, 'request minted');
+  const refused = await ctx.decideApproval({ approvalToken: handled.approvalToken, decision: 'approve' });
+  eq(refused.ok, false, 'refused');
+  eq((refused as { reason: string }).reason, 'policy_unavailable', 'policy_unavailable');
+  eq(signer.calls(), 0, 'signer never reached');
 });
 
 let failed = 0;

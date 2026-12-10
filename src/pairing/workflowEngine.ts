@@ -36,6 +36,7 @@ import type { Task } from '../a2a/types.js';
 import { getA2ASkill } from '../a2a/skills.js';
 import type { SkillRegistry } from './skillRegistry.js';
 import type { PolicyEngine } from './policyEngine.js';
+import { authorizeSigningSync } from './signingBoundary.js';
 
 export const MAX_WORKFLOW_STEPS = 50;
 export const MAX_PARALLEL_STEPS = 4;
@@ -590,19 +591,30 @@ export class WorkflowEngine {
       }
       // Policy boundary: evaluated for the step's own agent (delegated
       // agents are decided independently; parent authorization never
-      // transfers). A deny is terminal for this step, never a retry loop.
-      if (this.opts.policy) {
+      // transfers). A missing policy fails the step, never skips the
+      // check — a dispatchable step without a policy decision is never
+      // dispatched. A deny is terminal for this step, never a retry loop.
+      {
         const manifestCaps = this.opts.skills?.get(stepDef.skillId, stepDef.skillVersion).stored?.manifest.requiredCapabilities ?? [];
-        const decision = this.opts.policy.decide({
-          agentId: stepDef.agentId,
-          owner: inst.owner,
-          action: 'workflow.step.execute',
-          resource: stepDef.skillId,
-          network: inst.network,
-          capabilities: manifestCaps,
+        const auth = authorizeSigningSync({
+          policy: this.opts.policy,
+          request: {
+            agentId: stepDef.agentId,
+            owner: inst.owner,
+            action: 'workflow.step.execute',
+            resource: stepDef.skillId,
+            network: inst.network,
+            capabilities: manifestCaps,
+          },
         });
-        if (decision.result !== 'ALLOW') {
-          save({ ...step, state: 'failed', detail: `policy_${decision.result.toLowerCase()}:${decision.reasonCode}` });
+        if (!auth.ok) {
+          save({ ...step, state: 'failed', detail: `policy_${auth.error}:${auth.reason}` });
+          continue;
+        }
+        if (auth.decision.result !== 'ALLOW') {
+          // REQUIRE_APPROVAL cannot be satisfied by a workflow step
+          // (no approval token presentation), so it fails the step.
+          save({ ...step, state: 'failed', detail: `policy_${auth.decision.result.toLowerCase()}:${auth.decision.reasonCode}` });
           continue;
         }
       }

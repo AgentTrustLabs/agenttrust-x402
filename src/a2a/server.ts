@@ -67,6 +67,7 @@ import type { PaymentPayload, PaymentRequirements } from '@x402/core/types';
 import { buildPaymentRequirements, preflightPaymentPayload, type ConsumerFacilitator } from '../payments/x402.js';
 import type { ChainTransferSummary, ChainVerifier } from '../x402/provider.js';
 import { a2aPaymentDigest, senderOfEnvelope } from './payment.js';
+import { authorizeSigning } from '../pairing/signingBoundary.js';
 import type { A2ATaskStore } from './taskStore.js';
 import type { A2APaymentStatus } from './taskStore.js';
 import { getA2ASkill, isPaidSkill } from './skills.js';
@@ -892,16 +893,24 @@ export class A2AServer {
     // the payment was ALREADY settled on chain in a previous attempt —
     // that settlement is a historical fact; execution is still re-authorized
     // by the post-chain re-evaluation before executeSkill.
-    if (this.policy && record?.paymentStatus !== 'settled') {
-      const decision = this.policy.decide({
-        agentId: this.agentId,
-        owner: this.policyOwner ?? '',
-        action: 'payment.authorize',
-        resource: record?.skillId ?? 'paid_task',
-        network: requirements.network,
-        amountMicroCcd: requirements.amount ?? null,
-        recipient: requirements.payTo ?? this.payTo,
+    if (record?.paymentStatus !== 'settled') {
+      const auth = await authorizeSigning({
+        policy: this.policy,
+        request: {
+          agentId: this.agentId,
+          owner: this.policyOwner ?? '',
+          action: 'payment.authorize',
+          resource: record?.skillId ?? 'paid_task',
+          network: requirements.network,
+          amountMicroCcd: requirements.amount ?? null,
+          recipient: requirements.payTo ?? this.payTo,
+        },
       });
+      if (!auth.ok) {
+        const failed = this.failTask(task, `payment policy denied: ${auth.reason}`, `policy refuse before settlement: ${auth.error}:${auth.reason}`, 'failed');
+        return { ...failed, ambiguous: false };
+      }
+      const decision = auth.decision;
       if (decision.result === 'DENY') {
         const failed = this.failTask(task, `payment policy denied: ${decision.reasonCode}`, `policy deny before settlement: ${decision.reasonCode} (decision ${decision.decisionId})`, 'failed');
         return { ...failed, ambiguous: false };
@@ -1285,17 +1294,36 @@ export class A2AServer {
         const current = storedTask ?? task;
         return { task: current, events: [{ task: current }], ambiguous: false };
       }
-      if (this.policy) {
-        const decision = this.policy.decide({
-          agentId: this.agentId,
-          owner: this.policyOwner ?? '',
-          action: 'payment.authorize',
-          resource: skillId,
-          network: this.network,
-          amountMicroCcd: settle.amount ?? null,
-          recipient: this.payTo,
+      {
+        const auth = await authorizeSigning({
+          policy: this.policy,
+          request: {
+            agentId: this.agentId,
+            owner: this.policyOwner ?? '',
+            action: 'payment.authorize',
+            resource: skillId,
+            network: this.network,
+            amountMicroCcd: settle.amount ?? null,
+            recipient: this.payTo,
+          },
         });
+        if (!auth.ok) {
+          const reasonCode = auth.reason;
+          const held: Task = {
+            ...task,
+            status: {
+              state: 'TASK_STATE_INPUT_REQUIRED',
+              message: this.newMessage('ROLE_AGENT', `Payment settled on chain, but execution policy refused it (${reasonCode}). Settlement evidence is preserved; the payment will not settle a second time.`),
+              timestamp: a2aTimestamp(this.now()),
+            },
+          };
+          this.taskStore.updateIf(task.id, { task: held, taskState: 'TASK_STATE_INPUT_REQUIRED', detail: `policy_deny:${reasonCode}` }, { taskState: 'TASK_STATE_WORKING' });
+          return { task: held, events: [{ task: held }], ambiguous: false };
+        }
+        const decision = auth.decision;
         if (decision.result !== 'ALLOW') {
+          const reasonCode = decision.reasonCode;
+          const resultLower = decision.result.toLowerCase();
           // Post-settlement refusal: keep every settlement receipt
           // (paymentStatus stays settled, tx hash and digest are
           // preserved) and hold the task INPUT_REQUIRED with the
@@ -1305,11 +1333,11 @@ export class A2AServer {
             ...task,
             status: {
               state: 'TASK_STATE_INPUT_REQUIRED',
-              message: this.newMessage('ROLE_AGENT', `Payment settled on chain, but execution policy refused it (${decision.reasonCode}). Settlement evidence is preserved; the payment will not settle a second time.`),
+              message: this.newMessage('ROLE_AGENT', `Payment settled on chain, but execution policy refused it (${reasonCode}). Settlement evidence is preserved; the payment will not settle a second time.`),
               timestamp: a2aTimestamp(this.now()),
             },
           };
-          this.taskStore.updateIf(task.id, { task: held, taskState: 'TASK_STATE_INPUT_REQUIRED', detail: `policy_${decision.result.toLowerCase()}:${decision.reasonCode}` }, { taskState: 'TASK_STATE_WORKING' });
+          this.taskStore.updateIf(task.id, { task: held, taskState: 'TASK_STATE_INPUT_REQUIRED', detail: `policy_${resultLower}:${reasonCode}` }, { taskState: 'TASK_STATE_WORKING' });
           return { task: held, events: [{ task: held }], ambiguous: false };
         }
       }

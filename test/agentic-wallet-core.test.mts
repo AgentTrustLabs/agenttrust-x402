@@ -172,13 +172,13 @@ test('06. wallet metadata and lifecycle survive restart', async () => {
   await seedPairing(pairing, SENDER, 'agent-1');
   const keyStore = new InMemoryWalletKeyStore();
   const store1 = new WalletStore({ path: dbPath });
-  const m1 = new AgenticWalletManager({ store: store1, keyStore, pairingStore: pairing, now: () => 1_000_000_000_000 });
+  const m1 = new AgenticWalletManager({ store: store1, keyStore, pairingStore: pairing, permissions: new PermissionManager({ now: () => 1_000_000_000_000 }), now: () => 1_000_000_000_000 });
   const p = await provision(m1, { agent: 'agent-1' });
   eq(p.ok, true, 'provisioned');
   store1.close();
 
   const store2 = new WalletStore({ path: dbPath });
-  const m2 = new AgenticWalletManager({ store: store2, keyStore, pairingStore: pairing, now: () => 1_000_000_000_000 });
+  const m2 = new AgenticWalletManager({ store: store2, keyStore, pairingStore: pairing, permissions: new PermissionManager({ now: () => 1_000_000_000_000 }), now: () => 1_000_000_000_000 });
   const w = m2.get((p as any).wallet.walletId);
   ok(w !== null, 'wallet found after restart');
   eq(w!.status, 'awaiting_funding', 'status persisted');
@@ -197,13 +197,13 @@ test('07. revoked state persists after restart', async () => {
   await seedPairing(pairing, SENDER, 'agent-1');
   const keyStore = new InMemoryWalletKeyStore();
   const store1 = new WalletStore({ path: dbPath });
-  const m1 = new AgenticWalletManager({ store: store1, keyStore, pairingStore: pairing, now: () => 1_000_000_000_000 });
+  const m1 = new AgenticWalletManager({ store: store1, keyStore, pairingStore: pairing, permissions: new PermissionManager({ now: () => 1_000_000_000_000 }), now: () => 1_000_000_000_000 });
   const p = await provision(m1, { agent: 'agent-1' });
   eq(m1.revoke((p as any).wallet.walletId).ok, true, 'revoked');
   store1.close();
 
   const store2 = new WalletStore({ path: dbPath });
-  const m2 = new AgenticWalletManager({ store: store2, keyStore, pairingStore: pairing, now: () => 1_000_000_000_000 });
+  const m2 = new AgenticWalletManager({ store: store2, keyStore, pairingStore: pairing, permissions: new PermissionManager({ now: () => 1_000_000_000_000 }), now: () => 1_000_000_000_000 });
   const w = m2.get((p as any).wallet.walletId);
   eq(w!.status, 'revoked', 'revoked persists');
   const sign = m2.signDigest({ walletId: (p as any).wallet.walletId, agentId: 'agent-1', ownerWalletAddress: SENDER, network: CAIP2, digest: new Uint8Array([1, 2, 3]), params: {} });
@@ -478,7 +478,7 @@ function vaultManager() {
   const pairing = pairedStore();
   const mgr = new AgenticWalletManager({
     store: new WalletStore({ path: ':memory:' }), keyStore: vault,
-    pairingStore: pairing, now: () => 1_000_000_000_000,
+    pairingStore: pairing, permissions: new PermissionManager({ now: () => 1_000_000_000_000 }), now: () => 1_000_000_000_000,
   });
   return { root, vault, pairing, mgr };
 }

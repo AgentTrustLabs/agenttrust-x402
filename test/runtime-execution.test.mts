@@ -74,6 +74,51 @@ function a2aTask(id: string, text: string): Task {
   } as Task;
 }
 
+// DENY-by-default policy double for the signing boundary: an unscripted
+// decide() returns DENY policy_not_found, never ALLOW. A test that needs a
+// signature must explicitly enqueue an ALLOW decision for its request.
+type PolicyDecisionLike = {
+  decisionId: string; result: 'ALLOW' | 'DENY' | 'REQUIRE_APPROVAL';
+  policyId: string | null; policyVersion: string | null; agentId: string;
+  runtimeId: string | null; action: string; resource: string; network: string;
+  amountMicroCcd: string | null; recipient: string | null; reasonCode: string;
+  approvalId: string | null; decidedAt: number; digest: string;
+};
+let policyDecisionSeq = 0;
+function makePolicyDecision(req: { agentId: string; owner: string; action: string; resource: string; network: string }, result: 'ALLOW' | 'DENY' | 'REQUIRE_APPROVAL', reasonCode: string): PolicyDecisionLike {
+  policyDecisionSeq += 1;
+  return {
+    decisionId: `dec_test_${policyDecisionSeq}`, result, policyId: null, policyVersion: null,
+    agentId: req.agentId, runtimeId: null, action: req.action, resource: req.resource,
+    network: req.network, amountMicroCcd: null, recipient: null, reasonCode,
+    approvalId: null, decidedAt: 1700000000, digest: 'dd'.repeat(32),
+  };
+}
+class PolicyDouble {
+  decideCalls: Array<Record<string, unknown>> = [];
+  private script: Array<PolicyDecisionLike | 'THROW' | 'NEVER'> = [];
+  private availableFlag = true;
+  isAvailable() { return this.availableFlag; }
+  setAvailable(v: boolean) { this.availableFlag = v; }
+  scriptDecisions(...d: Array<PolicyDecisionLike | 'THROW' | 'NEVER'>) { this.script.push(...d); }
+  decide(req: Record<string, unknown>): PolicyDecisionLike | Promise<PolicyDecisionLike> {
+    this.decideCalls.push(req);
+    const next = this.script.shift();
+    if (next === undefined) {
+      return makePolicyDecision(
+        { agentId: req.agentId as string, owner: req.owner as string, action: req.action as string, resource: req.resource as string, network: req.network as string },
+        'DENY', 'policy_not_found',
+      );
+    }
+    if (next === 'THROW') throw new Error('policy double threw');
+    if (next === 'NEVER') return new Promise<PolicyDecisionLike>(() => {});
+    return next;
+  }
+}
+function allowSign(req: { agentId: string; owner: string; action: string; resource: string; network: string }): PolicyDecisionLike {
+  return makePolicyDecision(req, 'ALLOW', 'allowed');
+}
+
 async function buildStack() {
   const dir = mkdtempSync(join(tmpdir(), 'runtime-exec-'));
   const stateDb = join(dir, 'state.db');
@@ -109,6 +154,7 @@ async function buildStack() {
       return { ok: true as const, signature: { 0: { 0: 'ab'.repeat(64) } }, publicKeyHex: 'cd'.repeat(32) };
     },
   };
+  const policyDouble = new PolicyDouble();
   const handler = createPairingHandler({
     store,
     session: new WalletSession(),
@@ -122,6 +168,7 @@ async function buildStack() {
     runtimeRegistry: registry,
     runtimeEnrolmentToken: ENROLMENT,
     signing,
+    policy: policyDouble as never,
     resolveAgentOwner: async (agentId: string) => ({
       ok: true as const,
       ownerAccount: agentId === AGENT_A ? OWNER_A : OWNER_B,
@@ -145,6 +192,7 @@ async function buildStack() {
       { 'X-AgentTrust-Enrolment': ENROLMENT });
   return {
     dir, port, tasks, registry, walletStore, tokenA, vault, signingCalls, call, register,
+    policy: policyDouble,
     close: async () => {
       await new Promise<void>((r) => server.close(() => r()));
       tasks.close();
@@ -292,6 +340,8 @@ test('08. signing: locked vault fails closed; unlocked returns a signature only'
     const reg = await s.register(AGENT_A);
     const cred = reg.body.credential as string;
     const base = { agentId: AGENT_A, walletId: 'w_a', network: CAIP2, digestHex: 'ab'.repeat(32), recipient: '3whdieGHx43KKRwQYbC5pAUdmWZ61B7yreNRU9i36MtdCvajR8', amountMicroCcd: '1' };
+    const signReq = { agentId: AGENT_A, owner: OWNER_A, action: 'wallet.sign', resource: 'w_a', network: CAIP2 };
+    s.policy.scriptDecisions(allowSign(signReq), allowSign(signReq));
     const locked = await s.call('POST', '/api/runtime/sign', base, { Authorization: `Bearer ${cred}` });
     eq(locked.status, 423, 'locked vault refused');
     eq(locked.body.error, 'vault_locked', 'explicit locked reason');
@@ -341,6 +391,42 @@ test('09. signing: no signer wired is 503, never a fallback signer', async () =>
     } finally {
       await new Promise<void>((r) => server2.close(() => r()));
     }
+  } finally { await s.close(); }
+});
+
+test('10. signing: the policy decision is consulted exactly once per signature', async () => {
+  const s = await buildStack();
+  try {
+    const reg = await s.register(AGENT_A);
+    const cred = reg.body.credential as string;
+    s.vault.locked = false;
+    const signReq = { agentId: AGENT_A, owner: OWNER_A, action: 'wallet.sign', resource: 'w_a', network: CAIP2 };
+    s.policy.scriptDecisions(allowSign(signReq));
+    const signed = await s.call('POST', '/api/runtime/sign',
+      { agentId: AGENT_A, walletId: 'w_a', network: CAIP2, digestHex: 'ab'.repeat(32), recipient: '3whdieGHx43KKRwQYbC5pAUdmWZ61B7yreNRU9i36MtdCvajR8', amountMicroCcd: '1' },
+      { Authorization: `Bearer ${cred}` });
+    eq(signed.status, 200, 'signed: ' + JSON.stringify(signed.body));
+    eq(s.policy.decideCalls.length, 1, 'decide called exactly once');
+    eq(s.signingCalls.length, 1, 'signer called exactly once');
+    const recorded = s.policy.decideCalls[0] as Record<string, unknown>;
+    eq(recorded.agentId, AGENT_A, 'decision agent matches');
+    eq(recorded.action, 'wallet.sign', 'decision action matches');
+    eq(recorded.resource, 'w_a', 'decision resource matches');
+    eq(recorded.owner, OWNER_A, 'decision owner matches');
+  } finally { await s.close(); }
+});
+
+test('12. runtime worker with requirePolicy and no policy fails the task', async () => {
+  const s = await buildStack();
+  try {
+    s.tasks.create({ task: a2aTask('t1', 'hello runtime'), callerAgentId: '2002', providerAgentId: AGENT_A, skillId: 'echo', paymentStatus: 'not_required' });
+    const worker = new RuntimeWorker({ agentId: AGENT_A, runtimeId: 'rt_test_a', tasks: s.tasks, requirePolicy: true });
+    const done = await worker.runOnce();
+    eq(done.length, 1, 'one task considered');
+    eq(done[0].outcome, 'failed', 'failed: ' + JSON.stringify(done));
+    eq(done[0].reason, 'policy_required', 'policy_required reason');
+    const rec = s.tasks.get('t1')!;
+    ok(rec.taskState !== 'TASK_STATE_COMPLETED', 'task never executed');
   } finally { await s.close(); }
 });
 

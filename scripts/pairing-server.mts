@@ -135,6 +135,7 @@ import { TESTNET } from '../src/core/types.js';
 import { createPersistentStores, resolveStateDbPath } from '../src/pairing/persistentStores.js';
 import { TESTNET_GENESIS_HASH, WalletSession } from '../src/pairing/walletSession.js';
 import { createAgentIdentityVerifier, resolveRegistryOwner } from '../src/pairing/agentTrust.js';
+import { assertSigningDeps, authorizeSigningSync } from '../src/pairing/signingBoundary.js';
 import { AgenticWalletManager, resolveSponsorReadiness, type SponsorReadinessState } from '../src/pairing/agenticWallet.js';
 import { WalletStore } from '../src/pairing/walletStore.js';
 import { VaultKeyStore } from '../src/pairing/embeddedVault.js';
@@ -456,6 +457,27 @@ async function main(): Promise<void> {
       permissions,
       facilitator,
       chain: x402Chain,
+      // Policy authorize hook: the skills payment path is decided by the
+      // boundary before reservation and before the factory is invoked.
+      // ALLOW-only (no approval-token presentation on this path).
+      authorize: async (a) => {
+        const auth = authorizeSigningSync({
+          policy,
+          request: {
+            agentId: a.agentId,
+            owner: a.ownerWalletAddress,
+            action: 'payment.authorize',
+            resource: 'wallet_request_payment',
+            network: a.network,
+            amountMicroCcd: a.amountMicroCcd,
+            recipient: a.recipient,
+          },
+        });
+        if (!auth.ok) return { ok: false as const, reason: `policy_${auth.error}:${auth.reason}` };
+        return auth.decision.result === 'ALLOW'
+          ? { ok: true as const }
+          : { ok: false as const, reason: `policy_${auth.decision.result.toLowerCase()}:${auth.decision.reasonCode}` };
+      },
       createPaymentPayload: async (requirements) => structuralPayload(requirements),
     }),
   });
@@ -549,6 +571,7 @@ async function main(): Promise<void> {
       ? AGENT_WALLET_ORIGINS
       : [`http://127.0.0.1:${PORT}`, `http://localhost:${PORT}`],
     resolveReservationId: (digest) => checkout.reservationIdForDigest(digest),
+    policy,
   });
 
   const accountProvider = new GrpcAccountInfoProvider({ host: NODE_HOST, port: NODE_PORT, network: NETWORK });
@@ -605,17 +628,25 @@ async function main(): Promise<void> {
     facilitator,
     // Pre-settlement policy gate for the external paid-task path: the
     // decision runs before signing and before any facilitator contact.
+    // ALLOW-only: REQUIRE_APPROVAL cannot be satisfied here (no
+    // approval-token presentation), so it refuses like a deny.
     authorize: (a: { agentId: string; ownerWalletAddress: string; network: string; payTo: string; amountMicroCcd: string; resourceUrl: string }) => {
-      const decision = policy.decide({
-        agentId: a.agentId,
-        owner: a.ownerWalletAddress,
-        action: 'payment.authorize',
-        resource: 'external_paid_task',
-        network: a.network,
-        amountMicroCcd: a.amountMicroCcd,
-        recipient: a.payTo,
+      const auth = authorizeSigningSync({
+        policy,
+        request: {
+          agentId: a.agentId,
+          owner: a.ownerWalletAddress,
+          action: 'payment.authorize',
+          resource: 'external_paid_task',
+          network: a.network,
+          amountMicroCcd: a.amountMicroCcd,
+          recipient: a.payTo,
+        },
       });
-      return decision.result === 'ALLOW' ? { ok: true as const } : { ok: false as const, reason: `policy_${decision.result.toLowerCase()}:${decision.reasonCode}` };
+      if (!auth.ok) return { ok: false as const, reason: `policy_${auth.error}:${auth.reason}` };
+      return auth.decision.result === 'ALLOW'
+        ? { ok: true as const }
+        : { ok: false as const, reason: `policy_${auth.decision.result.toLowerCase()}:${auth.decision.reasonCode}` };
     },
     createPaymentPayload: createAgentPaymentPayloadFactory({
       wallets: agentWalletsPort(walletManager),
@@ -660,6 +691,16 @@ async function main(): Promise<void> {
       }
     },
   });
+
+  // Fail-closed startup (Layer B): a signer wired without a valid policy
+  // engine or permission store refuses to start before any socket listens.
+  try {
+    assertSigningDeps({ signing: walletManager, policy, permissions });
+  } catch (e) {
+    console.error(`refusing to start: ${(e as Error).message}`);
+    process.exit(1);
+  }
+  console.log('signing boundary armed: policy engine present (decide: function, available: true), permissions present');
 
   const handler = createPairingHandler(
     {
