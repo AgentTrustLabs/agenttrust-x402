@@ -1294,7 +1294,13 @@ export class A2AServer {
         const current = storedTask ?? task;
         return { task: current, events: [{ task: current }], ambiguous: false };
       }
-      {
+      // Post-settlement policy re-evaluation runs only when the skill
+      // exists: a missing skill is not a policy question — executeSkill
+      // throws 'skill not found' into the recoverable catch below, which
+      // keeps the task INPUT_REQUIRED with the execution-failure message.
+      // Deciding policy for a skill that cannot run would mask that
+      // recoverable failure with a policy refusal.
+      if (getA2ASkill(skillId) !== null) {
         const auth = await authorizeSigning({
           policy: this.policy,
           request: {
