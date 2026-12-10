@@ -699,7 +699,7 @@ test('31. launcher wiring: structural inner body reaches the verifier intact', a
   const signed = verified.payload?.signedTransaction;
   ok(signed !== undefined, 'verifier receives signedTransaction at payload.payload');
   eq(signed?.version, 1, 'signed transaction version 1');
-  eq(signed?.header?.sender, RECIPIENT, 'structural sender is the requirement payTo');
+  eq(signed?.header?.sender, '', 'structural payload names no sender');
 });
 
 test('32. full-envelope factory fails at mock verify (pre-fix wiring)', async () => {
