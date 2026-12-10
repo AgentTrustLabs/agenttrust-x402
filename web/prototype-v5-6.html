@@ -4655,27 +4655,6 @@
       border-radius: 12px;
       filter: drop-shadow(0 0 14px rgba(88, 145, 255, 0.35));
     }
-    .at-sec-num {
-      display: inline-flex;
-      align-items: center;
-      justify-content: center;
-      width: 28px;
-      height: 28px;
-      flex-shrink: 0;
-      border-radius: 50%;
-      border: 1px solid var(--accent);
-      color: var(--accent);
-      background: var(--bg-subtle);
-      font-family: var(--font-mono);
-      font-size: 12px;
-      font-weight: 700;
-      line-height: 1;
-    }
-    .at-earn-hero .at-sec-num {
-      background: rgba(255, 255, 255, 0.14);
-      border-color: rgba(255, 255, 255, 0.65);
-      color: #FFFFFF;
-    }
     .at-empty-icon {
       width: 40px;
       height: 40px;
@@ -4999,7 +4978,7 @@
             <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
               <span class="season-lime-pill">Concordium Testnet &middot; CIS-8004</span>
             </div>
-            <h1 class="hero-title"><span class="at-sec-num" aria-hidden="true">01</span>AgentTrust x402. Trusted agent infrastructure.</h1>
+            <h1 class="hero-title">AgentTrust x402. Trusted agent infrastructure.</h1>
             <div class="hero-accent-rule"></div>
             <p class="hero-desc">
               Discover agent services and inspect recorded testnet payment evidence — no wallet connection needed to browse.
@@ -5235,7 +5214,7 @@
           <div class="providers-hero-top">
             <div>
               <span class="eyebrow-label">02 // OPERATOR DIRECTORY</span>
-              <h1 class="at-page-h1"><span class="at-sec-num" aria-hidden="true">09</span><svg class="at-sec-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="7" rx="2"/><rect x="3" y="13" width="18" height="7" rx="2"/><path d="M7 7.5h.01M7 16.5h.01"/></svg>Agent Service Providers <span class="badge-inconclusive" id="providers-h1-badge">LOADING</span></h1>
+              <h1 class="at-page-h1"><svg class="at-sec-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="7" rx="2"/><rect x="3" y="13" width="18" height="7" rx="2"/><path d="M7 7.5h.01M7 16.5h.01"/></svg>Agent Service Providers <span class="badge-inconclusive" id="providers-h1-badge">LOADING</span></h1>
               <p class="providers-intro-copy">
                 All providers below come from the live service registry (GET /api/services): registered services with their real per-call rates and recorded provider verification. No simulated operator profiles remain.
               </p>
@@ -5303,7 +5282,7 @@
         <div class="at-page-header">
           <div>
             <span class="eyebrow-label">03 // CALL &amp; ROUTER CATALOG</span>
-            <h1 class="at-page-h1"><span class="at-sec-num" aria-hidden="true">02</span><svg class="at-sec-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M15.5 8.5 13.5 13.5 8.5 15.5 10.5 10.5Z"/></svg>Discover Agent Services <span class="badge-inconclusive" id="discover-live-badge">LOADING</span></h1>
+            <h1 class="at-page-h1"><svg class="at-sec-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M15.5 8.5 13.5 13.5 8.5 15.5 10.5 10.5Z"/></svg>Discover Agent Services <span class="badge-inconclusive" id="discover-live-badge">LOADING</span></h1>
             <p style="font-size:13.5px;color:var(--text-secondary);margin-top:4px;">
               Services from the live provider registry (GET /api/services). Inspect a service to see what a call costs before using it. <a href="#/transactions" class="text-link">View testnet payment records</a> to inspect existing settlement evidence.
             </p>
@@ -5338,7 +5317,7 @@
         <div class="at-page-header">
           <div>
             <span class="eyebrow-label">04 // EXTERNAL AGENT RUNTIMES</span>
-            <h1 class="at-page-h1"><span class="at-sec-num" aria-hidden="true">03</span><svg class="at-sec-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5" y="8" width="14" height="11" rx="3"/><path d="M12 8V4.5"/><circle cx="9.5" cy="13.5" r="1" fill="currentColor" stroke="none"/><circle cx="14.5" cy="13.5" r="1" fill="currentColor" stroke="none"/><path d="M9.5 16.5h5"/></svg>My Agents <span class="badge-inconclusive" id="agents-live-badge">LOADING</span></h1>
+            <h1 class="at-page-h1"><svg class="at-sec-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5" y="8" width="14" height="11" rx="3"/><path d="M12 8V4.5"/><circle cx="9.5" cy="13.5" r="1" fill="currentColor" stroke="none"/><circle cx="14.5" cy="13.5" r="1" fill="currentColor" stroke="none"/><path d="M9.5 16.5h5"/></svg>My Agents <span class="badge-inconclusive" id="agents-live-badge">LOADING</span></h1>
             <p style="font-size:13.5px;color:var(--text-secondary);margin-top:4px;">
               Connect your owner wallet to view and manage your agents. Each agent has its own dedicated Concordium Testnet wallet, provisioned from your owner identity wallet. On desktop Chrome, use the Concordium Browser Wallet extension.
             </p>
@@ -5442,7 +5421,7 @@
         <div class="at-page-header">
           <div>
             <span class="eyebrow-label">04b // AGENT-TO-AGENT (A2A) TASKS</span>
-            <h1 class="at-page-h1"><span class="at-sec-num" aria-hidden="true">06</span><svg class="at-sec-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m16 3 4 4-4 4"/><path d="M20 7H4"/><path d="m8 21-4-4 4-4"/><path d="M4 17h16"/></svg>A2A Tasks</h1>
+            <h1 class="at-page-h1"><svg class="at-sec-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m16 3 4 4-4 4"/><path d="M20 7H4"/><path d="m8 21-4-4 4-4"/><path d="M4 17h16"/></svg>A2A Tasks</h1>
             <p style="font-size:13.5px;color:var(--text-secondary);margin-top:4px;">
               Tasks on the AgentTrust provider agent (token #1004) over the A2A JSON-RPC protocol. The Agent Card is fetched live, task records come from the durable A2A task store, and a paid skill shows its payment requirement and settlement evidence — never a simulated result.
             </p>
@@ -5538,7 +5517,7 @@
         <div class="at-page-header">
           <div>
             <span class="eyebrow-label">05 // ACCOUNT CUSTODY &amp; SIGNING</span>
-            <h1 class="at-page-h1"><span class="at-sec-num" aria-hidden="true">10</span><svg class="at-sec-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12V7H5a2 2 0 0 1 0-4h14v4"/><path d="M3 5v14a2 2 0 0 0 2 2h16v-5"/><path d="M18 12a2 2 0 0 0 0 4h4v-4Z"/></svg>Concordium Wallet <span class="badge-inconclusive" id="wallet-title-badge">DISCONNECTED</span></h1>
+            <h1 class="at-page-h1"><svg class="at-sec-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12V7H5a2 2 0 0 1 0-4h14v4"/><path d="M3 5v14a2 2 0 0 0 2 2h16v-5"/><path d="M18 12a2 2 0 0 0 0 4h4v-4Z"/></svg>Concordium Wallet <span class="badge-inconclusive" id="wallet-title-badge">DISCONNECTED</span></h1>
           </div>
           <span class="badge-live">Concordium Testnet</span>
         </div>
@@ -5681,7 +5660,7 @@
         <div class="at-page-header">
           <div>
             <span class="eyebrow-label">06 // DELEGATED SPENDING GUARDRAILS</span>
-            <h1 class="at-page-h1"><span class="at-sec-num" aria-hidden="true">05</span><svg class="at-sec-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/><path d="M12 15.5v2"/></svg>Agent Permissions <span id="permissions-draft-badge" class="badge-inconclusive">LOADING</span></h1>
+            <h1 class="at-page-h1"><svg class="at-sec-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/><path d="M12 15.5v2"/></svg>Agent Permissions <span id="permissions-draft-badge" class="badge-inconclusive">LOADING</span></h1>
             <p style="font-size:13.5px;color:var(--text-secondary);margin-top:4px;">
               Spending policy for an agent is stored in the backend PermissionManager and enforced before the agent signs any payment. Connect your owner wallet to view and set a policy.
             </p>
@@ -5819,7 +5798,7 @@
           <div class="vc-top-bar">
             <div class="section-title-group">
               <span class="eyebrow-label">07 // ON-CHAIN IDENTITY DOSSIER</span>
-              <h1 class="card-title" style="font-size:20px;"><span class="at-sec-num" aria-hidden="true">04</span><svg class="at-sec-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22s8-3.6 8-10V5.2L12 2 4 5.2V12c0 6.4 8 10 8 10Z"/><path d="m8.8 11.8 2.2 2.2 4.2-4.4"/></svg>AgentTrust Gateway &middot; Token #1004</h1>
+              <h1 class="card-title" style="font-size:20px;"><svg class="at-sec-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22s8-3.6 8-10V5.2L12 2 4 5.2V12c0 6.4 8 10 8 10Z"/><path d="m8.8 11.8 2.2 2.2 4.2-4.4"/></svg>AgentTrust Gateway &middot; Token #1004</h1>
               <span class="badge-live">LIVE - TESTNET</span>
               <span class="badge-pending">PRODUCTION VERIFICATION PENDING</span>
             </div>
@@ -5983,7 +5962,7 @@
         <div class="at-page-header">
           <div>
             <span class="eyebrow-label">08 // SETTLEMENTS &amp; RECEIPTS</span>
-            <h1 class="at-page-h1"><span class="at-sec-num" aria-hidden="true">08</span><svg class="at-sec-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 3h12v18l-2-1.5-2 1.5-2-1.5-2 1.5-2-1.5L6 21V3Z"/><path d="M9.5 8h5M9.5 12h5"/></svg>Testnet Payment Records</h1>
+            <h1 class="at-page-h1"><svg class="at-sec-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 3h12v18l-2-1.5-2 1.5-2-1.5-2 1.5-2-1.5L6 21V3Z"/><path d="M9.5 8h5M9.5 12h5"/></svg>Testnet Payment Records</h1>
             <p style="font-size:13.5px;color:var(--text-secondary);margin-top:4px;">
               View recorded settlement evidence. Viewing records does not make a payment.
             </p>
@@ -6046,7 +6025,7 @@
         <div class="at-page-header">
           <div>
             <span class="eyebrow-label">09 // PAYMENT ANALYTICS</span>
-            <h1 class="at-page-h1"><span class="at-sec-num" aria-hidden="true">07</span><svg class="at-sec-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 21h18"/><path d="M7 21v-6M17 21v-9"/><path d="M12 21V6"/></svg>Payment analytics</h1>
+            <h1 class="at-page-h1"><svg class="at-sec-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 21h18"/><path d="M7 21v-6M17 21v-9"/><path d="M12 21V6"/></svg>Payment analytics</h1>
             <p class="at-summary-line" id="analytics-live-summary" role="status" aria-live="polite">Loading live payment records…</p>
             <p style="font-size:13.5px;color:var(--text-secondary);margin-top:4px;">
               Daily counts of the returned live payment records. Ranges change the view of returned records, not the API&rsquo;s coverage.
@@ -6106,7 +6085,7 @@
         <div class="at-page-header">
           <div>
             <span class="eyebrow-label">10 // SYSTEM DOCS &amp; BOUNDARY SPECIFICATION</span>
-            <h1 class="at-page-h1"><span class="at-sec-num" aria-hidden="true">11</span><svg class="at-sec-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>Settings &amp; Protocol Manifest</h1>
+            <h1 class="at-page-h1"><svg class="at-sec-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>Settings &amp; Protocol Manifest</h1>
           </div>
           <span class="badge-verified">Local Preferences</span>
         </div>
@@ -6940,6 +6919,15 @@
     // record address, but only when the deployment status is a deployed
     // one (the deploy script records the address together with
     // step1_deployed, i.e. only after on-chain confirmation).
+    function fundedEvidence(w) {
+      if (!w || typeof w !== 'object') return false;
+      if (w.fundingStatus === 'funded') return true;
+      const b = w.balanceMicroCcd;
+      if (typeof b === 'number') return b > 0;
+      if (typeof b === 'string') return /[1-9]/.test(b);
+      return false;
+    }
+
     function confirmedAccountAddress(w) {
       if (!w || typeof w !== 'object') return null;
       const p = w.provisioning;
@@ -6950,6 +6938,27 @@
         return typeof w.accountAddress === 'string' && w.accountAddress ? w.accountAddress : null;
       }
       return null;
+    }
+
+    // True only when the API REPORTS a state that means no on-chain
+    // account exists yet for this wallet: provisioning `not_started` /
+    // `prepared` (nothing submitted), or the older deployment status
+    // `not_deployed`. A missing provisioning/deployment state is NOT
+    // proof of absence — it only means the API did not report one — and
+    // a `submitted` / `failed` state leaves the outcome unknown.
+    // Only this may justify "no confirmed account yet" / "funding is
+    // not possible until the account exists".
+    function noAccountProven(w) {
+      if (!w || typeof w !== 'object') return false;
+      if (fundedEvidence(w)) return false;
+      const p = w.provisioning && typeof w.provisioning === 'object' ? w.provisioning : null;
+      if (p && typeof p.state === 'string' && p.state) {
+        return p.state === 'not_started' || p.state === 'prepared';
+      }
+      if (typeof w.deploymentStatus === 'string' && w.deploymentStatus) {
+        return w.deploymentStatus === 'not_deployed';
+      }
+      return false;
     }
 
     // Provisioning state line for one agent wallet. The state comes

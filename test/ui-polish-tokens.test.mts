@@ -8,6 +8,9 @@
  * by the older suites (status 57px/95px, hero 1.15em, badge 126px,
  * activity 46px, summary 57px, detail-status 38px) are still present.
  * No browser, no server, no live API. No existing test was changed.
+ * Numbered section markers (.at-sec-num) were removed per the
+ * operator-approved numbering fix: Test 09 no longer pins their size
+ * and Test 10 asserts none remain while the protocol eyebrows stay.
  */
 
 import { test } from 'node:test';
@@ -128,7 +131,6 @@ test('09. icon classes exist at the mandated sizes and the emblem uses the hero 
     ['.at-sec-icon', '22px'],
     ['.at-kpi-icon', '20px'],
     ['.at-btn-icon', '16px'],
-    ['.at-sec-num', '28px'],
     ['.at-empty-icon', '40px'],
     ['.at-status-ic', '14px'],
   ] as const) {
@@ -141,10 +143,10 @@ test('09. icon classes exist at the mandated sizes and the emblem uses the hero 
   assert.ok((emblem[1] as string).includes('background-image: var(--hero-glow)'), 'emblem uses the hero glow token');
 });
 
-test('10. every tab carries its numbered section marker 01–11 exactly once', () => {
-  for (let n = 1; n <= 11; n++) {
-    const marker = `<span class="at-sec-num" aria-hidden="true">${String(n).padStart(2, '0')}</span>`;
-    assert.equal(html.split(marker).length - 1, 1, `marker ${marker} appears once`);
+test('10. no numbered section marker remains; the protocol eyebrows are kept', () => {
+  assert.ok(!html.includes('at-sec-num'), 'no .at-sec-num reference remains in the page');
+  for (const n of ['02', '03', '04', '04b', '05', '06', '07', '08', '09', '10']) {
+    assert.ok(html.includes(`<span class="eyebrow-label">${n} //`), `protocol eyebrow ${n} kept`);
   }
 });
 
