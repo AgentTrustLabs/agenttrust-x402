@@ -4,7 +4,7 @@
   },
   "amountMismatch": {
     "ok": false,
-    "reason": "amount mismatch: accepted=1 required=250000"
+    "reason": "amount mismatch: accepted=2 required=1"
   },
   "wrongVersion": {
     "ok": false,

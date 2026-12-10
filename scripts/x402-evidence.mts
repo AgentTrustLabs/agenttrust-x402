@@ -32,10 +32,16 @@ const PAY_TO = '4dWn8miA4PB7qE7mQpAPtG71JNWz5BBsNJPuq98znRF5evZg4d';
 const RESOURCE = 'https://api.sabokun.my.id/agenttrust/paid/resource';
 const TX = 'f'.repeat(64);
 
+// Evidence amounts must stay under the product single-payment ceiling (default
+// 1 microCCD, see src/payments/paymentLimits.ts); otherwise authorizePayment
+// refuses before any facilitator call and the bundle would only show the
+// ceiling denial instead of the verify/settle paths it is meant to document.
+const EVIDENCE_AMOUNT_MICRO_CCD = '1';
+
 // ─── 1. requirement ──────────────────────────────────────────────────────
 const requirements = buildPaymentRequirements({
   payTo: PAY_TO,
-  amountMicroCcd: ccdToMicroCcd('0.25'),
+  amountMicroCcd: EVIDENCE_AMOUNT_MICRO_CCD,
   resourceUrl: RESOURCE,
   description: 'AgentTrust paid resource',
   mimeType: 'application/json',
@@ -91,7 +97,7 @@ save('04-payment-payload.fixture.json', {
 // ─── 4. preflight ────────────────────────────────────────────────────────
 save('05-preflight.json', {
   valid: preflightPaymentPayload(paymentPayload, requirements),
-  amountMismatch: preflightPaymentPayload({ ...paymentPayload, accepted: { ...requirements, amount: '1' } }, requirements),
+  amountMismatch: preflightPaymentPayload({ ...paymentPayload, accepted: { ...requirements, amount: '2' } }, requirements),
   wrongVersion: preflightPaymentPayload({ ...paymentPayload, x402Version: 1 }, requirements),
 });
 
@@ -174,7 +180,7 @@ save('07-denial-paths.json', {
   }),
   insufficientAmount: await authorizePayment({
     facilitator: mockFacilitator,
-    paymentPayload: { ...paymentPayload, accepted: { ...requirements, amount: '1' } },
+    paymentPayload: { ...paymentPayload, accepted: { ...requirements, amount: '2' } },
     requirements, settle: true,
   }),
   malformedPayload: await authorizePayment({

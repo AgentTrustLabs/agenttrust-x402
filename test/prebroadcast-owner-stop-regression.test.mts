@@ -124,6 +124,16 @@ const ppidOf = (pid: number): number => {
   }
 };
 
+// Orphans on this host reparent to PID 1 OR to the user-session systemd
+// subreaper (user@1001's manager), depending on session ancestry. Both are
+// external reapers outside the test tree; accepting either does not weaken
+// the alive / not-in-tree / not-signalled checks that consume the predicate.
+const commOf = (pid: number): string => {
+  try { return readFileSync(`/proc/${pid}/comm`, 'utf8').trim(); } catch { return ''; }
+};
+const isExternalReaper = (ppid: number): boolean => ppid === 1 || commOf(ppid) === 'systemd';
+
+
 /** PIDs whose cmdline contains `needle` — read-only /proc scan. The
  *  11d check uses it to prove no straggler of this fixture survives;
  *  the start-failure sweep uses it to find late-born orphans, but a
@@ -547,7 +557,7 @@ if (!sudoChainAvailable) {
     await sleep(800);
     check('05b. sudo handle is dead', fx.proc.exitCode !== null || fx.proc.signalCode !== null, `exitCode=${fx.proc.exitCode} signalCode=${fx.proc.signalCode}`);
     const topOrphan = [...snap.values()].find((i) => i.ppid === (fx.proc.pid as number));
-    check('05c. sudo’s direct child reparented to init (PPID 1) and STILL ALIVE', topOrphan !== undefined && ppidOf(topOrphan.pid) === 1 && isAlive(topOrphan.pid), `top orphan pid=${topOrphan?.pid} ppid=${topOrphan ? ppidOf(topOrphan.pid) : -1}`);
+    check('05c. sudo’s direct child reparented to an external reaper (PPID 1 or user systemd subreaper) and STILL ALIVE', topOrphan !== undefined && isExternalReaper(ppidOf(topOrphan.pid)) && isAlive(topOrphan.pid), `top orphan pid=${topOrphan?.pid} ppid=${topOrphan ? ppidOf(topOrphan.pid) : -1}`);
     check('05c2. leaf is STILL ALIVE inside the orphaned subtree (its parent is a live snapshot PID, not init)', leaf > 0 && isAlive(leaf) && snap.has(ppidOf(leaf)), `leaf pid=${leaf} ppid=${ppidOf(leaf)}`);
     const res = await stopSpawnedOwner(fx.proc, { expect: OWNER_SCRIPT });
     check('05d. stop on the dead handle reports unverified + ambiguous + treeDead=false', res.verified === false && res.ambiguous === true && res.treeDead === false, `verified=${res.verified} ambiguous=${res.ambiguous} treeDead=${res.treeDead}`);
@@ -720,7 +730,7 @@ sweepTracked('§09');
   }
   if (decoyPid > 0) trackedPids.add(decoyPid);
   const worker = [...snap.values()].find((i) => i.cmdline === 'sleep 120');
-  check('10a. in-group decoy + worker alive before the stop (decoy reparented to init)', decoyPid > 0 && isAlive(decoyPid) && ppidOf(decoyPid) === 1 && worker !== undefined && isAlive(worker.pid), `decoy=${decoyPid} ppid=${decoyPid > 0 ? ppidOf(decoyPid) : -1} worker=${worker?.pid}`);
+  check('10a. in-group decoy + worker alive before the stop (decoy reparented to an external reaper)', decoyPid > 0 && isAlive(decoyPid) && isExternalReaper(ppidOf(decoyPid)) && worker !== undefined && isAlive(worker.pid), `decoy=${decoyPid} ppid=${decoyPid > 0 ? ppidOf(decoyPid) : -1} worker=${worker?.pid}`);
   check('10b. decoy shares the leader process group (PGID == leader PID) but is NOT a snapshot descendant', decoyPid > 0 && processGroupId(decoyPid) === leader.pid && !snap.has(decoyPid), `decoy pgrp=${decoyPid > 0 ? processGroupId(decoyPid) : -1} leader=${leader.pid}`);
   check('10c. leader is its own process-group leader (group-signal precondition)', processGroupId(leader.pid as number) === leader.pid, `pgrp=${processGroupId(leader.pid as number)}`);
   const res = await stopSpawnedOwner(leader);

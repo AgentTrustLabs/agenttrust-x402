@@ -5,7 +5,7 @@
       "scheme": "exact",
       "network": "ccd:4221332d34e1694168c2a0c0b3fd0f27",
       "asset": "CCD",
-      "amount": "250000",
+      "amount": "1",
       "payTo": "4dWn8miA4PB7qE7mQpAPtG71JNWz5BBsNJPuq98znRF5evZg4d",
       "maxTimeoutSeconds": 120,
       "extra": {
@@ -18,7 +18,7 @@
         "header": {
           "sender": "4dWn8miA4PB7qE7mQpAPtG71JNWz5BBsNJPuq98znRF5evZg4d",
           "nonce": 7,
-          "expiry": 1793841495,
+          "expiry": 1796616006,
           "executionEnergyAmount": 300,
           "numSignatures": 1,
           "sponsor": {
@@ -29,7 +29,7 @@
         "payload": {
           "type": "transfer",
           "toAddress": "4dWn8miA4PB7qE7mQpAPtG71JNWz5BBsNJPuq98znRF5evZg4d",
-          "amount": "250000"
+          "amount": "1"
         },
         "signatures": {
           "sender": {

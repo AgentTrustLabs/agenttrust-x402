@@ -1,9 +1,9 @@
 /**
  * Pre-demo runtime completion.
  *
- * Workstream A: real-mode logging accuracy.
- * Workstream B: startup recovery integration (fail-closed, never submits).
- * Workstream C: production secret injection (env-driven wallet file).
+ * Real-mode logging accuracy.
+ * Startup recovery integration (fail-closed, never submits).
+ * Production secret injection (env-driven wallet file).
  *
  * Fake signer / fake transport / isolated SQLite only. No broadcast, no signing.
  */

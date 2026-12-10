@@ -1,7 +1,6 @@
 /**
  * Agent A website page consistency — recovery, wallet session,
- * transactions and dashboard (Workstream E, Testnet Activation Unblock
- * & Provisioning Preflight sprint, 2026-11-23).
+ * transactions and dashboard.
  *
  * What the website shows for recovery, the owner wallet session, the
  * transactions table and the dashboard, verified against the page
