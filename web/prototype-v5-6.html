@@ -3021,7 +3021,7 @@
 
     .runtime-pipeline-bar {
       display: grid;
-      grid-template-columns: repeat(3, 1fr);
+      grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
       gap: 8px;
       padding: 9px 11px;
       border-radius: var(--radius-xs);
@@ -4829,7 +4829,7 @@
       <div class="header-wallet-wrap" id="header-wallet-wrap">
         <button type="button" class="btn-black-pill header-wallet-btn" id="header-connect-btn">Connect<span class="hw-wide-only"> Wallet</span></button>
         <span class="header-wallet-loading" id="header-wallet-loading" hidden><span class="hw-spinner" aria-hidden="true"></span><span id="header-wallet-loading-text">Connecting…</span></span>
-        <button type="button" class="btn-black-pill header-wallet-btn" id="header-wallet-menu-btn" hidden aria-expanded="false" aria-controls="header-wallet-popover"><span class="hw-dot" aria-hidden="true"></span><span class="hw-wide-only">Connected · </span><span id="header-wallet-addr">…</span></button>
+        <button type="button" class="btn-black-pill header-wallet-btn" id="header-wallet-menu-btn" hidden aria-expanded="false" aria-controls="header-wallet-popover"><span class="hw-dot" aria-hidden="true"></span><span class="hw-wide-only">Connected · Owner </span><span id="header-wallet-addr">…</span></button>
         <button type="button" class="header-wallet-warning" id="header-wallet-warning-btn" hidden aria-expanded="false" aria-controls="header-wallet-popover"><span class="hw-wide-only">Revocation </span>unconfirmed</button>
         <div class="header-wallet-popover" id="header-wallet-popover" role="region" aria-label="Wallet session">
           <div class="notify-popover-item" id="header-wallet-popover-info">No wallet connected.</div>
@@ -5363,6 +5363,7 @@
               </div>
             </div>
             <div id="create-agent-status" role="status" aria-live="polite" style="font-size:12.5px;color:var(--text-secondary);padding:8px 0;"></div>
+            <div id="create-agent-lifecycle" style="font-size:12.5px;padding:2px 0 8px;" aria-live="polite"></div>
             <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:12px;padding-top:6px;">
               <span style="font-size:12px;color:var(--text-secondary)">Owner: <strong id="create-agent-owner-label">not connected</strong></span>
               <span style="display:flex;gap:6px;flex-wrap:wrap;">
@@ -6998,7 +6999,7 @@
     function provisioningHtml(w) {
       const p = w && w.provisioning && typeof w.provisioning === 'object' ? w.provisioning : null;
       if (!p || typeof p.state !== 'string' || !p.state) {
-        return '<div><span style="color:var(--text-muted)">PROVISIONING:</span> not available — the API did not report a provisioning state. Nothing is assumed provisioned.</div>';
+        return '<div><span style="color:var(--text-muted)">PROVISIONING:</span> not reported — the API did not report a provisioning state. Nothing is assumed provisioned.</div>';
       }
       const label = p.state === 'not_started' ? 'not started — no provisioning attempt recorded'
         : p.state === 'prepared' ? 'prepared — build ready, nothing submitted, no account yet'
@@ -8089,7 +8090,8 @@
     let lastLivePaymentSummary = '';
     function setLivePaymentStatus(message) {
       const summary = document.getElementById('live-payment-summary');
-      if (summary) summary.textContent = (lastLivePaymentSummary ? lastLivePaymentSummary + ' ' : '') + message + ' Read-only: no payment is made by this page.';
+      const next = (lastLivePaymentSummary ? lastLivePaymentSummary + ' ' : '') + message + ' Read-only: no payment is made by this page.';
+      if (summary && summary.textContent !== next) summary.textContent = next;
       const count = document.getElementById('live-tx-count');
       if (count) count.title = message;
     }
@@ -9241,7 +9243,7 @@
       }
       const senderAddress = confirmedAccountAddress(wallet);
       if (!senderAddress) {
-        openModalHtml('Pay with x402 — ' + svc.name, '<p>Agent wallet <code>' + escapeHtml(wallet.walletId) + '</code> has no on-chain account yet (status: ' + escapeHtml(wallet.status) + '). It cannot receive or send CCD until credential deployment creates its Concordium account. No payment attempted.</p>', 'NOT PAID');
+        openModalHtml('Pay with x402 — ' + svc.name, '<p>Agent wallet <code>' + escapeHtml(wallet.walletId) + '</code> has no confirmed on-chain account (status: ' + escapeHtml(wallet.status) + '). It cannot receive or send CCD until its Concordium account is confirmed. No payment attempted.</p>', 'NOT PAID');
         return;
       }
       if (wallet.status === 'paused' || wallet.status === 'revoked') {
@@ -10186,6 +10188,7 @@
             <button type="button" class="btn-sm-accent agent-send-submit" id="agent-send-btn"><svg class="at-btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m22 2-7 20-4-9-9-4Z"/><path d="M22 2 11 13"/></svg>Prepare &amp; Send</button>
           </div>
           <div id="agent-send-status" role="status" aria-live="polite" style="font-size:12.5px;color:var(--text-secondary);margin-top:8px;"></div>
+          <div id="agent-send-lifecycle" style="margin-top:6px;" aria-live="polite"></div>
         </div>` : '';
       const detailNotes = ''
         + (w.status === 'recovery_required' ? '<p style="font-size:12.5px;color:var(--text-secondary);">Recovery requires a backend re-provision path — not yet available. This wallet cannot pay until the backend provides one.</p>' : '')
