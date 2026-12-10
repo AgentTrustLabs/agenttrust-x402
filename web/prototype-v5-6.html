@@ -3031,6 +3031,16 @@
       font-size: 11px;
     }
 
+    .runtime-pipeline-bar > * {
+      min-width: 0;
+      overflow-wrap: anywhere;
+    }
+
+    .runtime-pipeline-bar code {
+      overflow-wrap: anywhere;
+      word-break: break-all;
+    }
+
     /* =====================================================================
        PAGE 5: WALLET — AgentTrust ROUTER BALANCE CARD PATTERN
        ===================================================================== */
@@ -7111,7 +7121,7 @@
       return '<div><span style="color:var(--text-muted)">RECOVERY GUARANTEE:</span> none — no verified owner recovery credential. The owner cannot drain or contain a compromised agent key on chain.</div>';
     }
 
-    function walletReadinessHtml(w) {
+    function walletReadinessHtml(w, panelGate) {
       const rec = w.recoveryCredentialStatus;
       const recLabel = rec === 'verified' ? 'verified'
         : rec === 'installed' ? 'installed — not verified'
@@ -7130,12 +7140,37 @@
         : 'not available';
       const idx = typeof w.credentialIndex === 'number' ? String(w.credentialIndex) : 'not available';
       const thr = typeof w.threshold === 'number' ? String(w.threshold) : 'not available';
-      const ready = w.paymentReady === true;
-      const missing = Array.isArray(w.paymentReadinessMissing) ? w.paymentReadinessMissing.filter(m => typeof m === 'string' && m.length) : [];
-      const readyBadge = ready
+      // PAYMENT: the wallet record's own verdict when the backend
+      // reports a paymentReady boolean; otherwise the identity
+      // panel's permission gate for this same agent (panelGate),
+      // when the panel has resolved it; otherwise NOT REPORTED. An
+      // absent verdict is unknown, never not-ready: a definite NOT
+      // PAYMENT READY needs a reported false, or a panel gate that
+      // says so. The backend does not currently report paymentReady
+      // on the wallet record, so without a panel gate this line
+      // stays NOT REPORTED instead of contradicting the panel.
+      const backendReady = typeof w.paymentReady === 'boolean' ? w.paymentReady : null;
+      const gate = panelGate && typeof panelGate === 'object' ? panelGate : null;
+      const gateReady = gate && typeof gate.paymentReady === 'boolean' ? gate.paymentReady : null;
+      const gateReason = gate && typeof gate.paymentReason === 'string' ? gate.paymentReason : null;
+      const ready = backendReady !== null ? backendReady : gateReady;
+      const readyBadge = ready === true
         ? '<span class="badge-live">PAYMENT READY</span>'
-        : '<span class="badge-inconclusive">NOT PAYMENT READY</span>';
-      const missingLine = !ready && missing.length
+        : ready === false
+          ? '<span class="badge-inconclusive">NOT PAYMENT READY</span>'
+          : '<span class="badge-inconclusive">NOT REPORTED</span>';
+      // Permanent sublabel under a live PAYMENT READY pill: readiness
+      // is permission, not a payment — no payment has been made from
+      // this wallet by this pill alone.
+      const readySublabel = ready === true
+        ? '<div style="font-size:12px;color:var(--text-secondary);margin-top:2px;">ready to pay — no payment made</div>'
+        : '';
+      const readyNote = backendReady !== null ? ''
+        : gateReady !== null
+          ? ' (' + escapeHtml(gateReason || 'unknown') + (gate.permissionExpiryUnknown === true ? ' — the server does not report the permission expiry, so expiry is enforced at payment time, not shown here' : '') + ')'
+          : ' (not reported — the wallet API did not report a payment-readiness verdict; the identity panel permission gate is the payment verdict for this agent)';
+      const missing = backendReady === false && Array.isArray(w.paymentReadinessMissing) ? w.paymentReadinessMissing.filter(m => typeof m === 'string' && m.length) : [];
+      const missingLine = backendReady === false && missing.length
         ? '<div style="margin-top:4px;font-size:12.5px;color:var(--text-secondary);">Why not ready:<ul style="margin:4px 0 0;padding-left:18px;">' + missing.map(m => '<li>' + escapeHtml(READINESS_MISSING_PLAIN[m] || ('Unmet prerequisite: ' + m)) + ' <code>' + escapeHtml(m) + '</code></li>').join('') + '</ul></div>'
         : '';
       return `
@@ -7143,7 +7178,8 @@
             <div><span style="color:var(--text-muted)">RECOVERY:</span> ${escapeHtml(recLabel)} ${recBadge}</div>
             ${typeof recoveryGuaranteeHtml === 'function' ? recoveryGuaranteeHtml(w) : ''}
             <div><span style="color:var(--text-muted)">DEPLOYMENT:</span> ${escapeHtml(depLabel)} · Credential index: ${escapeHtml(idx)} · Threshold: ${escapeHtml(thr)}</div>
-            <div><span style="color:var(--text-muted)">PAYMENT:</span> ${readyBadge}</div>
+            <div><span style="color:var(--text-muted)">PAYMENT:</span> ${readyBadge}${readyNote}</div>
+            ${readySublabel}
             ${readinessDetailHtml(w)}
             ${missingLine}`;
     }
@@ -7963,6 +7999,10 @@
       if (stage === 'broadcast' || stage === 'submitted') return '<span class="badge-pending"><svg class="at-status-ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 6v6l4 2"/></svg>SUBMITTED — AWAITING FINALIZATION</span>';
       if (stage === 'failed') return '<span class="badge-failed"><svg class="at-status-ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="m15 9-6 6"/><path d="m9 9 6 6"/></svg>FAILED' + r + '</span>';
       return '';
+    }
+    function setLifecycleBadge(elId, stage, reason) {
+      const el = document.getElementById(elId);
+      if (el) el.innerHTML = checkoutLifecycleBadge(stage, reason);
     }
     function liveProofProgress(p) {
       const v = p && p.verification;
@@ -10342,11 +10382,13 @@
             }),
           }, 15000);
         } catch (err) {
+          setLifecycleBadge('agent-send-lifecycle', 'failed', errText(err));
           say('Checkout preparation failed — ' + escapeHtml(errText(err)) + ' Nothing was signed.');
           return;
         }
         if (prepared.status !== 200 || !prepared.body || prepared.body.ok !== true) {
           const reason = prepared.body && prepared.body.error ? String(prepared.body.error) : 'http_' + prepared.status;
+          setLifecycleBadge('agent-send-lifecycle', 'failed', reason);
           say('Checkout preparation refused (' + escapeHtml(reason) + '). ' + (reason.indexOf('wallet_not_payment_ready') === 0 ? 'The wallet is not payment-ready: check its provisioning, recovery credential, funding, and spending policy (bounded_auto) on the Permissions page.' : 'Nothing was signed.'));
           return;
         }
@@ -10362,9 +10404,11 @@
           try {
             await apiJsonTimeout('/api/x402/cancel', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ checkoutId: checkout.checkoutId }) }, 10000);
           } catch { /* the checkout expires on its own; the cancel is best-effort */ }
+          setLifecycleBadge('agent-send-lifecycle', 'failed', String(signed.reason || 'rejected'));
           say('Checkout not signed (' + escapeHtml(String(signed.reason || 'rejected')) + '). Nothing was sent; the prepared checkout was cancelled.');
           return;
         }
+        setLifecycleBadge('agent-send-lifecycle', 'signed');
         say('Signed — confirming the checkout…');
         let confirmed;
         try {
@@ -10374,6 +10418,7 @@
             body: JSON.stringify({ checkoutId: checkout.checkoutId, signedTransaction: signed.signedTransaction }),
           }, 30000);
         } catch (err) {
+          setLifecycleBadge('agent-send-lifecycle', 'failed', errText(err));
           say('Confirmation request failed — ' + escapeHtml(errText(err)) + ' The outcome is unknown: check the transaction in the Transactions page before retrying. Do not re-send blindly.');
           return;
         }
@@ -10382,6 +10427,9 @@
         const explorer = body.checkout && body.checkout.explorerUrl ? String(body.checkout.explorerUrl) : (body.receipt && body.receipt.explorerUrl ? String(body.receipt.explorerUrl) : null);
         const txLine = txHash ? ' Transaction: <code>' + escapeHtml(txHash) + '</code>' + (explorer ? ' · <a target="_blank" rel="noopener" href="' + escapeHtml(explorer) + '">View on CCDExplorer <svg class="at-btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14"/><path d="m12 5 7 7-7 7"/></svg></a>' : '') : '';
         if (confirmed.status === 200 && body.ok === true && body.status === 'finalized') {
+          // Lifecycle stays SUBMITTED even when finalized: finality is
+          // the outcome text below, never the lifecycle badge.
+          setLifecycleBadge('agent-send-lifecycle', 'submitted');
           say('<strong>Paid — finalized on chain.</strong> Amount: <strong>' + escapeHtml(fmtMicroCcd(checkout.amountMicroCcd)) + '</strong> · To: <code>' + escapeHtml(checkout.payTo) + '</code>.' + txLine + ' <a href="#/transactions" class="text-link">View in Transactions <svg class="at-btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14"/><path d="m12 5 7 7-7 7"/></svg></a>');
           // The payment changed this wallet's balance: force the
           // list refresh (which re-reads balances) instead of firing
@@ -10389,10 +10437,13 @@
           // alongside it.
           void loadAgentWallets(true);
         } else if (body.status === 'pending') {
+          setLifecycleBadge('agent-send-lifecycle', 'submitted');
           say('<strong>Settled, not yet finalized.</strong> The facilitator returned a transaction, but the chain has not finalized it yet. Do not treat this as paid.' + txLine + ' Re-check it in <a href="#/transactions" class="text-link">Transactions</a>.');
         } else if (body.status === 'unknown') {
+          if (txHash) setLifecycleBadge('agent-send-lifecycle', 'submitted');
           say('<strong>Outcome unknown.</strong> ' + escapeHtml(String(body.error || 'the settlement outcome could not be determined')) + '.' + txLine + ' Do not re-send blindly — check the Transactions page first.');
         } else {
+          setLifecycleBadge('agent-send-lifecycle', 'failed', String(body.error || 'the payment was refused'));
           say('<strong>Checkout rejected.</strong> ' + escapeHtml(String(body.error || 'the payment was refused')) + '. Nothing was paid.' + txLine);
         }
       } finally {
@@ -10926,6 +10977,7 @@
           if (res.status !== 200 || !res.body || !res.body.ok) throw new Error(res.body && res.body.error ? res.body.error : 'challenge failed (HTTP ' + res.status + ')');
           challenge = res.body;
         } catch (err) {
+          setLifecycleBadge('create-agent-lifecycle', 'failed', errText(err));
           say('Pairing challenge failed — ' + escapeHtml(errText(err)) + ' No agent created.');
           return;
         }
@@ -10933,6 +10985,7 @@
         try {
           signature = await signOwnerMessage(challenge.message);
         } catch (err) {
+          setLifecycleBadge('create-agent-lifecycle', 'failed', errText(err));
           say('Pairing signature cancelled or failed — ' + escapeHtml(errText(err)) + ' No agent created.');
           return;
         }
@@ -10945,7 +10998,9 @@
           if (res.status !== 200 || !res.body || !res.body.ok) throw new Error(res.body && res.body.error ? res.body.error : 'pair failed (HTTP ' + res.status + ')');
           // The pair response may carry a session secret — it is ignored
           // on purpose: the wallet-connect module owns the live session.
+          setLifecycleBadge('create-agent-lifecycle', 'paired');
         } catch (err) {
+          setLifecycleBadge('create-agent-lifecycle', 'failed', errText(err));
           say('Pairing failed — ' + escapeHtml(errText(err)) + ' No agent created.');
           return;
         }
@@ -10962,6 +11017,7 @@
         if (res.status !== 200 || !res.body || !res.body.ok) throw new Error(res.body && res.body.error ? res.body.error : 'provision challenge failed (HTTP ' + res.status + ')');
         pChallenge = res.body;
       } catch (err) {
+        setLifecycleBadge('create-agent-lifecycle', 'failed', errText(err));
         say('Provision challenge failed — ' + escapeHtml(errText(err)) + ' Agent paired but no wallet provisioned.');
         return;
       }
@@ -10969,6 +11025,7 @@
       try {
         pSignature = await signOwnerMessage(pChallenge.message);
       } catch (err) {
+        setLifecycleBadge('create-agent-lifecycle', 'failed', errText(err));
         say('Provision signature cancelled or failed — ' + escapeHtml(errText(err)) + ' Agent paired but no wallet provisioned.');
         return;
       }
@@ -10981,6 +11038,7 @@
         if (res.status !== 200 || !res.body || !res.body.ok) throw new Error(res.body && res.body.error ? res.body.error : 'provision failed (HTTP ' + res.status + ')');
         const w = res.body.wallet;
         if (res.body.created === true) {
+          setLifecycleBadge('create-agent-lifecycle', 'wallet_created');
           say('Agent #' + escapeHtml(String(agentId)) + ' created — wallet <code>' + escapeHtml(w.walletId) + '</code> provisioned (status: ' + escapeHtml(w.status) + ').' + (confirmedAccountAddress(w) ? '' : ' No confirmed on-chain account yet — credential deployment pending.'));
         } else if (res.body.created === false) {
           say('Agent #' + escapeHtml(String(agentId)) + ' already has a wallet — reusing existing wallet <code>' + escapeHtml(w.walletId) + '</code> (status: ' + escapeHtml(w.status) + '). No new wallet was created.' + (confirmedAccountAddress(w) ? '' : ' No confirmed on-chain account yet — credential deployment pending.'));
@@ -10989,6 +11047,7 @@
         }
         await loadAgentsPage();
       } catch (err) {
+        setLifecycleBadge('create-agent-lifecycle', 'failed', errText(err));
         say('Wallet provisioning failed — ' + escapeHtml(errText(err)));
       }
     }
