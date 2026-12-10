@@ -56,6 +56,16 @@ function setStatus(text) {
   statusEl.textContent = text;
 }
 
+// Estimated sponsor fee in CCD, computed server-side from live chain
+// exchange parameters and carried on summary.feeEstimateMicroCcd.
+// No live figure arrived -> Unavailable, never a guessed rate. The
+// cell is labelled an estimate; it is never the charged fee.
+function formatFeeEstimateCcd(summary) {
+  const raw = summary && typeof summary === 'object' ? summary.feeEstimateMicroCcd : null;
+  const n = Number(raw);
+  if (raw === null || raw === undefined || !Number.isFinite(n) || n < 0) return 'Unavailable — live fee data missing';
+  return '~' + (n / 1000000).toFixed(2) + ' CCD (estimate, live chain parameters)';
+}
 function showSummary(summary, requestId) {
   document.getElementById('f-sender').textContent = summary.sender;
   document.getElementById('f-recipient').textContent = summary.recipient;

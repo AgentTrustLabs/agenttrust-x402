@@ -40,7 +40,9 @@
  * Custody state (see `walletSigner.ts`): every `sign` request checks the
  * wallet's durable custody state AFTER the authorization and BEFORE the
  * signer is loaded — a suspended key is refused as `key_suspended`, a
- * revoked key as `key_revoked`, even with a valid authorization. Rotation
+ * revoked key as `key_revoked`, even with a valid authorization. When the
+ * vault is locked, the signer load throws and the request is rejected as
+ * `vault_locked` — the service never serves a signer from a locked vault. Rotation
  * is two-phase: `rotate_key` only BEGINS a rotation (the old key keeps
  * signing until `confirm_rotation` promotes the pending key); `cancel_rotation`
  * discards it. Revocation is terminal at this boundary and keeps the key
@@ -89,6 +91,7 @@ import { fileURLToPath } from 'node:url';
 import { AccountTransactionType, Transaction } from '@concordium/web-sdk';
 import { AccountTransactionV1 } from '@concordium/web-sdk/transactions';
 import { keyStoreErrorCode, type KeyCustodyState, type WalletKeyStore, type WalletSigner } from './walletSigner.js';
+import { vaultErrorCode } from './embeddedVault.js';
 
 export const AGENT_SIGNING_PROTOCOL_VERSION = 1;
 export const AGENT_SIGNING_MAX_MSG = 64 * 1024;
@@ -598,7 +601,14 @@ export function createAgentSigningService(opts: AgentSigningServiceOptions): Age
     try {
       result = runOperation(req);
     } catch (e) {
-      result = { protocolVersion: AGENT_SIGNING_PROTOCOL_VERSION, requestId: req.requestId, outcome: 'rejected', result: null, reason: 'signer_error', detail: (e as Error).message ?? 'operation failed' };
+      // A locked vault is an operator action (unlock it), not a signer
+      // failure: report it distinctly so the caller does not treat a
+      // locked vault as a broken signer or a missing key.
+      if (vaultErrorCode(e) === 'vault_locked') {
+        result = { protocolVersion: AGENT_SIGNING_PROTOCOL_VERSION, requestId: req.requestId, outcome: 'rejected', result: null, reason: 'vault_locked', detail: 'vault is locked — unlock it before signing' };
+      } else {
+        result = { protocolVersion: AGENT_SIGNING_PROTOCOL_VERSION, requestId: req.requestId, outcome: 'rejected', result: null, reason: 'signer_error', detail: (e as Error).message ?? 'operation failed' };
+      }
     }
     replay.set(req.requestId, { status: 'done', fingerprint, response: result });
     resolvePending(result);

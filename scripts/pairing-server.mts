@@ -8,9 +8,10 @@
  * old "read-only" claim no longer holds, and is not repeated here):
  *   - Agent-wallet keys for provisioned wallets live in the encrypted
  *     vault (`VaultKeyStore`, one AES-256-GCM file per wallet, 0600),
- *     unlocked explicitly by the operator at startup (passphrase from
- *     the environment or a hidden terminal prompt) or later via the
- *     loopback-only `POST /api/vault/unlock`. While locked, provisioning
+ *     unlocked explicitly by the operator — a hidden terminal prompt
+ *     at startup, or later via the loopback-only
+ *     `POST /api/vault/unlock`. The launcher never unlocks from the
+ *     environment, so a restart returns the vault to locked. While locked, provisioning
  *     and signing fail closed with `vault_locked` instead of silently
  *     behaving as if no key exists; the vault re-locks on shutdown and
  *     after the idle TTL. A key is NEVER used without an explicit user
@@ -81,13 +82,17 @@
  *   AGENTTRUST_VAULT_DIR         default <repo>/agent-vault — the encrypted
  *                                key vault root (0700). Never a shared or
  *                                world-readable directory.
- *   AGENTTRUST_VAULT_PASSPHRASE  unlock the vault at startup from this value.
- *                                Read once, then deleted from the environment
- *                                so it never survives in `process.env`. When
- *                                unset and stdin is a terminal, the operator
- *                                is prompted (hidden input); otherwise the
- *                                vault starts locked — unlock it later via
- *                                POST /api/vault/unlock (loopback only).
+ *   AGENTTRUST_VAULT_PASSPHRASE  NOT read by this launcher. The vault
+ *                                always starts locked: a passphrase in
+ *                                the environment is deleted unseen at
+ *                                startup and never unlocks anything.
+ *                                The operator unlocks after startup
+ *                                from the hidden terminal prompt (stdin
+ *                                is a terminal) or via POST
+ *                                /api/vault/unlock (loopback only).
+ *                                One-shot operator scripts (migration,
+ *                                rotation) still read it from their own
+ *                                environment.
  *   AGENTTRUST_VAULT_IDLE_TTL_SECONDS
  *                                default 900 — lock the vault after this many
  *                                seconds without any unlock, staging, sealing,
@@ -136,6 +141,8 @@ import { createPairingHandler } from '../src/pairing/server.js';
 import { A2ATaskStore } from '../src/a2a/taskStore.js';
 import { promptHidden } from '../src/pairing/ttyPrompt.js';
 import { GrpcAccountInfoProvider } from '../services/facilitator/src/grpcAccountInfoProvider.js';
+import { ConcordiumGRPCNodeClient } from '@concordium/web-sdk/nodejs';
+import { credentials } from '@grpc/grpc-js';
 import { AgentRegistryMcp } from '../src/registry/mcpClient.js';
 import { isLoopbackHost, isLoopbackPeerAddress } from '../services/facilitator/src/loopback.js';
 
@@ -176,9 +183,10 @@ const AGENT_WALLET_ORIGINS = (process.env.AGENTTRUST_AGENT_WALLET_ALLOWED_ORIGIN
 const STATIC_ROOT = new URL('../signing-site/', import.meta.url).pathname;
 
 // Encrypted vault root + idle lock. The passphrase itself is never
-// defaulted and never generated here: it arrives from the environment
-// (read once, then deleted) or from the operator's hidden terminal
-// prompt, or the vault starts locked.
+// defaulted and never generated here: it arrives from the operator's
+// hidden terminal prompt, or later via POST /api/vault/unlock — the
+// launcher never reads it from the environment, and the vault starts
+// locked.
 const VAULT_DIR = process.env.AGENTTRUST_VAULT_DIR ?? join(STATIC_ROOT, '..', 'agent-vault');
 const VAULT_IDLE_TTL_SECONDS = (() => {
   const raw = Number(process.env.AGENTTRUST_VAULT_IDLE_TTL_SECONDS ?? 900);
@@ -249,22 +257,25 @@ async function main(): Promise<void> {
   const session = new WalletSession();
   const walletStore = new WalletStore({ path: process.env.AGENTTRUST_WALLET_DB ?? join(STATIC_ROOT, '..', 'wallets.db') });
 
-  // Encrypted vault custody. The passphrase comes from the environment
-  // (read once, then deleted from it) or from the operator's hidden
-  // terminal prompt. Without either, the vault starts locked:
-  // provisioning and signing fail closed with `vault_locked` until the
-  // operator unlocks it via POST /api/vault/unlock. No passphrase is
-  // ever generated or stored here, and no live key is migrated.
+  // Encrypted vault custody. The vault ALWAYS starts locked: the
+  // launcher never unlocks it from the environment, so a restart
+  // returns it to locked even when it was unlocked before. The
+  // operator unlocks it after startup — the hidden terminal prompt
+  // below (only when stdin is a terminal; under systemd there is
+  // none and the vault stays locked) or later via the loopback-only
+  // POST /api/vault/unlock. While locked, provisioning and signing
+  // fail closed with `vault_locked`. No passphrase is ever generated
+  // or stored here, and no live key is migrated. A passphrase left in
+  // the environment is deleted unseen: it is never read, never used
+  // to unlock, and never survives in `process.env`.
   const vault = new VaultKeyStore(VAULT_DIR);
+  if ('AGENTTRUST_VAULT_PASSPHRASE' in process.env) {
+    delete process.env.AGENTTRUST_VAULT_PASSPHRASE;
+    console.log('  vault: passphrase from the environment is ignored at startup — the vault starts locked');
+  }
   {
-    const envPassphrase = process.env.AGENTTRUST_VAULT_PASSPHRASE;
-    if (envPassphrase !== undefined) {
-      delete process.env.AGENTTRUST_VAULT_PASSPHRASE;
-      if (envPassphrase.length > 0) vault.unlock(envPassphrase);
-    } else {
-      const prompted = await promptHidden('Vault passphrase (empty starts locked): ');
-      if (prompted !== null && prompted.length > 0) vault.unlock(prompted);
-    }
+    const prompted = await promptHidden('Vault passphrase (empty starts locked): ');
+    if (prompted !== null && prompted.length > 0) vault.unlock(prompted);
   }
   // Idle lock: an unattended unlocked vault does not stay unlocked.
   // Checked every 60 s; a non-positive TTL disables the idle lock
@@ -390,6 +401,14 @@ async function main(): Promise<void> {
   const accountProvider = new GrpcAccountInfoProvider({ host: NODE_HOST, port: NODE_PORT, network: NETWORK });
   await accountProvider.verifyNode();
 
+  // Live chain parameters for the approval-page fee estimate
+  // (euroPerEnergy x microGTUPerEuro). Read-only; a failed read makes
+  // the estimate unavailable, never a guessed rate.
+  const chainParametersClient = new ConcordiumGRPCNodeClient(
+    NODE_HOST, NODE_PORT,
+    NODE_HOST_RAW.startsWith('http://') ? credentials.createInsecure() : credentials.createSsl(),
+  );
+
   const registry = new AgentRegistryMcp(REGISTRY_URL, NETWORK === TESTNET.caip2 ? 'testnet' : 'mainnet');
   const verifyAgentIdentity = createAgentIdentityVerifier({
     discoverAgent: async (_network, tokenId) => {
@@ -405,6 +424,7 @@ async function main(): Promise<void> {
       sessions: stores.sessions,
       config: { network: NETWORK, defaultAgentId: DEFAULT_AGENT_ID, host: HOST, port: PORT, genesisHash: TESTNET_GENESIS_HASH, ownerPrimaryAccount: (process.env.AGENTTRUST_OWNER_PRIMARY_ACCOUNT ?? '').trim() || OWNER_PRIMARY_WALLET },
       getAccountInfo: (address) => accountProvider.getAccountInfo(address, NETWORK),
+      getChainParameters: () => chainParametersClient.getBlockChainParameters(),
       verifyAgentIdentity,
       permissions,
       a2aTasks,

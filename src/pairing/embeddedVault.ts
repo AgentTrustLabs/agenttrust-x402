@@ -92,6 +92,7 @@ export interface VaultFile {
 export const VAULT_ERROR_CODES = [
   'vault_locked',
   'vault_decrypt_failed',
+  'vault_empty_passphrase',
   'vault_no_staged_key',
   'vault_no_staged_rotation_key',
   'vault_migration_requires_confirmation',
@@ -163,6 +164,9 @@ export function sealVaultEntry(args: {
 }): VaultFile {
   if (args.privateKeySeed.length !== 32) {
     throw vaultError('vault_migration_refused', 'seed must be 32 bytes');
+  }
+  if (args.passphrase.length === 0) {
+    throw vaultError('vault_migration_refused', 'passphrase must not be empty');
   }
   checkPublicKeyHex(args.publicKeyHex);
   const derivedPub = ed25519PublicKeyHexFromSeed(args.privateKeySeed);
@@ -323,11 +327,17 @@ export function migratePlaintextKeyFile(args: {
 
 // ─── signer ────────────────────────────────────────────────────────────────
 
-function makeVaultSigner(walletId: string, publicKeyHex: string, seed: Buffer): WalletSigner {
+function makeVaultSigner(walletId: string, publicKeyHex: string, seed: Buffer, isLive?: () => boolean): WalletSigner {
   return {
     walletId,
     publicKeyHex,
     signDigest(digest: Uint8Array): { 0: { 0: string } } {
+      // A signer whose seed was wiped (lock, removal, rotation
+      // confirmation) refuses instead of signing with the zeroed seed
+      // bytes it still references.
+      if (isLive !== undefined && !isLive()) {
+        throw vaultError('vault_locked', 'vault is locked — unlock it before use');
+      }
       const sig = edSign(null, Buffer.from(digest), {
         key: ed25519Pkcs8DerFromSeed(seed), format: 'der', type: 'pkcs8',
       });
@@ -360,6 +370,10 @@ function pubPrefix(publicKeyHex: string): string {
  *      nobody derived on purpose.
  *   4. `load(walletId)` — decrypt and return a signer while unlocked.
  *   5. `lock()` — wipe the passphrase and every decrypted seed.
+ *      Signers loaded before the lock stop signing at once: their
+ *      liveness guard fails once they leave the cache, so a retained
+ *      signer refuses with `vault_locked` instead of signing with
+ *      wiped seed bytes.
  *   6. `lockIfIdle(ttlSeconds)` — lock after `ttlSeconds` without any
  *      unlock, staging, sealing, or signing use; the launcher sweeps
  *      this on a timer so an unattended unlocked vault does not stay
@@ -391,14 +405,69 @@ export class VaultKeyStore implements WalletKeyStore {
 
   /** Hold the unlock passphrase in memory. Overwrites any previous one. */
   unlock(passphrase: string | Uint8Array): void {
-    this.lock();
-    this.passphrase = Buffer.from(
+    const candidate = Buffer.from(
       typeof passphrase === 'string' ? Buffer.from(passphrase, 'utf8') : passphrase,
     );
+    // An empty passphrase is refused outright: no caller passes one
+    // (the launcher, the unlock route, provisioning, migration, and
+    // rotation all require a non-empty passphrase first), and sealing
+    // under an empty passphrase is already refused, so an empty unlock
+    // could only leave the store unlocked under a passphrase that can
+    // never seal anything.
+    if (candidate.length === 0) {
+      wipeBytes(candidate);
+      throw vaultError('vault_empty_passphrase', 'passphrase must not be empty');
+    }
+    // Validate before replacing anything: when sealed vault files exist,
+    // the passphrase must open at least one of them, or the call refuses
+    // without touching the current state. A wrong passphrase never
+    // replaces a good one and never wipes staged keys or loaded signers.
+    // With no sealed file yet there is nothing to check against, so any
+    // non-empty passphrase is accepted — provisioning seals the first
+    // file with it.
+    try {
+      if (!this.passphraseOpensAnyVaultFile(candidate)) {
+        throw vaultError('vault_decrypt_failed', 'passphrase does not open any sealed vault file');
+      }
+    } catch (e) {
+      wipeBytes(candidate);
+      throw e;
+    }
+    this.lock();
+    this.passphrase = candidate;
     this.touchActivity();
   }
 
-  /** Wipe the passphrase, staged keys, and every decrypted seed. */
+  /**
+   * True when the passphrase opens at least one sealed vault file, or
+   * when no sealed vault file exists yet. A file that cannot be read or
+   * opened is skipped, not fatal: one damaged file must not lock the
+   * operator out while another file still opens. Only active vault
+   * files (`*.vault.json`) are checked; pending, retired, and state
+   * files are skipped.
+   */
+  private passphraseOpensAnyVaultFile(passphrase: Uint8Array): boolean {
+    let names: string[];
+    try {
+      names = readdirSync(this.root).filter((name) => /\.vault\.json$/.test(name));
+    } catch {
+      return true;
+    }
+    if (names.length === 0) return true;
+    for (const name of names) {
+      try {
+        const file = parseVaultFile(readFileSync(join(this.root, name), 'utf8'));
+        const opened = openVaultEntry(file, passphrase);
+        wipeBytes(opened.privateKeySeed);
+        return true;
+      } catch {
+        /* this file does not open with the passphrase; try the next one */
+      }
+    }
+    return false;
+  }
+
+  /** Wipe the passphrase, staged keys, and every decrypted seed. Loaded signers stop signing at once (their liveness guard fails once they leave the cache). */
   lock(): void {
     this.lastActivitySec = null;
     if (this.passphrase) {
@@ -658,7 +727,13 @@ export class VaultKeyStore implements WalletKeyStore {
     } catch {
       return null;
     }
-    const signer = makeVaultSigner(walletId, opened.publicKeyHex, opened.privateKeySeed);
+    // Liveness guard: the signer stops signing the moment it is no
+    // longer this store's cached signer for the wallet. `lock()` clears
+    // the cache, `remove()` drops the entry, and `confirmRotation()`
+    // replaces it — so a signer handed out before a lock refuses
+    // afterwards instead of signing with wiped seed bytes.
+    let signer: WalletSigner;
+    signer = makeVaultSigner(walletId, opened.publicKeyHex, opened.privateKeySeed, () => this.unlockedSigners.get(walletId)?.signer === signer);
     this.unlockedSigners.set(walletId, { signer, seed: opened.privateKeySeed });
     this.touchActivity();
     return signer;
