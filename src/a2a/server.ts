@@ -400,7 +400,7 @@ export class A2AServer {
   private readonly cardEtag: string;
   /** Bearer token gating the task surfaces (null = no gate; loopback-only boundary). */
   private readonly taskToken: string | null;
-  private readonly credentialVerifier: NonNullable<A2AServerOptions[credentialVerifier]> | null;
+  private readonly credentialVerifier: NonNullable<A2AServerOptions['credentialVerifier']> | null;
   /**
    * Per-task promise chains serializing payment submissions for one task
    * inside this process: a second submission waits for the first to
