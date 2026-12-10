@@ -1,0 +1,62 @@
+# Operator browser E2E procedure (real Concordium Browser Wallet)
+
+This procedure proves the owner authorization flow in a real browser with the
+real Concordium Browser Wallet extension. It is the only valid way to claim
+"Browser E2E PASS". The automated mock-extension test
+(`test/browser-extension-mock.test.mts`) covers the UI state machine only and
+must never be reported as real-extension evidence.
+
+## Environment required
+
+- A browser (desktop Chrome/Brave/Firefox or the wallet-supported browser)
+  with the official Concordium Browser Wallet extension installed.
+- The extension unlocked, with the owner account (Agent #1004 owner) selected
+  on Concordium Testnet.
+- Network access to the staging site. The staging site is loopback-only on
+  the VPS; from the operator laptop use an SSH tunnel:
+
+      ssh -i <key> -L 8877:127.0.0.1:8877 <user>@<vps>
+      # then open http://127.0.0.1:8877/app.html locally
+
+## Steps
+
+1. Open the app. Confirm the landing page and app shell load with no console
+   errors about a missing wallet helper (the page must show the honest
+   "no wallet" state until you connect, never a fake connected state).
+2. Click **Connect Wallet** in the header.
+3. In the extension popup, approve the connection for the Testnet owner
+   account. Confirm the site shows that exact account (full address) and
+   Agent 1004 after connection.
+4. If a re-authentication confirmation appears, read the registered signer
+   and challenge expiry on the page, then click **Confirm** on the page and
+   approve the signature request in the extension.
+5. Confirm the wallet status reaches a validated session state. Confirm the
+   header shows the owner account — the owner is the authorization identity,
+   never the payment sender.
+6. Open Agents. Confirm Agent #1004 is listed from live API data, and that
+   the Agent Wallet sender shown (32Vs...) is distinct from the owner.
+7. Open the A2A page. Confirm commerce receipts and the preflight panel load
+   from the API (live fields; anything unavailable must say so honestly).
+   Confirm nothing is labelled SETTLED without transaction + block evidence.
+8. Run the commerce preflight panel with the recipient account and a small
+   amount. Confirm fee, sender debit, sponsor fee, blockers and policy state
+   are shown as a plan (unsigned), never as a sent payment.
+9. Click Disconnect. Confirm the local session clears.
+10. Reconnect (extension still connected) and confirm a fresh session is
+    established through the same challenge flow.
+11. Switch the selected account in the extension to a different account.
+    Confirm the site does not silently keep trusting the old session for the
+    new account (session clears or re-verifies, per the wallet state machine).
+
+## What must never happen
+
+- The site must never ask for a private key, seed phrase, or passphrase.
+- The browser must never call a payment/send API during this procedure.
+- No transaction is signed or broadcast by this procedure. Owner connection
+  and identity proof are the only wallet interactions allowed.
+
+## Recording evidence
+
+Record: browser + extension version, date/time, each step's observed result
+(screenshot or status text), and any deviation. Report this procedure
+separately from the mock-extension automated test.
