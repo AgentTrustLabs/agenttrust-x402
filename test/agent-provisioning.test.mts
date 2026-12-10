@@ -28,7 +28,14 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { WalletStore, type WalletRecord } from '../src/pairing/walletStore.js';
-import { ProvisioningStore, deriveProvisioningState } from '../src/pairing/agentProvisioning.js';
+import {
+  ProvisioningStore,
+  confirmStep1Attempt,
+  deriveProvisioningState,
+  prepareStep1Attempt,
+  submitStep1Attempt,
+} from '../src/pairing/agentProvisioning.js';
+import { AccountAddress, TransactionExpiry } from '@concordium/web-sdk';
 import { WalletSession } from '../src/pairing/walletSession.js';
 import { SessionManager } from '../src/pairing/sessions.js';
 import { createPairingHandler } from '../src/pairing/server.js';
@@ -358,6 +365,207 @@ test('07. list never serves the stored balance: no balanceMicroCcd key', async (
     }
     walletStore.close();
     provisioning.close();
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// ─── prepare / submit / confirm with a stubbed build + fake chain ──────────
+
+/** Shape-valid (not proof-valid) identity + crypto params for the stubbed build. */
+const fakeIdentity = {
+  identityProvider: { ipInfo: { ipIdentity: 0 }, arsInfos: {} },
+  identityObject: {},
+  prfKey: '11'.repeat(32),
+  idCredSecret: '22'.repeat(32),
+  randomness: '33'.repeat(32),
+};
+const fakeCryptoParams = {
+  onChainCommitmentKey: 'aa',
+  bulletproofGenerators: 'bb',
+  genesisString: 'Concordium Testnet Version 5',
+};
+
+/** Build deps that never touch WASM: a fabricated payload, zero digest, fixed address. */
+const stubBuildDeps = {
+  createPayload: () => ({
+    expiry: TransactionExpiry.fromEpochSeconds(NOW_SEC + 3600),
+    unsignedCdi: { credId: 'ab'.repeat(48) },
+    randomness: {},
+  }),
+  signDigest: () => new Uint8Array(32),
+  deriveAddress: () => AccountAddress.fromBase58(SENDER),
+} as never;
+
+function prepareArgs(over: Record<string, unknown> = {}) {
+  return {
+    walletId: walletRecord().walletId,
+    agentId: '1004',
+    ownerWalletAddress: OWNER,
+    network: CAIP2,
+    buildInput: {
+      identity: fakeIdentity,
+      cryptographicParameters: fakeCryptoParams,
+      agentPublicKeyHex: AGENT_KEY,
+      recoveryPublicKeyHex: RECOVERY_KEY,
+      credentialIndex: 3,
+      expiryEpochSeconds: NOW_SEC + 3600,
+      network: CAIP2,
+      genesisHash: GENESIS,
+      now: () => NOW_SEC * 1000,
+    },
+    buildDeps: stubBuildDeps,
+    now: () => NOW_SEC * 1000,
+    ...over,
+  } as Parameters<typeof prepareStep1Attempt>[1];
+}
+
+/** Fake chain client: finalised account creation at the expected address. */
+function fakeChain(outcome: Record<string, unknown>) {
+  return {
+    getBlockItemStatus: async () => outcome,
+    getAccountInfo: async () => ({ accountAddress: SENDER }),
+  } as never;
+}
+
+test('08. prepare → submit → confirm (fake chain): address becomes real only at confirmed', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'prov-confirm-'));
+  try {
+    const store = new ProvisioningStore({ path: join(dir, 'provisioning.db') });
+    const prepared = prepareStep1Attempt(store, prepareArgs());
+    ok(prepared.ok, 'prepare ok');
+    if (!prepared.ok) return;
+    eq(prepared.reused, false, 'first prepare is fresh');
+    eq(prepared.build.expectedAccountAddress, SENDER, 'build expects the sender address');
+    eq(prepared.build.transactionFeeMicroCcd, 0n, 'step-1 fee is exactly zero');
+    const derivedPrepared = deriveProvisioningState({ accountAddress: null, deploymentStatus: 'not_deployed' }, store.getActiveAttempt(prepared.attempt.walletId));
+    eq(derivedPrepared.accountAddress, null, 'prepared address is NOT real');
+    const submitted = submitStep1Attempt(store, prepared.attempt.attemptId, 'ff'.repeat(32));
+    ok(submitted.ok, 'submit ok');
+    if (!submitted.ok) return;
+    eq(store.getAttempt(prepared.attempt.attemptId)!.state, 'submitted', 'state submitted');
+    const outcome = await confirmStep1Attempt(fakeChain({
+      status: 'finalized',
+      outcome: { blockHash: 'ee'.repeat(32), summary: { type: 'accountCreation', address: SENDER } },
+    }), store.getAttempt(prepared.attempt.attemptId)!);
+    eq(outcome.outcome, 'confirmed', 'chain confirms');
+    store.transition(prepared.attempt.attemptId, 'confirmed', { detail: outcome.detail });
+    const derivedConfirmed = deriveProvisioningState({ accountAddress: SENDER, deploymentStatus: 'step1_deployed' }, store.getActiveAttempt(prepared.attempt.walletId));
+    eq(derivedConfirmed.state, 'confirmed', 'confirmed state');
+    eq(derivedConfirmed.accountAddress, SENDER, 'confirmed address IS real');
+    store.close();
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('09. prepare is idempotent: same inputs reuse, different index supersedes', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'prov-idem-'));
+  try {
+    const store = new ProvisioningStore({ path: join(dir, 'provisioning.db') });
+    const first = prepareStep1Attempt(store, prepareArgs());
+    ok(first.ok, 'first prepare ok');
+    if (!first.ok) return;
+    const second = prepareStep1Attempt(store, prepareArgs());
+    ok(second.ok, 'second prepare ok');
+    if (!second.ok) return;
+    eq(second.reused, true, 'second prepare reuses');
+    eq(second.attempt.attemptId, first.attempt.attemptId, 'same attempt id');
+    const third = prepareStep1Attempt(store, prepareArgs({
+      buildInput: { ...prepareArgs().buildInput, credentialIndex: 5 },
+    }));
+    ok(third.ok, 'different index prepares');
+    if (!third.ok) return;
+    eq(third.reused, false, 'different index is fresh');
+    eq(store.getAttempt(first.attempt.attemptId)!.state, 'failed', 'old attempt superseded');
+    eq(store.getAttempt(first.attempt.attemptId)!.failureReason, 'prepared_superseded', 'supersede reason recorded');
+    store.close();
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('10. transitions refuse invalid jumps: prepared cannot skip submitted', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'prov-trans-'));
+  try {
+    const store = new ProvisioningStore({ path: join(dir, 'provisioning.db') });
+    const prepared = prepareStep1Attempt(store, prepareArgs());
+    ok(prepared.ok, 'prepare ok');
+    if (!prepared.ok) return;
+    let threw = false;
+    try {
+      store.transition(prepared.attempt.attemptId, 'confirmed', { detail: 'skip' });
+    } catch {
+      threw = true;
+    }
+    ok(threw, 'prepared -> confirmed throws');
+    eq(store.getAttempt(prepared.attempt.attemptId)!.state, 'prepared', 'state unchanged after refused jump');
+    store.transition(prepared.attempt.attemptId, 'submitted', { txHash: 'ff'.repeat(32) });
+    threw = false;
+    try {
+      store.transition(prepared.attempt.attemptId, 'prepared', { detail: 'back' });
+    } catch {
+      threw = true;
+    }
+    ok(threw, 'submitted -> prepared throws');
+    store.transition(prepared.attempt.attemptId, 'confirmed', { detail: 'ok' });
+    eq(store.getAttempt(prepared.attempt.attemptId)!.state, 'confirmed', 'submitted -> confirmed ok');
+    store.close();
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('11. used numbers: prepared reserves the pair; superseded frees it, submit-failed keeps it', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'prov-used-'));
+  try {
+    const store = new ProvisioningStore({ path: join(dir, 'provisioning.db') });
+    const first = prepareStep1Attempt(store, prepareArgs());
+    ok(first.ok, 'prepare ok');
+    if (!first.ok) return;
+    eq(JSON.stringify(store.usedIdentityNumbers(OWNER, CAIP2)), JSON.stringify([3, 4]), 'prepared reserves 3+4');
+    // A second prepare with a different index supersedes the first.
+    const second = prepareStep1Attempt(store, prepareArgs({
+      buildInput: { ...prepareArgs().buildInput, credentialIndex: 5 },
+    }));
+    ok(second.ok, 'second prepare ok');
+    eq(JSON.stringify(store.usedIdentityNumbers(OWNER, CAIP2)), JSON.stringify([5, 6]), 'superseded attempt frees 3+4');
+    store.transition(second.attempt.attemptId, 'submitted', { txHash: 'ff'.repeat(32) });
+    store.transition(second.attempt.attemptId, 'failed', { reason: 'submission_failed', detail: 'node may have received it' });
+    eq(JSON.stringify(store.usedIdentityNumbers(OWNER, CAIP2)), JSON.stringify([5, 6]), 'submit-failed keeps 5+6 reserved');
+    store.close();
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('12. confirm outcomes: rejected → failed, received → pending, wrong address → failed, unknown summary → unknown', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'prov-outcomes-'));
+  try {
+    const store = new ProvisioningStore({ path: join(dir, 'provisioning.db') });
+    const prepared = prepareStep1Attempt(store, prepareArgs());
+    ok(prepared.ok, 'prepare ok');
+    if (!prepared.ok) return;
+    submitStep1Attempt(store, prepared.attempt.attemptId, 'ff'.repeat(32));
+    const attempt = () => store.getAttempt(prepared.attempt.attemptId)!;
+    const rejected = await confirmStep1Attempt(fakeChain({
+      status: 'finalized',
+      outcome: { blockHash: 'ee'.repeat(32), summary: { type: 'accountTransaction', transactionType: 'failed', rejectReason: { reason: 'x' } } },
+    }), attempt());
+    eq(rejected.outcome, 'failed', 'rejected tx fails');
+    const received = await confirmStep1Attempt(fakeChain({ status: 'received' }), attempt());
+    eq(received.outcome, 'pending', 'received is pending');
+    const wrongAddress = await confirmStep1Attempt(fakeChain({
+      status: 'finalized',
+      outcome: { blockHash: 'ee'.repeat(32), summary: { type: 'accountCreation', address: OWNER } },
+    }), attempt());
+    eq(wrongAddress.outcome, 'failed', 'wrong address fails');
+    const unknownSummary = await confirmStep1Attempt(fakeChain({
+      status: 'finalized',
+      outcome: { blockHash: 'ee'.repeat(32), summary: { type: 'somethingNew' } },
+    }), attempt());
+    eq(unknownSummary.outcome, 'unknown', 'unrecognized summary is unknown, never a false failure');
+    store.close();
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
