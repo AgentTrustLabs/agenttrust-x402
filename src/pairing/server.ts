@@ -128,6 +128,18 @@ export interface PairingServerDeps {
     | { ok: true; rawText: string }
     | { ok: false; reason: string }
   >;
+  /**
+   * External agent discovery (read-only). Optional; when absent,
+   * GET /api/discovery/agents fails closed with
+   * `discovery_unavailable`. The discovery module itself is out of
+   * scope here; this field only types the shape the route consumes.
+   */
+  externalDiscovery?: {
+    search: (args: { q: string; limit?: number; cursor?: string }) => Promise<
+      | { ok: true; [key: string]: unknown }
+      | { ok: false; error: string; reason?: string }
+    >;
+  };
   /** Permission manager. Optional; when absent, permission routes fail closed. */
   permissions?: import('./permissions.js').PermissionManager;
   /**
