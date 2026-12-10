@@ -74,6 +74,12 @@ export interface PairingServerDeps {
    * Throwing is a node/RPC failure and is reported as such.
    */
   getAccountInfo: (address: string) => Promise<AccountInfo | null>;
+  /**
+   * Live chain parameters (euroPerEnergy / microGTUPerEuro) for the
+   * approval-page fee estimate. Optional; when absent or failing, the
+   * estimate is null/unavailable — never a hardcoded fallback rate.
+   */
+  getChainParameters?: () => Promise<unknown>;
   /** CIS-8004 identity + Agent Card verification. */
   verifyAgentIdentity: (agentId: string, network: string) => Promise<AgentIdentityVerification>;
   /** Permission manager. Optional; when absent, permission routes fail closed. */
@@ -82,6 +88,13 @@ export interface PairingServerDeps {
   walletManager?: import('./agenticWallet.js').AgenticWalletManager;
   /** Skills layer. Optional; when absent, skills routes fail closed. */
   skills?: WalletSkills;
+  /**
+   * Unified policy engine. Optional; when absent, the preflight reports
+   * no policy boundary. Typed unknown here because policyEngine.ts is
+   * not in this tree yet — the handler only presence-checks it; the
+   * real PolicyEngine type arrives with the policy work.
+   */
+  policy?: unknown;
   /** x402 provider + agent-wallet client. Optional. */
   x402?: {
     provider: import('../x402/provider.js').X402Provider;
@@ -328,6 +341,13 @@ function createApiHandler(deps: PairingServerDeps) {
           : {}),
       })
     : null;
+
+  // JSON responder for the commerce routes, mirroring the alias the
+  // runtime routes define in the source tree (those routes are not in
+  // this tree yet). It is exactly the module-level json helper.
+  const runtimeJson = (res: ServerResponse, status: number, body: Record<string, unknown>): void => {
+    json(res, status, body);
+  };
 
   /**
    * Resolve the bearer session for this request, or null when there is
