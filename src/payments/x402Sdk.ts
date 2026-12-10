@@ -49,6 +49,15 @@ export interface HttpFacilitatorOptions {
    * settlements still proceed, but unattributed.
    */
   attributionToken?: string;
+  /**
+   * Settle bearer token (plaintext, supplied by the caller from explicit
+   * server-side config). Sent as `Authorization: Bearer <token>` ONLY on
+   * POST /verify and POST /settle — the two routes a real facilitator gates.
+   * Never sent to /supported or the read endpoints, and never logged (error
+   * messages name only the path and HTTP status). Absent => calls proceed
+   * without it and a token-gated facilitator answers 401/403 (fail-closed).
+   */
+  settleToken?: string;
 }
 
 export function createHttpFacilitator(opts: HttpFacilitatorOptions): ConsumerFacilitator {
@@ -59,6 +68,8 @@ export function createHttpFacilitator(opts: HttpFacilitatorOptions): ConsumerFac
   // Captured here: the settle method's own `opts` parameter shadows the
   // outer options, so the token must be read before the object is built.
   const attributionToken = opts.attributionToken;
+  const settleToken = opts.settleToken;
+  const settleHeaders = settleToken ? { Authorization: `Bearer ${settleToken}` } : undefined;
 
   const post = async <T>(path: string, body: unknown, extraHeaders?: Record<string, string>): Promise<T> => {
     const ac = new AbortController();
@@ -80,11 +91,15 @@ export function createHttpFacilitator(opts: HttpFacilitatorOptions): ConsumerFac
 
   return {
     async verify(paymentPayload, requirements) {
-      return post('/verify', {
-        x402Version: 2,
-        paymentPayload,
-        paymentRequirements: requirements,
-      });
+      return post(
+        '/verify',
+        {
+          x402Version: 2,
+          paymentPayload,
+          paymentRequirements: requirements,
+        },
+        settleHeaders,
+      );
     },
     async settle(paymentPayload, requirements, opts?) {
       // Attribution rides as top-level `agentId` / `walletId` fields on the
@@ -96,10 +111,14 @@ export function createHttpFacilitator(opts: HttpFacilitatorOptions): ConsumerFac
       // ONLY when attribution is actually being submitted. Without a token
       // (or without attribution) the settle proceeds exactly as before —
       // the facilitator strips untrusted attribution and settles normally.
-      const attributionHeaders =
-        opts?.attribution && attributionToken
+      // The settle bearer (when configured) is merged underneath so an
+      // attribution header never replaces the gate credential.
+      const attributionHeaders = {
+        ...(settleHeaders ?? {}),
+        ...(opts?.attribution && attributionToken
           ? { Authorization: `Bearer ${attributionToken}` }
-          : undefined;
+          : {}),
+      };
       return post(
         '/settle',
         {

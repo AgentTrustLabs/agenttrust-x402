@@ -249,6 +249,9 @@ async function main(): Promise<void> {
   // the operator token.
   const facilitatorAttributionToken =
     args['attribution-token'] ?? process.env.AGENTTRUST_ATTRIBUTION_TOKEN ?? process.env.AGENTTRUST_FACILITATOR_ATTRIBUTION_TOKEN;
+  // The settle bearer gates the facilitator's POST /verify and /settle. It is
+  // forwarded only to those two routes by the HTTP client and never logged.
+  const facilitatorSettleToken = (process.env.AGENTTRUST_FACILITATOR_SETTLE_TOKEN ?? '').trim() || undefined;
   const {
     config: { environment: facilitatorEnv, url: facilitatorUrl },
     facilitator,
@@ -259,9 +262,25 @@ async function main(): Promise<void> {
       facilitatorUrl: args['facilitator-url'] ?? process.env.AGENTTRUST_FACILITATOR_URL,
     },
     undefined,
-    { ...(facilitatorAttributionToken ? { attributionToken: facilitatorAttributionToken } : {}) },
+    { ...(facilitatorAttributionToken ? { attributionToken: facilitatorAttributionToken } : {}), ...(facilitatorSettleToken ? { settleToken: facilitatorSettleToken } : {}) },
   );
   console.log(`a2a server: facilitator environment=${facilitatorEnv ?? 'undeclared'} url=${facilitatorUrl}`);
+  // A configured settle bearer must be ACCEPTED before serving: /supported is
+  // unauthenticated, so only POST /verify proves it. A rejected token stops
+  // startup instead of failing the first paid task. The token is never logged.
+  if (facilitatorAttributionToken === undefined && process.env.AGENTTRUST_FACILITATOR_SETTLE_TOKEN) {
+    const { verifySettleTokenAccepted } = await import('../src/x402/settleToken.js');
+    const tokenCheck = await verifySettleTokenAccepted({
+      url: facilitatorUrl,
+      token: process.env.AGENTTRUST_FACILITATOR_SETTLE_TOKEN,
+      timeoutMs: 10_000,
+    });
+    if (!tokenCheck.ok) {
+      console.error(`a2a server: FATAL ${tokenCheck.reason}`);
+      process.exit(1);
+    }
+    console.log(`a2a server: facilitator settle token ${tokenCheck.reason}`);
+  }
   const nodeHostRaw = process.env.AGENTTRUST_NODE_HOST ?? TESTNET.grpcHost;
   // `TESTNET.grpcHost` carries a scheme for URL display; the gRPC client wants a bare host.
   const nodeHost = nodeHostRaw.replace(/^https?:\/\//, '');

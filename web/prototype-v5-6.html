@@ -4901,6 +4901,19 @@
           </div>
           <p id="a2a-tasks-status" role="status" aria-live="polite" style="font-size:12.5px;color:var(--text-secondary);">Loading tasks…</p>
           <div class="tx-table-wrap" id="a2a-tasks-list"></div>
+          <h4 style="margin:22px 0 8px;">Commerce receipts</h4>
+          <p style="font-size:12px;color:var(--text-secondary);">Settled evidence only · chain-verified · from live task records.</p>
+          <div class="tx-table-wrap"><table class="tx-table">
+            <thead><tr><th>Task</th><th>Skill</th><th>Provider</th><th>Caller</th><th>Amount µCCD</th><th>Tx</th><th>Sender</th><th>Network</th><th>Payment</th><th>Task state</th></tr></thead>
+            <tbody id="commerce-receipts-body"><tr><td colspan="10" style="color:var(--text-secondary);">Loading receipts…</td></tr></tbody>
+          </table></div>
+          <h4 style="margin:22px 0 8px;">Commerce preflight (plan only — tidak menandatangani)</h4>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+            <input id="commerce-preflight-recipient" type="text" placeholder="Recipient account" style="min-width:280px;" />
+            <input id="commerce-preflight-amount" type="text" inputmode="numeric" placeholder="Amount µCCD" style="width:140px;" />
+            <button class="btn btn-ghost" id="commerce-preflight-btn" type="button">Run preflight</button>
+          </div>
+          <div id="commerce-preflight-result" style="margin-top:10px;">No preflight yet.</div>
         </div>
 
         <!-- Task detail (selected from the history or after a submission). -->
@@ -5745,6 +5758,7 @@
       parsePaymentRequiredFromTask, parseReceiptsFromTask,
       taskArtifacts, taskState, taskIsTerminal, skillPaidState,
     } from './a2a-client.mjs';
+    import { receiptRow, preflightPanel } from './commerce-view.mjs';
 
     /* Centralized API service configuration + routing (web/api-routing.mjs).
        The website talks to three services — pairing (control plane),
@@ -9418,6 +9432,38 @@
       if (note) note.textContent = '';
     }
 
+    async function loadCommerceReceipts() {
+      const bodyEl = document.getElementById('commerce-receipts-body');
+      if (!bodyEl) return;
+      try {
+        const { status, body } = await walletApiJson('/api/commerce/receipts');
+        if (status !== 200) { bodyEl.innerHTML = '<tr><td colspan="10" style="color:var(--text-secondary);">Receipts unavailable (' + status + (body && body.error ? ': ' + body.error : '') + ').</td></tr>'; return; }
+        const receipts = body && Array.isArray(body.receipts) ? body.receipts : [];
+        bodyEl.innerHTML = receipts.length
+          ? receipts.map(receiptRow).join('')
+          : '<tr><td colspan="10" style="color:var(--text-secondary);">No commerce activity yet.</td></tr>';
+      } catch (e) {
+        bodyEl.innerHTML = '<tr><td colspan="10" style="color:var(--text-secondary);">Receipts unavailable.</td></tr>';
+      }
+    }
+
+    async function runCommercePreflight() {
+      const out = document.getElementById('commerce-preflight-result');
+      const recipient = document.getElementById('commerce-preflight-recipient')?.value?.trim() ?? '';
+      const amount = document.getElementById('commerce-preflight-amount')?.value?.trim() ?? '';
+      if (!recipient || !amount) { if (out) out.textContent = 'Recipient and amount are required.'; return; }
+      try {
+        const { status, body } = await walletApiJson('/api/commerce/preflight', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ recipient, amountMicroCcd: amount }),
+        });
+        if (out) out.innerHTML = body && body.plan ? preflightPanel(body.plan, body) : 'Preflight gagal (' + status + ').';
+      } catch (e) {
+        if (out) out.textContent = 'Preflight gagal.';
+      }
+    }
+
     async function loadA2APage(subParam) {
       stopA2APolling();
       // The A2A backend exists, but this website build may have no
@@ -9525,6 +9571,8 @@
     }
 
     async function loadA2ATasks() {
+      // Commerce receipts (live evidence; the table above remains the task list).
+      loadCommerceReceipts();
       const statusEl = document.getElementById('a2a-tasks-status');
       const listEl = document.getElementById('a2a-tasks-list');
       if (!statusEl || !listEl) return;
@@ -10041,6 +10089,7 @@
     /* A2A page — submit + refresh buttons (#/a2a). */
     document.getElementById('a2a-submit-btn').addEventListener('click', submitA2ATask);
     document.getElementById('a2a-refresh-btn').addEventListener('click', () => loadA2APage(null));
+    document.getElementById('commerce-preflight-btn')?.addEventListener('click', () => runCommercePreflight());
     document.getElementById('open-connect-agent-btn').addEventListener('click', () => {
       const input = document.getElementById('create-agent-id-input');
       if (input) { input.scrollIntoView({ behavior: 'smooth', block: 'center' }); input.focus(); }

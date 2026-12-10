@@ -25,6 +25,7 @@ import { AccountAddress } from '@concordium/web-sdk';
 import { PairingStore, verifyOwnership, type AgentIdentityVerification } from './pairing.js';
 import type { SessionManager, SessionRecord } from './sessions.js';
 import { createWalletChallenge } from './agenticWallet.js';
+import { receiptFromTaskRecord } from '../a2a/commerceReceipt.js';
 import { estimateDeploymentFeeMicroCcd } from './agentCredentialDeployment.js';
 import { microCcdToCcd } from '../payments/x402.js';
 import { OWNER_PRIMARY_WALLET } from '../core/walletRoles.js';
@@ -87,6 +88,13 @@ export interface PairingServerDeps {
   walletManager?: import('./agenticWallet.js').AgenticWalletManager;
   /** Skills layer. Optional; when absent, skills routes fail closed. */
   skills?: WalletSkills;
+  /**
+   * Unified policy engine. Optional; when absent, the preflight reports
+   * no policy boundary. Typed unknown here because policyEngine.ts is
+   * not in this tree yet — the handler only presence-checks it; the
+   * real PolicyEngine type arrives with the policy work.
+   */
+  policy?: unknown;
   /** x402 provider + agent-wallet client. Optional. */
   x402?: {
     provider: import('../x402/provider.js').X402Provider;
@@ -169,6 +177,8 @@ export interface PairingServerDeps {
   config: PairingServerConfig;
 }
 
+/** Conservative energy for a plain CCD transfer (NRG); the signed header is authoritative. */
+const TRANSFER_ENERGY_NRG = 700n;
 const MAX_BODY = 8 * 1024;
 
 function json(res: ServerResponse, status: number, body: unknown): void {
@@ -331,6 +341,13 @@ function createApiHandler(deps: PairingServerDeps) {
           : {}),
       })
     : null;
+
+  // JSON responder for the commerce routes, mirroring the alias the
+  // runtime routes define in the source tree (those routes are not in
+  // this tree yet). It is exactly the module-level json helper.
+  const runtimeJson = (res: ServerResponse, status: number, body: Record<string, unknown>): void => {
+    json(res, status, body);
+  };
 
   /**
    * Resolve the bearer session for this request, or null when there is
@@ -1643,6 +1660,56 @@ function createApiHandler(deps: PairingServerDeps) {
       return;
     }
 
+    // Manual reconcile for a checkout left `pending` or `unknown`
+    // after confirm: re-read its settlement hash on chain and finalize
+    // or release it (see `reconcileCheckout`). Session-gated — the
+    // caller must hold the live pairing bearer <redacted> for the agent
+    // the checkout belongs to, the same credential the dashboard
+    // holds after pairing. A checkout that is already finalized,
+    // rejected, or expired is not reconcilable (409); a checkout the
+    // chain cannot resolve yet answers 200 with ok:false and
+    // `still_unresolved`, so the caller retries later.
+    if (method === 'POST' && url === '/api/x402/reconcile') {
+      if (!checkout) {
+        json(res, 503, { ok: false, error: 'checkout_unavailable' });
+        return;
+      }
+      const session = requireBearerSession(req, res);
+      if (session === null) return;
+      const body = await readJson(req);
+      const checkoutId = body?.['checkoutId'];
+      if (typeof checkoutId !== 'string') {
+        json(res, 400, { ok: false, error: 'invalid checkoutId' });
+        return;
+      }
+      // A session reconciles only its own agent's checkouts: a live
+      // session for another agent is 403, never a cross-agent
+      // reconcile. Unknown checkouts stay 404 from the service.
+      const existing = checkout.get(checkoutId);
+      if (existing !== null && existing.agentId !== session.agentId) {
+        json(res, 403, { ok: false, error: 'agent_mismatch' });
+        return;
+      }
+      const result = await checkout.reconcileCheckout({ checkoutId });
+      if (result.ok) {
+        json(res, 200, { ok: true, status: result.status, checkout: result.checkout });
+        return;
+      }
+      const status =
+        result.reason === 'unknown_checkout'
+          ? 404
+          : result.reason === 'checkout_not_reconcilable'
+            ? 409
+            : 200;
+      json(res, status, {
+        ok: false,
+        ...(result.status ? { status: result.status } : {}),
+        error: result.reason,
+        ...(result.checkout ? { checkout: result.checkout } : {}),
+      });
+      return;
+    }
+
     // ── Skills routes ───────────────────────────────────────────
     if (method === 'GET' && url === '/api/skills') {
       const skills = deps.skills;
@@ -1696,6 +1763,99 @@ function createApiHandler(deps: PairingServerDeps) {
       deps.a2aServer.requestListener(req, res);
       return;
     }
+    // ── Commerce preflight (read-only plan, no signing/broadcast) ──────────
+    if (method === 'POST' && url === '/api/commerce/preflight') {
+      const session = requireBearerSession(req, res);
+      if (!session) return;
+      const body = await readJson(req);
+      if (!body || typeof body !== 'object') { runtimeJson(res, 400, { ok: false, error: 'invalid_body' }); return; }
+      const recipient = body['recipient'];
+      const amountMicroCcd = body['amountMicroCcd'];
+      if (typeof recipient !== 'string' || !validAddress(recipient) || typeof amountMicroCcd !== 'string' || !/^\d+$/.test(amountMicroCcd)) {
+        runtimeJson(res, 400, { ok: false, error: 'invalid_request' });
+        return;
+      }
+      const agentId = session.agentId;
+      const wallet = wallets ? wallets.listByAgent(agentId, config.network)[0] ?? null : null;
+      let balance: string | null = null;
+      if (wallet?.accountAddress && deps.getAccountInfo) {
+        try {
+          const info = await deps.getAccountInfo(wallet.accountAddress);
+          const raw = (info as { accountAmount?: { microCcdAmount?: bigint } } | null)?.accountAmount?.microCcdAmount;
+          balance = raw !== undefined ? raw.toString() : null;
+        } catch {
+          balance = null;
+        }
+      }
+      const permission = deps.permissions?.getPermission(session.walletAddress, agentId, config.network);
+      const nowSec = Math.floor(Date.now() / 1000);
+      let estimatedFee = '0';
+      if (deps.getChainParameters) {
+        try {
+          const est = estimateDeploymentFeeMicroCcd(TRANSFER_ENERGY_NRG, await deps.getChainParameters());
+          estimatedFee = est.ok ? est.fee.toString() : '0';
+        } catch { estimatedFee = '0'; }
+      }
+      const { buildCommercePreflight } = await import('./commercePreflight.js');
+      const plan = buildCommercePreflight({
+        agentId, network: config.network, amountMicroCcd, recipient,
+        senderAccount: wallet?.accountAddress ?? null,
+        senderBalanceMicroCcd: balance,
+        // Conservative transfer-energy estimate at the live exchange rate
+        // (the authoritative fee comes from the signed transaction header).
+        estimatedFeeMicroCcd: estimatedFee,
+        // x402 exact-scheme requirements carry extra.feePayer (the sponsor):
+        // the sponsor covers the network fee, so the sender is debited the
+        // payment amount only. The fee is still reported, never hidden.
+        sponsorPaysFee: true,
+        permission: permission ? {
+          exists: true, enabled: permission.enabled, paused: permission.paused, revoked: permission.revoked,
+          expired: permission.expiresAt !== null && nowSec > permission.expiresAt,
+          policy: permission.policy,
+          perTxMicroCcd: permission.limits.perTxMicroCcd?.toString() ?? null,
+          dailyMicroCcd: permission.limits.dailyMicroCcd?.toString() ?? null,
+          periodMicroCcd: permission.limits.periodMicroCcd?.toString() ?? null,
+          periodSeconds: permission.limits.periodSeconds,
+          recipientAllowlist: permission.recipientAllowlist,
+        } : { exists: false, enabled: false, paused: false, revoked: false, expired: false, policy: null, perTxMicroCcd: null, dailyMicroCcd: null, periodMicroCcd: null, periodSeconds: null, recipientAllowlist: null },
+        facilitatorSupports: null,
+        policyBoundaryConfigured: deps.policy !== undefined,
+      });
+      runtimeJson(res, 200, {
+        ok: true,
+        plan,
+        // Wiring evidence from this process, not from caller-supplied flags:
+        // whether the policy engine is actually wired into this handler and
+        // whether the vault is locked (status read only, never an unlock).
+        policyEngineWired: deps.policy !== undefined,
+        vaultLocked: deps.vault ? !deps.vault.isUnlocked() : null,
+        // Stated explicitly so a plan is never mistaken for an executed payment.
+        unsigned: true, signed: false, broadcast: false, settled: false,
+      });
+      return;
+    }
+
+    // ── Commerce receipts (settled evidence, owner-scoped) ────────────────
+    if (method === 'GET' && url === '/api/commerce/receipts') {
+      if (!deps.a2aTasks) {
+        runtimeJson(res, 503, { ok: false, error: 'a2a_tasks_unavailable' });
+        return;
+      }
+      const session = requireBearerSession(req, res);
+      if (!session) return;
+      const agentId = session.agentId;
+      const asCaller = deps.a2aTasks.list({ callerAgentId: agentId, limit: 200 }).records;
+      const asProvider = deps.a2aTasks.list({ providerAgentId: agentId, limit: 200 }).records;
+      const seen = new Set<string>();
+      const receipts = [...asCaller, ...asProvider]
+        .filter((r) => { if (seen.has(r.taskId)) return false; seen.add(r.taskId); return true; })
+        .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
+        .slice(0, 100)
+        .map((r) => receiptFromTaskRecord(r, { events: deps.a2aTasks!.events(r.taskId) }));
+      runtimeJson(res, 200, { ok: true, agentId, receipts });
+      return;
+    }
+
     if (method === 'GET' && (url === '/api/a2a/tasks' || url.startsWith('/api/a2a/tasks/'))) {
       if (!a2aTasksHandler) {
         json(res, 503, { ok: false, error: 'a2a_tasks_unavailable' });

@@ -144,6 +144,7 @@ import { vaultErrorCode } from './embeddedVault.js';
 import { PermissionManager, type AgentPermission } from './permissions.js';
 import type { PairingStore } from './pairing.js';
 import { TESTNET_GENESIS_HASH } from './walletSession.js';
+import { X402_VERSION } from '../payments/x402.js';
 import {
   AGENT_ACCOUNT_CREDENTIAL_INDEX,
   deriveProvisioningState,
@@ -214,6 +215,42 @@ export interface AgenticWalletManagerOptions {
 export type SponsorReadinessState = 'ready' | 'unavailable' | 'unknown';
 /** Synchronous sponsor-readiness provider (see `AgenticWalletManagerOptions`). */
 export type SponsorReadinessProvider = () => SponsorReadinessState;
+
+/**
+ * Derive the sponsor leg of payment readiness from fresh probe evidence
+ * plus the configured sponsor account.
+ *
+ * The caller probes the facilitator it actually settles through
+ * (`getSupported()`) and passes the announced kinds here, together with
+ * the configured sponsor (fee-payer) account. The result is 'ready'
+ * only when BOTH hold: the facilitator announces an `exact` payment
+ * kind for x402Version 2 on this network, AND a sponsor account is
+ * configured. Anything else is 'unavailable': a failed probe (null)
+ * means the facilitator is known down, a missing kind means it cannot
+ * serve this payment, and an empty fee payer means no sponsor exists
+ * to pay the fee. 'unknown' is never returned: the probe ran and the
+ * configuration was read, so the state is determined, not unevidenced.
+ * A non-empty fee payer alone never yields 'ready' — the facilitator
+ * leg is probed evidence, not a string-presence check. A malformed fee
+ * payer is refused earlier, when the launcher builds the 402
+ * requirement (`buildPaymentRequirements` rejects a fee payer that is
+ * not a valid Concordium account), so it cannot reach this check.
+ */
+export function resolveSponsorReadiness(opts: {
+  /** Announced `/supported` kinds, or null when the probe failed. */
+  supported: { kinds?: Array<{ x402Version?: unknown; scheme?: unknown; network?: unknown }> } | null;
+  network: string;
+  /** Configured sponsor (fee-payer) account; '' when unset. */
+  feePayer: string;
+}): SponsorReadinessState {
+  if (opts.supported === null) return 'unavailable';
+  const announcesExact = (opts.supported.kinds ?? []).some(
+    (k) => k.network === opts.network && k.scheme === 'exact' && k.x402Version === X402_VERSION,
+  );
+  if (!announcesExact) return 'unavailable';
+  if (opts.feePayer === '') return 'unavailable';
+  return 'ready';
+}
 /** Independent signing key present in the protected signing service. */
 export type SigningKeyState = 'stored' | 'absent' | 'unavailable' | 'unknown';
 /** The boundary key bound to this exact agent / account. */

@@ -48,6 +48,20 @@
  *                                recipient. The guard never supplies
  *                                another address: set the variable
  *                                explicitly to start the server.
+ *   AGENTTRUST_FACILITATOR_URL      default unset — the HTTP facilitator
+ *                                this server settles through (real mode).
+ *                                When set, checkout verify + settle go
+ *                                to that URL. When unset, only the
+ *                                explicit AGENTTRUST_X402_MOCK_FACILITATOR=1
+ *                                runs the mock; with neither set the
+ *                                server refuses to start.
+ *   AGENTTRUST_X402_MOCK_FACILITATOR
+ *                                default unset — set to exactly '1' to
+ *                                run the mock facilitator (staging
+ *                                rehearsal only). The mock never settles
+ *                                a real transaction. Any other value is
+ *                                not the explicit flag and does not
+ *                                enable the mock.
  *   AGENTTRUST_X402_FEE_PAYER    default unset — the facilitator sponsor
  *                                address, announced in the 402 requirement's
  *                                extra.feePayer. Without it, checkout
@@ -120,15 +134,17 @@ import { TESTNET } from '../src/core/types.js';
 import { createPersistentStores, resolveStateDbPath } from '../src/pairing/persistentStores.js';
 import { TESTNET_GENESIS_HASH, WalletSession } from '../src/pairing/walletSession.js';
 import { createAgentIdentityVerifier } from '../src/pairing/agentTrust.js';
-import { AgenticWalletManager } from '../src/pairing/agenticWallet.js';
+import { AgenticWalletManager, resolveSponsorReadiness, type SponsorReadinessState } from '../src/pairing/agenticWallet.js';
 import { WalletStore } from '../src/pairing/walletStore.js';
 import { VaultKeyStore } from '../src/pairing/embeddedVault.js';
 import { OWNER_PRIMARY_WALLET, assertAgreedPayTo } from '../src/core/walletRoles.js';
 import { resolveMaxSinglePaymentMicroCcd } from '../src/payments/paymentLimits.js';
 import { WalletSkills } from '../src/pairing/walletSkills.js';
 import { createWalletPaymentExecutor } from '../src/pairing/walletPaymentPipeline.js';
-import { mockFacilitator, structuralPayload } from '../src/commerce/simulation.js';
+import { structuralPayload } from '../src/commerce/simulation.js';
 import { agentWalletsPort, createGrpcNonceProvider } from '../src/x402/agentSenderSigning.js';
+import { createPairingFacilitator } from '../src/pairing/facilitatorWiring.js';
+import { verifySettleTokenAccepted } from '../src/x402/settleToken.js';
 import { createAgentWalletContextRegistry } from '../src/pairing/agentWalletContextRegistry.js';
 import { createCheckoutService } from '../src/pairing/checkout.js';
 import { buildPaymentRequirements, buildPaymentRequired, preflightPaymentPayload } from '../src/payments/x402.js';
@@ -287,18 +303,61 @@ async function main(): Promise<void> {
   }, 60_000);
   idleTimer.unref();
 
+  // One facilitator instance shared by the skills executor, the
+  // provider, the agent-wallet client executor, and the checkout
+  // service, so a checkout settles through the same facilitator the
+  // provider verifies against. Selection is fail-closed (see
+  // src/pairing/facilitatorWiring.ts): AGENTTRUST_FACILITATOR_URL
+  // settles through the real HTTP facilitator; otherwise only the
+  // explicit AGENTTRUST_X402_MOCK_FACILITATOR=1 runs the mock
+  // (staging rehearsal — the mock never settles a real transaction).
+  // With neither set the server refuses to start instead of silently
+  // settling through a mock.
+  const { facilitator, selection: facilitatorSelection, settleToken: facilitatorSettleToken } = createPairingFacilitator(process.env);
+  console.log(
+    `  facilitator: ${facilitatorSelection.kind === 'http' ? `http ${facilitatorSelection.url}` : 'mock (explicit flag — never settles real transactions)'}`,
+  );
+  console.log(`  facilitator settle token: ${facilitatorSettleToken ? 'configured' : 'not configured'}`);
+  // A configured token is verified against the facilitator before any payment:
+  // /supported is unauthenticated, so only a POST /verify proves acceptance.
+  // A rejected token refuses startup instead of failing the first payment.
+  if (facilitatorSelection.kind === 'http' && facilitatorSettleToken) {
+    const tokenCheck = await verifySettleTokenAccepted({
+      url: facilitatorSelection.url,
+      token: facilitatorSettleToken,
+      timeoutMs: 10_000,
+    });
+    if (!tokenCheck.ok) {
+      console.error(`FATAL: ${tokenCheck.reason}`);
+      process.exit(1);
+    }
+    console.log(`  facilitator settle token: ${tokenCheck.reason}`);
+  }
+
+  // Sponsor readiness for the wallet manager, probed once at startup
+  // from the facilitator this process actually settles through plus
+  // the configured sponsor account (see `resolveSponsorReadiness`).
+  // Without this wiring the sponsor leg is 'unknown' and no wallet is
+  // ever payment-ready, so checkout preparation can never succeed —
+  // even with the vault unlocked and a fee payer configured. A failed
+  // probe marks the sponsor unavailable but does not refuse startup:
+  // pairing and the unpaid paths still serve, and preparation fails
+  // closed at payment time.
+  let sponsorState: SponsorReadinessState = 'unknown';
+  try {
+    const supported = await facilitator.getSupported();
+    sponsorState = resolveSponsorReadiness({ supported, network: NETWORK, feePayer: FEE_PAYER });
+  } catch {
+    sponsorState = 'unavailable';
+  }
+
   const walletManager = new AgenticWalletManager({
     store: walletStore,
     keyStore: vault,
     permissions,
     pairingStore: store,
+    sponsorReadiness: () => sponsorState,
   });
-
-  // One facilitator instance shared by the skills executor, the
-  // provider, the agent-wallet client executor, and the checkout
-  // service, so a checkout settles through the same facilitator the
-  // provider verifies against.
-  const facilitator = mockFacilitator('ok');
 
   // Real Testnet chain verifier. The provider never releases content unless
   // the on-chain read confirms a finalized, matching transaction. The previous
@@ -352,7 +411,14 @@ async function main(): Promise<void> {
     executor: createProviderPaymentExecutor({
       permissions,
       facilitator,
-      createPaymentPayload: async (requirements) => structuralPayload(requirements as never),
+      // The provider executor wraps the factory result inside `payload`,
+      // so the factory must return the inner payment body
+      // (`{ signedTransaction }`), not a complete x402 envelope: handing
+      // it the whole envelope nests it one level too deep and the
+      // facilitator verify reads `payload.payload.signedTransaction` as
+      // undefined. The wallet executor above keeps the full envelope —
+      // its contract accepts one.
+      createPaymentPayload: async (requirements) => structuralPayload(requirements as never).payload,
     }),
   });
 
