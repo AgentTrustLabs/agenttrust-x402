@@ -6460,23 +6460,48 @@
       const t = span.textContent;
       return t !== '' && t.indexOf('Loading live balance') !== 0 && t.indexOf('Not available') !== 0;
     }
+    function fmtStaleTime(ms) {
+      if (typeof ms !== 'number' || !Number.isFinite(ms)) return 'unknown time';
+      try {
+        return new Date(ms).toLocaleTimeString();
+      } catch {
+        return 'unknown time';
+      }
+    }
     // Mark a span that keeps its last good balance after a failed
     // refresh: the reason rides on the span itself and a dotted
     // underline marks it stale — neither rewrites the number nor
     // moves the layout. The guards keep this safe on the plain-object
     // spans the test harness uses (no setAttribute / dataset there).
-    function markBalanceSpanStale(span, reason) {
+    // The staleness is also VISIBLE next to the number: a small
+    // "stale — last good <time>" note is inserted after the span
+    // (real DOM only) and removed again on the next good read, so a
+    // stale figure is never mistaken for a fresh one.
+    function markBalanceSpanStale(span, reason, lastGoodAtMs) {
       if (!span || typeof span !== 'object') return;
       const note = reason + ' — showing last good balance.';
       span.title = note;
       if (typeof span.setAttribute === 'function') span.setAttribute('aria-label', note);
       if (span.dataset && typeof span.dataset === 'object') span.dataset.balanceStale = '1';
+      if (typeof document !== 'undefined' && span.parentNode && typeof span.parentNode.insertBefore === 'function' && typeof document.createElement === 'function') {
+        const next = span.nextSibling;
+        if (next && next.dataset && next.dataset.balanceStaleNote === '1' && typeof next.remove === 'function') next.remove();
+        const noteEl = document.createElement('span');
+        noteEl.dataset.balanceStaleNote = '1';
+        noteEl.className = 'balance-stale-note';
+        noteEl.textContent = 'stale — last good ' + fmtStaleTime(lastGoodAtMs);
+        span.parentNode.insertBefore(noteEl, span.nextSibling);
+      }
     }
     function clearBalanceSpanStale(span) {
       if (!span || typeof span !== 'object') return;
       span.title = '';
       if (typeof span.removeAttribute === 'function') span.removeAttribute('aria-label');
       if (span.dataset && typeof span.dataset === 'object') delete span.dataset.balanceStale;
+      if (typeof document !== 'undefined' && span.parentNode) {
+        const next = span.nextSibling;
+        if (next && next.dataset && next.dataset.balanceStaleNote === '1' && typeof next.remove === 'function') next.remove();
+      }
     }
     async function refreshLiveBalances(wallets, options) {
       const force = !!(options && options.force);
@@ -6937,6 +6962,7 @@
       if (w.deploymentStatus === 'step1_deployed' || w.deploymentStatus === 'step2_deployed') {
         return typeof w.accountAddress === 'string' && w.accountAddress ? w.accountAddress : null;
       }
+      if (typeof w.accountAddress === 'string' && w.accountAddress && fundedEvidence(w)) return w.accountAddress;
       return null;
     }
 
@@ -7928,6 +7954,15 @@
        — this matches the detail inspector, which requires stored finalized
        plus live evidence for its LIVE VERIFICATION badge. Otherwise the
        cell reads NOT VERIFIED. */
+    function checkoutLifecycleBadge(stage, reason) {
+      const r = reason ? ' — ' + escapeHtml(String(reason)) : '';
+      if (stage === 'paired') return '<span class="badge-live"><svg class="at-status-ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="m8.5 12.2 2.4 2.4 4.6-4.8"/></svg>PAIRED</span>';
+      if (stage === 'wallet_created') return '<span class="badge-live"><svg class="at-status-ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="m8.5 12.2 2.4 2.4 4.6-4.8"/></svg>WALLET CREATED</span>';
+      if (stage === 'signed') return '<span class="badge-live"><svg class="at-status-ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="m8.5 12.2 2.4 2.4 4.6-4.8"/></svg>SIGNED</span>';
+      if (stage === 'broadcast' || stage === 'submitted') return '<span class="badge-pending"><svg class="at-status-ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 6v6l4 2"/></svg>SUBMITTED — AWAITING FINALIZATION</span>';
+      if (stage === 'failed') return '<span class="badge-failed"><svg class="at-status-ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="m15 9-6 6"/><path d="m9 9 6 6"/></svg>FAILED' + r + '</span>';
+      return '';
+    }
     function liveProofProgress(p) {
       const v = p && p.verification;
       const verified = p && p.state === 'finalized' && p.finalized !== false && !!v && v.available === true && v.finalized === true &&

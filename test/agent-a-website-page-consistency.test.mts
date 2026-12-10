@@ -101,6 +101,16 @@ function extractConstObject(name: string): unknown {
 }
 
 const READINESS_MISSING_PLAIN = extractConstObject('READINESS_MISSING_PLAIN') as Record<string, string>;
+
+// Extract one CSS rule block (selector + declarations) verbatim from
+// the page, for the layout assertions in test 28.
+function cssRule(selector: string): string {
+  const start = html.indexOf(selector + ' {');
+  ok(start >= 0, `CSS rule ${selector} exists`);
+  const end = html.indexOf('}', start);
+  ok(end > start, `CSS rule ${selector} closes`);
+  return html.slice(start, end + 1);
+}
 const TESTNET_NETWORK_LABELS = extractConstObject('TESTNET_NETWORK_LABELS') as Record<string, string>;
 
 // Detail-fetch stub for the enrichment tests: maps a paymentDigest to the
@@ -135,6 +145,30 @@ function __resetApiCounters() {
   __counters.apiJsonTimeout = {};
   return JSON.stringify({ ok: true });
 }
+// Minimal document stub: createElement only, for the stale-note tests.
+// The stub element carries dataset / className / textContent / remove;
+// parents are built by the __staleProbe driver below.
+const document = {
+  createElement: function (tag) {
+    const el = {
+      tagName: String(tag).toUpperCase(),
+      dataset: {},
+      className: '',
+      textContent: '',
+      parentNode: null,
+      nextSibling: null,
+      remove: function () {
+        const p = this.parentNode;
+        if (p && Array.isArray(p.children)) {
+          const i = p.children.indexOf(this);
+          if (i >= 0) p.children.splice(i, 1);
+        }
+        this.parentNode = null;
+      },
+    };
+    return el;
+  },
+};
 `;
 const pageSession = new CapabilityFreeSession({
   sources: [
@@ -148,6 +182,7 @@ const pageSession = new CapabilityFreeSession({
     extractFunctionSource('formatLiveNetwork'),
     extractFunctionSource('formatLiveEnergy'),
     extractFunctionSource('liveRowStateBadge'),
+    extractFunctionSource('checkoutLifecycleBadge'),
     extractFunctionSource('liveProofProgress'),
     extractFunctionSource('renderLiveProofProgress'),
     extractFunctionSource('formatBlockTimeWib'),
@@ -178,11 +213,56 @@ const pageSession = new CapabilityFreeSession({
     extractFunctionSource('explorerAccountUrl'),
     extractFunctionSource('faucetUrlFor'),
     extractFunctionSource('shortKeyHex'),
+    extractFunctionSource('fmtStaleTime'),
+    extractFunctionSource('markBalanceSpanStale'),
+    extractFunctionSource('clearBalanceSpanStale'),
+    `function __staleProbe() {
+      const parent = {
+        children: [],
+        insertBefore: function (child, ref) {
+          child.parentNode = this;
+          const i = ref ? this.children.indexOf(ref) : -1;
+          if (i >= 0) {
+            this.children.splice(i, 0, child);
+            if (i > 0) this.children[i - 1].nextSibling = child;
+            child.nextSibling = ref;
+          } else {
+            const last = this.children[this.children.length - 1];
+            if (last) last.nextSibling = child;
+            this.children.push(child);
+            child.nextSibling = null;
+          }
+        },
+      };
+      const span = {
+        textContent: '18,119.09 CCD',
+        title: '',
+        dataset: {},
+        parentNode: parent,
+        nextSibling: null,
+        setAttribute: function (k, v) { this[k] = v; },
+        removeAttribute: function (k) { delete this[k]; },
+      };
+      parent.children.push(span);
+      markBalanceSpanStale(span, 'Not available — backend unreachable', 1796000000000);
+      const note = parent.children.length > 1 ? parent.children[1] : null;
+      const marked = {
+        noteText: note ? note.textContent : null,
+        noteClass: note ? note.className : null,
+        spanTitle: span.title,
+        spanStale: span.dataset.balanceStale,
+      };
+      clearBalanceSpanStale(span);
+      marked.afterClearChildren = parent.children.length;
+      marked.afterClearTitle = span.title;
+      marked.afterClearStale = span.dataset.balanceStale === undefined;
+      return marked;
+    }`,
   ],
   exports: [
     'enrichLiveTxRows', 'shortAddr', 'formatLiveAmount', 'formatLiveFee',
     'formatLiveBlock', 'formatLiveNetwork', 'formatLiveEnergy',
-    'liveRowStateBadge', 'liveProofProgress', 'renderLiveProofProgress',
+    'liveRowStateBadge', 'checkoutLifecycleBadge', 'liveProofProgress', 'renderLiveProofProgress',
     'formatBlockTimeWib', 'formatLiveTxTime', 'buildLiveTxTableHTML',
     'liveTxTableSignature', 'readinessStateLabel', 'readinessDetailHtml',
     'confirmedAccountAddress', 'fundedEvidence', 'noAccountProven', 'provisioningHtml', 'recoveryGuaranteeHtml',
@@ -190,9 +270,10 @@ const pageSession = new CapabilityFreeSession({
     'errText', 'fmtMicroCcd', 'fmtCcdBalance', 'shortAccountAddress', 'middleTruncate', 'walletCardSignature',
     'walletListSignature', 'renderWalletListInto', 'walletActivityHtml',
     'agentWalletCardHtml', 'explorerAccountUrl', 'faucetUrlFor', 'shortKeyHex',
+    'fmtStaleTime', 'markBalanceSpanStale', 'clearBalanceSpanStale', '__staleProbe',
   ],
   data: { TESTNET_NETWORK_LABELS, READINESS_MISSING_PLAIN },
-  free: ['apiJsonTimeout', 'liveTxDetailCache'],
+  free: ['apiJsonTimeout', 'liveTxDetailCache', 'document'],
   controls: ['__resetApiCounters'],
 });
 
@@ -247,6 +328,7 @@ const page = {
   formatLiveNetwork: (p: unknown) => pageCallSync('formatLiveNetwork', p).value as string,
   formatLiveEnergy: (p: unknown) => pageCallSync('formatLiveEnergy', p).value as string,
   liveRowStateBadge: (state: unknown) => pageCallSync('liveRowStateBadge', state).value as string,
+  checkoutLifecycleBadge: (stage: unknown, reason?: unknown) => pageCallSync('checkoutLifecycleBadge', stage, reason ?? null).value as string,
   liveProofProgress: (p: unknown) => pageCallSync('liveProofProgress', p).value as { percent: number | null; label: string },
   renderLiveProofProgress: (p: unknown) => pageCallSync('renderLiveProofProgress', p).value as string,
   formatLiveTxTime: (updatedAt: unknown) => pageCallSync('formatLiveTxTime', updatedAt).value as string,
@@ -270,6 +352,7 @@ const page = {
   walletListSignature: (wallets: unknown, gates?: unknown) => pageCallSync('walletListSignature', wallets, gates ?? {}).value as string,
   walletActivityHtml: (payments: unknown, wallet: unknown, archive?: unknown) => pageCallSync('walletActivityHtml', payments, wallet, archive ?? []).value as string,
   agentWalletCardHtml: (w: unknown, gate?: unknown, extra?: unknown) => pageCallSync('agentWalletCardHtml', w, gate ?? null, extra ?? '').value as string,
+  staleProbe: () => pageCallSync('__staleProbe').value as Record<string, unknown>,
 };
 
 /** The API-shaped wallet object the page consumes (as `serialiseWallet` returns it). */
@@ -716,10 +799,10 @@ function __snapshot() { return { builds: __counters.builds }; }
 
 // refreshLiveBalances needs a document stub whose spans persist across
 // calls, plus a stubbed balance read — both live inside the vm. The
-// read stub stands in for apiJsonTimeout (the session-free helper the
-// page now uses): there is deliberately NO walletApiJson / session
-// credential in this harness, so a passing balance read here proves
-// the hero fills without a pairing session. A table entry may be an
+// read stub stands in for apiJsonTimeout; the session helper
+// walletApiJson is aliased to the same stub below, so the reads the
+// page now routes through the session helper are served by the same
+// stubbed table (a live session is assumed). A table entry may be an
 // array: each attempt consumes the next entry, so retry behaviour is
 // observable through the per-wallet call counts in the snapshot.
 function makeBalanceHarness() {
@@ -759,6 +842,9 @@ async function apiJsonTimeout(path) {
   if (entry.__error === true) throw new Error(entry.message || 'api_unreachable');
   return entry;
 }
+// The owner-scoped reads now go through the session helper; in this
+// harness it is the same stubbed table (a live session is assumed).
+const walletApiJson = apiJsonTimeout;
 function __snapshot() {
   const out = {};
   const titles = {};
@@ -778,6 +864,7 @@ function __snapshot() {
       extractFunctionSource('fmtCcdBalance'),
       'const BALANCE_FRESH_MS = 60000;',
       'const lastGoodBalanceAt = {};',
+      extractFunctionSource('fmtStaleTime'),
       extractFunctionSource('balanceSpanHasGoodValue'),
       extractFunctionSource('markBalanceSpanStale'),
       extractFunctionSource('clearBalanceSpanStale'),
@@ -785,7 +872,7 @@ function __snapshot() {
     ],
     exports: ['refreshLiveBalances'],
     data: {},
-    free: ['document', 'CSS', 'apiJsonTimeout', 'fmtMicroCcd', 'fmtCcdBalance', 'BALANCE_FRESH_MS', 'lastGoodBalanceAt', 'balanceSpanHasGoodValue', 'markBalanceSpanStale', 'clearBalanceSpanStale'],
+    free: ['document', 'CSS', 'apiJsonTimeout', 'walletApiJson', 'fmtMicroCcd', 'fmtCcdBalance', 'BALANCE_FRESH_MS', 'lastGoodBalanceAt', 'fmtStaleTime', 'balanceSpanHasGoodValue', 'markBalanceSpanStale', 'clearBalanceSpanStale'],
   });
   const run = async (wallets: unknown[], balanceTable: Record<string, unknown>, spanWallets: string[], options?: { force?: boolean }) => {
     session.setState({ balanceTable, spanWallets });
