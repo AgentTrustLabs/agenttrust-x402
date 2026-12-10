@@ -41,7 +41,7 @@ export interface OwnerAuthorizationRow {
   walletAddress: string;
   agentId: string;
   network: string;
-  state: 'active' | 'revoked';
+  state: 'active' | 'revoked' | 'superseded';
   challengeId: string;
   createdAt: number;
   authorizedAt: number | null;
@@ -51,6 +51,11 @@ export interface OwnerAuthorizationRow {
   expiresAt: number | null;
   /** Explicit scope, always 'provisioning + permissions'. */
   scope: string;
+  /** Epoch seconds when the row left 'active' for 'superseded'; null otherwise. */
+  supersededAt: number | null;
+  /** Provenance of the supersession: `owner-migration:<id>` or
+   * `authorize:<challengeId>`; null while the row never left 'active'. */
+  supersededBy: string | null;
 }
 
 export interface OwnerAuthorizationStoreOptions {
@@ -67,13 +72,15 @@ CREATE TABLE IF NOT EXISTS owner_authorizations (
   wallet_address TEXT NOT NULL,
   agent_id       TEXT NOT NULL,
   network        TEXT NOT NULL,
-  state          TEXT NOT NULL CHECK (state IN ('active', 'revoked')),
+  state          TEXT NOT NULL CHECK (state IN ('active', 'revoked', 'superseded')),
   challenge_id   TEXT NOT NULL,
   created_at     INTEGER NOT NULL,
   authorized_at  INTEGER,
   revoked_at     INTEGER,
   expires_at     INTEGER,
-  scope          TEXT
+  scope          TEXT,
+  superseded_at  INTEGER,
+  superseded_by  TEXT
 );
 CREATE UNIQUE INDEX IF NOT EXISTS ux_owner_auth_active
   ON owner_authorizations(agent_id, network) WHERE state = 'active';
@@ -84,6 +91,99 @@ const MIGRATIONS = [
   `ALTER TABLE owner_authorizations ADD COLUMN expires_at INTEGER`,
   `ALTER TABLE owner_authorizations ADD COLUMN scope TEXT`,
 ];
+
+/**
+ * Whether the stored owner_authorizations table already accepts the
+ * 'superseded' state (its CHECK lists it). Read-only: inspects the
+ * stored DDL in sqlite_master.
+ */
+export function supportsSupersededState(db: DatabaseSync): boolean {
+  const row = db
+    .prepare(`SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'owner_authorizations'`)
+    .get() as { sql: string | null } | undefined;
+  if (row === undefined || row.sql === null) return false;
+  return row.sql.includes(`'superseded'`);
+}
+
+/**
+ * Rebuild owner_authorizations so its state CHECK admits 'superseded' and
+ * each row carries superseded_at / superseded_by. SQLite cannot ALTER a
+ * CHECK constraint, so the table is rebuilt (create new, copy, drop,
+ * rename, re-create the partial unique index) — all inside the caller's
+ * transaction; this function manages no transaction itself. No-op when
+ * the table is absent (schema creation owns that case) or already
+ * supports the state. Refuses when another table references this one.
+ * Callers run the additive column migrations first, so the copied
+ * columns (expires_at, scope) always exist here.
+ */
+export function ensureSupersededStateSupport(db: DatabaseSync): void {
+  const table = db
+    .prepare(`SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'owner_authorizations'`)
+    .get() as { sql: string | null } | undefined;
+  if (table === undefined || table.sql === null) return;
+  if (table.sql.includes(`'superseded'`)) return;
+  const inbound = db
+    .prepare(`SELECT name FROM sqlite_master WHERE sql LIKE '%REFERENCES owner_authorizations%'`)
+    .all() as Array<{ name: string }>;
+  if (inbound.length > 0) {
+    throw new Error(
+      `refusing to rebuild owner_authorizations: referenced by ${inbound.map((r) => r.name).join(', ')}`,
+    );
+  }
+  db.exec(`
+    CREATE TABLE owner_authorizations_new (
+      id             TEXT PRIMARY KEY,
+      wallet_address TEXT NOT NULL,
+      agent_id       TEXT NOT NULL,
+      network        TEXT NOT NULL,
+      state          TEXT NOT NULL CHECK (state IN ('active', 'revoked', 'superseded')),
+      challenge_id   TEXT NOT NULL,
+      created_at     INTEGER NOT NULL,
+      authorized_at  INTEGER,
+      revoked_at     INTEGER,
+      expires_at     INTEGER,
+      scope          TEXT,
+      superseded_at  INTEGER,
+      superseded_by  TEXT
+    );
+    INSERT INTO owner_authorizations_new
+      (id, wallet_address, agent_id, network, state, challenge_id, created_at,
+       authorized_at, revoked_at, expires_at, scope, superseded_at, superseded_by)
+      SELECT id, wallet_address, agent_id, network, state, challenge_id, created_at,
+       authorized_at, revoked_at, expires_at, scope, NULL, NULL
+       FROM owner_authorizations;
+    DROP TABLE owner_authorizations;
+    ALTER TABLE owner_authorizations_new RENAME TO owner_authorizations;
+    CREATE UNIQUE INDEX ux_owner_auth_active
+      ON owner_authorizations(agent_id, network) WHERE state = 'active';
+  `);
+}
+
+/**
+ * Create or upgrade the owner_authorizations table on `db`: base schema,
+ * additive column migrations, then the 'superseded' rebuild when the
+ * stored CHECK predates it. The caller holds the transaction when one is
+ * needed; this function manages none.
+ */
+export function ensureOwnerAuthorizationSchema(db: DatabaseSync): void {
+  db.exec(SCHEMA);
+  for (const sql of MIGRATIONS) {
+    try { db.exec(sql); } catch { /* column already exists */ }
+  }
+  ensureSupersededStateSupport(db);
+}
+
+/**
+ * Read the stored grant state exactly: only 'active' authorizes, and an
+ * unknown stored value fails closed instead of defaulting to active.
+ * (The previous read coerced any non-'revoked' value to 'active', so a
+ * 'superseded' row written by newer code would have read as an active
+ * grant here.)
+ */
+function readOwnerAuthorizationState(value: unknown): OwnerAuthorizationRow['state'] {
+  if (value === 'active' || value === 'revoked' || value === 'superseded') return value;
+  throw new Error(`unknown owner authorization state: ${String(value)}`);
+}
 
 function rowToRecord(r: Record<string, unknown>): OwnerAuthorizationRow {
   const authorizedAt = r['authorized_at'] === null || r['authorized_at'] === undefined ? null : Number(r['authorized_at']);
@@ -102,13 +202,15 @@ function rowToRecord(r: Record<string, unknown>): OwnerAuthorizationRow {
     walletAddress: String(r['wallet_address']),
     agentId: String(r['agent_id']),
     network: String(r['network']),
-    state: r['state'] === 'revoked' ? 'revoked' : 'active',
+    state: readOwnerAuthorizationState(r['state']),
     challengeId: String(r['challenge_id']),
     createdAt: Number(r['created_at']),
     authorizedAt,
     revokedAt: r['revoked_at'] === null ? null : Number(r['revoked_at']),
     expiresAt,
     scope,
+    supersededAt: r['superseded_at'] === null || r['superseded_at'] === undefined ? null : Number(r['superseded_at']),
+    supersededBy: typeof r['superseded_by'] === 'string' ? (r['superseded_by'] as string) : null,
   };
 }
 
@@ -124,9 +226,13 @@ export class OwnerAuthorizationStore {
     this.allowedOwner = opts.allowedOwner;
     this.now = opts.now ?? (() => Date.now());
     try {
-      this.db.exec(SCHEMA);
-      for (const sql of MIGRATIONS) {
-        try { this.db.exec(sql); } catch { /* column already exists */ }
+      this.db.exec('BEGIN IMMEDIATE');
+      try {
+        ensureOwnerAuthorizationSchema(this.db);
+        this.db.exec('COMMIT');
+      } catch (e) {
+        try { this.db.exec('ROLLBACK'); } catch { /* ignore */ }
+        throw e;
       }
     }
     catch (e) { this.db.close(); throw e; }
@@ -150,14 +256,20 @@ export class OwnerAuthorizationStore {
       // The existing grant has LAPSED. This is not a silent extension:
       // the caller just passed a fresh signed owner challenge, so the grant
       // is renewed from NOW with a new 90-day expiry (new authorizedAt).
-      this.db.prepare(
+      // Renew only while the row is still 'active': a row superseded
+      // after the read above (another process) is history and is never
+      // renewed in place — fall through to the fresh-grant path below,
+      // which inserts a new row and leaves the superseded row untouched.
+      const renewed = this.db.prepare(
         `UPDATE owner_authorizations SET challenge_id = ?, created_at = ?, authorized_at = ?, expires_at = ?, scope = ?, revoked_at = NULL
-         WHERE id = ?`,
+         WHERE id = ? AND state = 'active'`,
       ).run(challengeId, nowSec, nowSec, grantExpiryFor(nowSec), OWNER_GRANT_SCOPE, existing.id);
-      const refreshed = this.db.prepare(
-        "SELECT * FROM owner_authorizations WHERE id = ?",
-      ).get(existing.id) as Record<string, unknown>;
-      return { ok: true, record: rowToRecord(refreshed) };
+      if (Number(renewed.changes) > 0) {
+        const refreshed = this.db.prepare(
+          "SELECT * FROM owner_authorizations WHERE id = ?",
+        ).get(existing.id) as Record<string, unknown>;
+        return { ok: true, record: rowToRecord(refreshed) };
+      }
     }
     if (this.allowedOwner !== undefined && walletAddress.toLowerCase() !== this.allowedOwner.toLowerCase()) {
       return { ok: false, reason: 'owner_account_mismatch' };
@@ -240,6 +352,20 @@ export class OwnerAuthorizationStore {
     const record = rowToRecord(row);
     if (!isGrantExpired(record.authorizedAt, Math.floor(this.now() / 1000))) return null;
     return record;
+  }
+
+  /**
+   * The superseded grant for (wallet, agent, network), if one exists.
+   * Reporting only — a superseded row authorizes nothing and, unlike an
+   * expired grant, can never be renewed into the same row: the read path
+   * uses it to say "superseded" instead of "never authorized".
+   */
+  getSuperseded(walletAddress: string, agentId: string, network: string): OwnerAuthorizationRow | null {
+    const row = this.db.prepare(
+      "SELECT * FROM owner_authorizations WHERE wallet_address = ? AND agent_id = ? AND network = ? AND state = 'superseded'",
+    ).get(walletAddress, agentId, network) as Record<string, unknown> | undefined;
+    if (row === undefined) return null;
+    return rowToRecord(row);
   }
 
   /** Revoke only owner authorization; provider pairing rows are untouched. */
