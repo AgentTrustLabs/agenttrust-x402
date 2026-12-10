@@ -1,6 +1,8 @@
 /**
- * Vault lock UI (#/wallet): Lock and Unlock controls for the pairing
- * server's signing-key vault.
+ * Vault lock UI (#/operator): Lock and Unlock controls for the pairing
+ * server's signing-key vault. The passphrase input and the unlock/lock
+ * controls live ONLY in the Operator area; the Wallet page (#/wallet)
+ * keeps a read-only lock-state mirror and never accepts a secret.
  *
  * Rules pinned here:
  *   - Lock posts to /api/vault/lock with no secret; Unlock posts the
@@ -13,6 +15,13 @@
  *     UNLOCKED / UNAVAILABLE), never from a guess;
  *   - an empty passphrase sends no request; a wrong passphrase reports
  *     the failure without ever showing the passphrase.
+ *   - the passphrase field lives in the Operator area only — the Wallet
+ *     page shows the lock state (LOCKED / UNLOCKED / UNAVAILABLE) and a
+ *     link to the Operator area, never a password field;
+ *   - the Operator controls are shown only while a live owner session
+ *     is active; the server refuses /api/vault/unlock and /api/vault/lock
+ *     without a live owner-paired bearer session, so the session — not
+ *     this panel — is the access gate;
  *
  * Behaviour runs in a capability-free session with a stub DOM and a
  * stubbed apiJsonTimeout inside the VM. The passphrase used here is a
@@ -46,6 +55,13 @@ function extractFunctionSource(name: string): string {
     }
   }
   throw new Error(`unbalanced function ${name}`);
+}
+
+function sectionHtml(page: string): string {
+  const start = html.indexOf(`id="page-${page}"`);
+  ok(start >= 0, `page-${page} section exists`);
+  const next = html.indexOf('<section ', start + 1);
+  return next >= 0 ? html.slice(start, next) : html.slice(start);
 }
 
 // Test-only passphrase: never a real operator passphrase.
@@ -218,8 +234,21 @@ test('06. unlock failure reports the error without ever showing the passphrase',
   notOk(snap().statusHtml.includes(TEST_PHRASE), 'passphrase never in the failure HTML');
 });
 
-test('07. the passphrase field is a password input and the code never logs it', () => {
+test('07. the passphrase field lives in the Operator area only; the Wallet page keeps a read-only mirror', () => {
   ok(html.includes('id="vault-passphrase-input" type="password"'), 'password input');
+  const wallet = sectionHtml('wallet');
+  notOk(wallet.includes('vault-passphrase-input'), 'no passphrase input on the Wallet page');
+  notOk(wallet.includes('type="password"'), 'no password field on the Wallet page');
+  notOk(wallet.includes('vault-unlock-btn'), 'no unlock button on the Wallet page');
+  notOk(wallet.includes('vault-lock-btn'), 'no lock button on the Wallet page');
+  ok(wallet.includes('id="wallet-vault-lock-badge"'), 'wallet keeps a lock badge');
+  ok(wallet.includes('id="wallet-vault-lock-status"'), 'wallet keeps a lock status line');
+  ok(wallet.includes('#/operator'), 'wallet mirror points at the Operator area');
+  const operator = sectionHtml('operator');
+  ok(operator.includes('id="vault-passphrase-input" type="password"'), 'passphrase input in the Operator area');
+  ok(operator.includes('id="vault-unlock-btn"'), 'unlock button in the Operator area');
+  ok(operator.includes('id="vault-lock-btn"'), 'lock button in the Operator area');
+  ok(operator.includes('id="vault-lock-badge"'), 'lock badge in the Operator area');
   const unlock = extractFunctionSource('unlockVault');
   ok(unlock.indexOf("input.value = ''") >= 0, 'field is cleared');
   ok(unlock.indexOf("input.value = ''") < unlock.indexOf("'/api/vault/unlock'"), 'field is cleared BEFORE the request');
@@ -229,13 +258,22 @@ test('07. the passphrase field is a password input and the code never logs it', 
   const lock = extractFunctionSource('lockVault');
   notOk(lock.includes('passphrase'), 'lock never mentions a passphrase');
   notOk(lock.includes('console.'), 'no console logging in lock');
-  ok(html.includes('id="vault-unlock-btn"'), 'unlock button exists');
-  ok(html.includes('id="vault-lock-btn"'), 'lock button exists');
-  ok(html.includes('id="vault-lock-badge"'), 'lock badge exists');
   const refresh = extractFunctionSource('refreshVaultLockStatus');
   ok(refresh.includes("'/api/vault/status'"), 'status comes from the status endpoint');
   const route = extractFunctionSource('handleRouteChange');
-  ok(route.includes('refreshVaultLockStatus()'), 'wallet route refreshes the vault state');
+  ok(route.includes('loadOperatorPage()'), 'operator route loads the Operator area');
+  ok(route.includes('refreshWalletVaultStatus()'), 'wallet route refreshes the read-only mirror');
+  const loadOperator = extractFunctionSource('loadOperatorPage');
+  ok(loadOperator.includes('refreshVaultLockStatus()'), 'operator route refreshes the vault state');
+  ok(loadOperator.includes("owner.state === 'session-active'"), 'operator controls gate on a live owner session');
+});
+
+test('08. the Operator controls hide without a live owner session', () => {
+  const loadOperator = extractFunctionSource('loadOperatorPage');
+  ok(loadOperator.includes('vault-operator-controls'), 'controls wrapper is gated');
+  ok(loadOperator.includes('operator-vault-gate-note'), 'gate note is shown without a session');
+  ok(loadOperator.includes('.hidden'), 'controls hide/show via hidden');
+  ok(loadOperator.includes('ownerIdentity()'), 'gate reads the live owner identity');
 });
 
 test('10. lock and unlock refuse without a live owner session — no request sent', async () => {

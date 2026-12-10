@@ -4333,6 +4333,12 @@
               Settings
             </span>
           </a></li>
+          <li class="nav-item" data-route="operator"><a href="#/operator">
+            <span class="nav-link-inner">
+              <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/><path d="M12 15.5v2" stroke="#60A5FA"/></svg>
+              Operator
+            </span>
+          </a></li>
         </ul>
       </div>
 
@@ -5026,26 +5032,23 @@
           </div>
         </div>
 
-        <!-- Vault lock — signing-key vault for the pairing server. Lock
-             needs no secret; unlock takes the operator passphrase into
-             a password field that is cleared immediately after submit
-             and is never logged, displayed, or stored. State comes
-             from GET /api/vault/status. -->
-        <div class="tx-panel" id="vault-lock-panel">
+        <!-- Vault lock — read-only mirror. The signing-key vault is
+             operated from the Operator area (#/operator): the
+             passphrase input and the unlock/lock controls live there
+             and nowhere else on this page. This panel shows only the
+             lock state from GET /api/vault/status — no secret is ever
+             entered here. -->
+        <div class="tx-panel" id="wallet-vault-status-panel">
           <div class="card-header">
             <div class="section-title-group">
               <span class="eyebrow-label">SIGNING-KEY VAULT</span>
               <span class="card-title">Vault lock</span>
-              <span class="badge-inconclusive" id="vault-lock-badge">LOADING</span>
+              <span class="badge-inconclusive" id="wallet-vault-lock-badge">LOADING</span>
             </div>
           </div>
-          <p style="font-size:13px;color:var(--text-secondary);">The pairing server holds the agent signing keys in an encrypted vault. While locked, provisioning and signing fail until the operator unlocks it with the passphrase. The passphrase is entered here only — it is never shown, logged, or stored by this page.</p>
-          <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:flex-end;margin-top:8px;">
-            <label style="flex:2;min-width:220px;font-size:12px;color:var(--text-secondary);">Vault passphrase<input id="vault-passphrase-input" type="password" autocomplete="off" spellcheck="false" placeholder="Operator passphrase" style="width:100%;margin-top:4px;"></label>
-            <button type="button" class="btn-sm-accent" id="vault-unlock-btn">Unlock vault</button>
-            <button type="button" class="btn-sm-ghost" id="vault-lock-btn">Lock vault</button>
-          </div>
-          <div id="vault-lock-status" role="status" aria-live="polite" style="font-size:12.5px;color:var(--text-secondary);padding-top:8px;"></div>
+          <p style="font-size:13px;color:var(--text-secondary);">The pairing server holds the agent signing keys in an encrypted vault. While locked, provisioning and signing fail until the operator unlocks it.</p>
+          <div id="wallet-vault-lock-status" role="status" aria-live="polite" style="font-size:12.5px;color:var(--text-secondary);padding-top:8px;"></div>
+          <p style="font-size:12.5px;color:var(--text-secondary);">Unlock and lock controls live in the <a href="#/operator" class="text-link">Operator area</a>.</p>
         </div>
 
         <!-- Agent Wallets — dedicated Concordium Testnet wallets per agent.
@@ -5080,6 +5083,44 @@
       <!-- =====================================================================
            PAGE 6: #/permissions — AgentTrust ROUTER API-KEYS PATTERN + DENSE POLICY TABLE
            ===================================================================== -->
+      <section class="page-view" id="page-operator" data-page="operator">
+        <div class="at-page-header">
+          <div>
+            <span class="eyebrow-label">11 // OPERATOR</span>
+            <h1 class="at-page-h1">Operator</h1>
+          </div>
+          <span class="badge-verified">Operator Only</span>
+        </div>
+
+        <!-- Vault lock — signing-key vault for the pairing server. This
+             is the ONLY place on this page that accepts the operator
+             passphrase: the input is a password field that is cleared
+             immediately after submit and is never logged, displayed, or
+             stored. Lock needs no secret. State comes from
+             GET /api/vault/status. The controls below are shown only
+             while a live owner session is active; the server
+             additionally refuses /api/vault/unlock and /api/vault/lock
+             without a live owner-paired bearer session, so the session
+             is the access gate, not this panel. -->
+        <div class="tx-panel" id="vault-lock-panel">
+          <div class="card-header">
+            <div class="section-title-group">
+              <span class="eyebrow-label">SIGNING-KEY VAULT</span>
+              <span class="card-title">Vault lock</span>
+              <span class="badge-inconclusive" id="vault-lock-badge">LOADING</span>
+            </div>
+          </div>
+          <p style="font-size:13px;color:var(--text-secondary);">The pairing server holds the agent signing keys in an encrypted vault. While locked, provisioning and signing fail until the operator unlocks it with the passphrase. The passphrase is entered here only — it is never shown, logged, or stored by this page.</p>
+          <div id="operator-vault-gate-note" role="status" aria-live="polite" style="font-size:12.5px;color:var(--text-secondary);padding-top:8px;" hidden></div>
+          <div id="vault-operator-controls" style="display:flex;gap:8px;flex-wrap:wrap;align-items:flex-end;margin-top:8px;">
+            <label style="flex:2;min-width:220px;font-size:12px;color:var(--text-secondary);">Vault passphrase<input id="vault-passphrase-input" type="password" autocomplete="off" spellcheck="false" placeholder="Operator passphrase" style="width:100%;margin-top:4px;"></label>
+            <button type="button" class="btn-sm-accent" id="vault-unlock-btn">Unlock vault</button>
+            <button type="button" class="btn-sm-ghost" id="vault-lock-btn">Lock vault</button>
+          </div>
+          <div id="vault-lock-status" role="status" aria-live="polite" style="font-size:12.5px;color:var(--text-secondary);padding-top:8px;"></div>
+        </div>
+      </section>
+
       <section class="page-view" id="page-permissions" data-page="permissions">
         <div class="at-page-header">
           <div>
@@ -9984,9 +10025,66 @@
         : 'Vault is unlocked — signing keys are available.';
     }
 
+    // Wallet page — read-only mirror of the vault lock state. No secret
+    // is ever entered on the Wallet page: the passphrase input and the
+    // unlock/lock controls live in the Operator area (#/operator) only.
+    async function refreshWalletVaultStatus() {
+      const badge = document.getElementById('wallet-vault-lock-badge');
+      const statusEl = document.getElementById('wallet-vault-lock-status');
+      if (!badge && !statusEl) return;
+      let res;
+      try {
+        res = await apiJsonTimeout('/api/vault/status', undefined, 8000);
+      } catch (err) {
+        if (badge) { badge.textContent = 'UNAVAILABLE'; badge.className = 'badge-failed'; }
+        if (statusEl) statusEl.textContent = 'Vault status unavailable — ' + errText(err);
+        return;
+      }
+      if (res.status !== 200 || !res.body || res.body.ok !== true || typeof res.body.locked !== 'boolean') {
+        if (badge) { badge.textContent = 'UNAVAILABLE'; badge.className = 'badge-failed'; }
+        if (statusEl) statusEl.textContent = 'Vault status unavailable — unexpected response.';
+        return;
+      }
+      const locked = res.body.locked;
+      if (badge) {
+        badge.textContent = locked ? 'LOCKED' : 'UNLOCKED';
+        badge.className = locked ? 'badge-pending' : 'badge-live';
+      }
+      if (statusEl) statusEl.textContent = locked
+        ? 'Vault is locked — provisioning and signing are unavailable until the operator unlocks it in the Operator area.'
+        : 'Vault is unlocked — signing keys are available.';
+    }
+
+    // Operator area (#/operator) — the vault unlock/lock controls are
+    // shown only while a live owner session is active. This is a UI
+    // gate only: the server refuses /api/vault/unlock and
+    // /api/vault/lock without a live owner-paired bearer session, so
+    // an unauthenticated caller cannot change vault state even by
+    // calling the endpoints directly. The lock state itself is public
+    // (GET /api/vault/status) and is refreshed regardless.
+    function loadOperatorPage() {
+      const controls = document.getElementById('vault-operator-controls');
+      const note = document.getElementById('operator-vault-gate-note');
+      const owner = ownerIdentity();
+      const live = !!(owner && owner.state === 'session-active');
+      if (controls) controls.hidden = !live;
+      if (note) {
+        note.hidden = live;
+        if (!live) note.textContent = 'No active owner session — connect your Concordium Wallet from the header to unlock or lock the signing-key vault.';
+      }
+      void refreshVaultLockStatus();
+    }
+
     async function lockVault() {
       const statusEl = document.getElementById('vault-lock-status');
       const say = (m) => { if (statusEl) statusEl.textContent = m; };
+      // No live pairing session: refuse before any request. The
+      // session helper comes from the pairing work; on a build without
+      // it the server-side bearer gate still refuses the request.
+      if (typeof hasLivePairingSession === 'function' && !hasLivePairingSession()) {
+        say('Lock refused — no active owner session. Connect your wallet first.');
+        return;
+      }
       let res;
       try {
         res = await walletApiJson('/api/vault/lock', { method: 'POST' }, 8000);
@@ -10007,6 +10105,11 @@
       const say = (m) => { if (statusEl) statusEl.textContent = m; };
       const passphrase = input ? input.value : '';
       if (input) input.value = '';
+      // No live pairing session: refuse before any request (see lockVault).
+      if (typeof hasLivePairingSession === 'function' && !hasLivePairingSession()) {
+        say('Unlock refused — no active owner session. Connect your wallet first.');
+        return;
+      }
       if (!passphrase) { say('Enter the vault passphrase first.'); return; }
       let res;
       try {
@@ -11060,7 +11163,8 @@
       'identity',
       'transactions',
       'analytics',
-      'settings'
+      'settings',
+      'operator'
     ];
 
     let currentActiveRoute = 'dashboard';
@@ -11197,7 +11301,10 @@
       }
       if (baseRoute === 'wallet') {
         loadAgentWallets();
-        void refreshVaultLockStatus();
+        void refreshWalletVaultStatus();
+      }
+      if (baseRoute === 'operator') {
+        loadOperatorPage();
       }
       if (baseRoute === 'permissions') {
         loadPermissionsPage();
