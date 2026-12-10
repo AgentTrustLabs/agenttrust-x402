@@ -5527,6 +5527,12 @@
         </div>
         <p id="agents-status-line" role="status" aria-live="polite" style="font-size:12.5px;color:var(--text-secondary);margin:0 0 12px;">Loading your agents…</p>
         <div id="agent-role-summary" role="status" aria-live="polite" style="font-size:12.5px;color:var(--text-secondary);margin:0 0 12px;">Role summary: loading provider identity, owner authorization and Agent A wallet state…</div>
+        <div class="inspector-card" id="policy-summary-panel" hidden>
+          <div class="card-header"><div class="section-title-group"><span class="card-title">Policy &amp; Guardrails</span></div></div>
+          <p id="policy-summary-status" role="status" aria-live="polite" style="font-size:12.5px;color:var(--text-secondary);margin:0 0 10px;">Loading effective policy…</p>
+          <div id="policy-summary-body" style="font-size:12.5px;color:var(--text-secondary);"></div>
+          <div id="policy-decisions-body" style="font-size:12px;color:var(--text-secondary);margin-top:10px;"></div>
+        </div>
 
         <div class="inspector-card" id="external-agent-panel">
           <div class="card-header"><div class="section-title-group"><span class="card-title">Connect External Agent</span></div></div>
@@ -11270,6 +11276,11 @@
         return;
       }
       void renderAgentRoleSummary(owner, wallets);
+      /* The policy panel is progressive: if its loader is unavailable in this
+         context, the agent list must still render (the panel stays hidden). */
+      try {
+        void loadPolicySummary(wallets.length ? String((wallets.find((w) => w.agentId) || wallets[0]).agentId) : null).catch(() => {});
+      } catch { /* loader unavailable: panel stays hidden */ }
       if (!wallets.length) {
         grid.innerHTML = '';
         if (emptyEl) emptyEl.hidden = false;
@@ -11319,10 +11330,9 @@
     // GET /api/wallet?walletId=<id> — one agent wallet + its audit
     // events. Strict shape validation: the response must carry this
     // wallet's own record (the detail view renders ONLY this wallet).
-    // Authenticated: the session bearer credential is sent by
-    // walletApiJson, but the server does not gate this route on the
-    // session (it answers unauthenticated reads too); a non-200 here
-    // is a server-side refusal, not proof a session expired.
+    // Session-free: the server does not gate this route on the session
+    // (it answers unauthenticated reads too); a non-200 here is a
+    // server-side refusal, not proof a session expired.
     // ── Connect External Agent ───────────────────────────────────────────
     // Every stage is shown separately: a valid card or signature never
     // becomes TRUSTED, and pairing is an explicit owner decision.
@@ -11467,6 +11477,46 @@
         }
         await loadExternalPairings();
       }));
+    async function loadPolicySummary(agentId) {
+      const panel = document.getElementById('policy-summary-panel');
+      const status = document.getElementById('policy-summary-status');
+      const body = document.getElementById('policy-summary-body');
+      const decisionsEl = document.getElementById('policy-decisions-body');
+      if (!panel || !body) return;
+      panel.hidden = false;
+      if (!agentId) { panel.hidden = true; return; }
+      const esc = escapeHtml;
+      const res = await walletApiJson('/api/policy/effective?agentId=' + encodeURIComponent(agentId), undefined, 10000);
+      if (res.status === 401 || res.status === 403) {
+        if (status) status.textContent = 'Policy unavailable: provider session required (sign in as the agent wallet).';
+        body.innerHTML = '';
+        return;
+      }
+      if (res.status !== 200 || !res.body || res.body.ok !== true) {
+        if (status) status.textContent = 'Policy unavailable: ' + ((res.body && res.body.error) || ('HTTP ' + res.status)) + ' — nothing is shown as allowed.';
+        body.innerHTML = '';
+        return;
+      }
+      if (status) status.textContent = 'Effective policy for agent #' + esc(String(agentId)) + ' on ' + esc(String(res.body.network || '')) + ' (source: permission manager + policy store + skill grants).';
+      const perm = res.body.permission;
+      const limits = perm && perm.limits ? perm.limits : null;
+      body.innerHTML =
+        '<div><strong>Wallet permission:</strong> ' + (perm
+          ? esc(perm.approvalPolicy) + ' · ' + (perm.revoked ? 'REVOKED' : perm.paused ? 'PAUSED' : perm.enabled ? 'enabled' : 'disabled')
+            + ' · per-tx ' + esc(String(limits.perTxMicroCcd ?? 'none')) + ' µCCD · daily ' + esc(String(limits.dailyMicroCcd ?? 'none'))
+            + ' · period ' + esc(String(limits.periodMicroCcd ?? 'none')) + (limits.periodSeconds ? ' / ' + esc(String(limits.periodSeconds)) + 's' : '')
+          : 'none (payment permission not granted)') + '</div>' +
+        '<div style="margin-top:6px;"><strong>Recipient allowlist:</strong> ' + (perm && perm.recipientAllowlist ? esc(perm.recipientAllowlist.join(', ')) : 'any') + '</div>' +
+        '<div style="margin-top:6px;"><strong>Policy documents:</strong> ' + ((res.body.policies || []).length === 0 ? 'none (every sensitive action is denied by default)' :
+          (res.body.policies || []).map(p => esc(p.action + ' → ' + p.resource + ' v' + p.version + ' (' + p.status + ')')).join('<br>')) + '</div>' +
+        '<div style="margin-top:6px;"><strong>Skill grants:</strong> ' + ((res.body.skillGrants || []).length === 0 ? 'none' :
+          (res.body.skillGrants || []).map(g => esc(g.skillId + '@' + g.version + ' (' + g.status + ')')).join(', ')) + '</div>';
+      const dec = await walletApiJson('/api/policy/decisions?agentId=' + encodeURIComponent(agentId) + '&limit=5', undefined, 10000);
+      if (decisionsEl) {
+        decisionsEl.innerHTML = '<strong>Recent decisions:</strong> ' + (dec.status === 200 && dec.body && (dec.body.items || []).length > 0
+          ? dec.body.items.map(d => esc(d.decidedAt && new Date(d.decidedAt * 1000).toISOString().slice(11, 19) + ' ' + d.action + ' ' + d.resource + ' → ' + d.result + ' (' + d.reasonCode + ')')).join('<br>')
+          : 'none recorded');
+      }
     }
     async function fetchAgentWallet(walletId) {
       const { status, body } = await walletApiJson('/api/wallet?walletId=' + encodeURIComponent(walletId), undefined, 10000);

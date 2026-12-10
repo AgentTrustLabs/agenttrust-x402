@@ -885,6 +885,62 @@ export class PermissionManager {
     return total;
   }
 
+  /**
+   * Read-only spending assessment: the SAME checks as checkAndReserve,
+   * without reserving or mutating anything (a period rollover is computed
+   * virtually, never persisted here). The policy engine uses this to
+   * decide; checkAndReserve remains the only allocating operation, so two
+   * assessments can promise the same capacity but only reservations spend it.
+   */
+  assessSpend(args: {
+    walletAddress: string;
+    agentId: string;
+    network: string;
+    recipient: string;
+    amountMicroCcd: string;
+  }): { ok: boolean; reason: string } {
+    if (!this.available) return { ok: false, reason: 'permission_store_unavailable' };
+    const p = this.backend.getPermission(args.walletAddress, args.agentId, args.network);
+    if (!p) return { ok: false, reason: 'no_permission' };
+    if (p.revoked) return { ok: false, reason: 'permission_revoked' };
+    if (!p.enabled) return { ok: false, reason: 'permission_disabled' };
+    if (p.paused) return { ok: false, reason: 'permission_paused' };
+    if (p.expiresAt != null && this.nowSec() > p.expiresAt) return { ok: false, reason: 'permission_expired' };
+    if (p.network !== args.network) return { ok: false, reason: 'wrong_network' };
+    let amount: bigint;
+    try {
+      amount = microCcd(args.amountMicroCcd);
+    } catch {
+      return { ok: false, reason: 'invalid_amount' };
+    }
+    if (amount <= 0n) return { ok: false, reason: 'invalid_amount' };
+    if (p.recipientAllowlist && p.recipientAllowlist.length > 0) {
+      if (!p.recipientAllowlist.includes(args.recipient)) return { ok: false, reason: 'recipient_not_allowed' };
+    }
+    if (p.limits.perTxMicroCcd !== null && amount > p.limits.perTxMicroCcd) {
+      return { ok: false, reason: 'per_tx_limit_exceeded' };
+    }
+    const now = this.nowSec();
+    if (p.limits.dailyMicroCcd !== null) {
+      const dayKey = utcDayKey(now);
+      const spent = p.dailySpent.get(dayKey) ?? 0n;
+      const reserved = this.reservedInDay(p, dayKey, undefined, now);
+      if (spent + reserved + amount > p.limits.dailyMicroCcd) {
+        return { ok: false, reason: 'daily_limit_exceeded' };
+      }
+    }
+    if (p.limits.periodMicroCcd !== null && p.limits.periodSeconds !== null) {
+      const ps = periodStart(now, p.limits.periodSeconds);
+      const effectiveStart = ps !== p.periodStart ? ps : p.periodStart;
+      const effectiveSpent = ps !== p.periodStart ? 0n : p.periodSpent;
+      const reserved = this.reservedInPeriod(p, effectiveStart, p.limits.periodSeconds, undefined, now);
+      if (effectiveSpent + reserved + amount > p.limits.periodMicroCcd) {
+        return { ok: false, reason: 'period_limit_exceeded' };
+      }
+    }
+    return { ok: true, reason: 'within_limits' };
+  }
+
   finalizeReservation(walletAddress: string, agentId: string, network: string, reservationId: string): boolean {
     if (!this.available) return false;
     return this.backend.transact(() => {

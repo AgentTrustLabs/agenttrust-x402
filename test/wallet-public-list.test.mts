@@ -300,7 +300,7 @@ function __snapshot() {
     ],
     exports: ['loadAgentsPage'],
     data: {},
-    free: ['document', 'ownerIdentity', 'agentPageAccess', 'agentDetailIdFromHash', 'shortAccountAddress', 'fetchOwnerWallets', 'renderAgentRoleSummary', 'agentCompactRowHtml', 'confirmedAccountAddress', 'noAccountProven', 'walletListSignature', 'renderWalletListInto', 'refreshLiveBalances', 'showAgentWalletDetail', 'escapeHtml', 'errText', 'setBadgeText', 'setAgentsBadge', 'latestAgentIdentities', 'latestIdentityGates'],
+    free: ['document', 'ownerIdentity', 'agentPageAccess', 'agentDetailIdFromHash', 'shortAccountAddress', 'fetchOwnerWallets', 'renderAgentRoleSummary', 'agentCompactRowHtml', 'confirmedAccountAddress', 'noAccountProven', 'walletListSignature', 'renderWalletListInto', 'refreshLiveBalances', 'showAgentWalletDetail', 'loadPolicySummary', 'escapeHtml', 'errText', 'setBadgeText', 'setAgentsBadge', 'latestAgentIdentities', 'latestIdentityGates'],
   });
   const run = async (state: Record<string, unknown>) => {
     session.setState(state);

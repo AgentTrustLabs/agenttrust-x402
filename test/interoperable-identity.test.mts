@@ -525,6 +525,18 @@ test('29. privilege escalation is rejected (wildcards, foreign agent, self audie
   eq(impersonate.ok, false, 'issuer must be the subject (no minting for another agent)');
 });
 
+test('30. policy engine unavailable fails closed for credential-backed actions', async () => {
+  const { PolicyEngine, InMemoryPolicyBackend } = await import('../src/pairing/policyEngine.js');
+  const { world, issued } = credentialWorld();
+  const policy = new PolicyEngine({ backend: new InMemoryPolicyBackend(), now: () => NOW * 1000 });
+  policy.setAvailable(false);
+  const use = world.mgr.useCredential({ credentialId: issued.credentialId!, secret: issued.secret!, audienceId: AGENT_B, action: 'task.send', resource: 'task/echo', network: NETWORK });
+  ok(use.ok, 'the credential itself is valid…');
+  const decision = policy.decide({ agentId: AGENT_B, owner: OWNER, action: 'a2a.task.accept', resource: 'task/echo', network: NETWORK });
+  eq(decision.result, 'DENY', '…but authorization denies when policy is unavailable');
+  eq(decision.reasonCode, 'policy_unavailable', 'fail-closed reason');
+});
+
 
 // ── External wallet & A2A ────────────────────────────────────────────
 

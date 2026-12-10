@@ -197,6 +197,8 @@ const REGISTRY_URL = process.env.AGENTTRUST_REGISTRY_URL ?? TESTNET.mcpUrl;
 // closed with missing_fee_payer (the builder's own rule), and the
 // existing access flow is unaffected.
 const FEE_PAYER = (process.env.AGENTTRUST_X402_FEE_PAYER ?? '').trim();
+// Runtime enrolment proof. Env-only, never logged, never in argv.
+const RUNTIME_ENROLMENT_TOKEN = (process.env.AGENTTRUST_RUNTIME_ENROLMENT ?? '').trim();
 // Effective payment recipient: the env value when set, otherwise empty.
 // There is no default recipient — the startup guard at the top of main()
 // refuses an empty value, so a missing variable can never silently serve
@@ -321,6 +323,16 @@ async function main(): Promise<void> {
     },
     source: 'registry MCP agent_of (CIS-8004 12802.0, Concordium Testnet)',
   });
+  // Workflow engine on the same state DB + task store. Agent ownership for
+  // delegation validation comes from the registry resolver above.
+  const { SqliteWorkflowBackend } = await import('../src/pairing/workflowSqlite.js');
+  // Unified policy engine on the same state DB. Enforcement domains
+  // (permission manager, skills registry, runtime registry) stay
+  // authoritative; the engine is the single decision boundary in front.
+  const { SqlitePolicyBackend } = await import('../src/pairing/policySqlite.js');
+  const { PolicyEngine } = await import('../src/pairing/policyEngine.js');
+  const policyBackend = new SqlitePolicyBackend(stateDbPath);
+  const policy = new PolicyEngine({ backend: policyBackend });
   const permissions = stores.permissions;
   // Periodic reclaim of expired reservations (every 60 s): capacity
   // held by a payment that never resolved is freed durably. The
@@ -464,6 +476,19 @@ async function main(): Promise<void> {
     },
     { preflight: preflightPaymentPayload, buildRequired: buildPaymentRequired },
   );
+  const { WorkflowEngine } = await import('../src/pairing/workflowEngine.js');
+  const workflowBackend = new SqliteWorkflowBackend(stateDbPath);
+  const workflows = new WorkflowEngine({
+    backend: workflowBackend,
+    tasks: a2aTasks,
+    skills,
+    policy,
+    agentOwner: (agentId: string) => {
+      if (agentId === DEFAULT_AGENT_ID) return configuredOwner;
+      const found = walletManager.findByAgent(agentId, NETWORK);
+      return found.ok ? found.wallet.ownerWalletAddress : null;
+    },
+  });
   const x402Client = new AgentWalletX402Client({
     skills,
     executor: createProviderPaymentExecutor({
@@ -549,6 +574,19 @@ async function main(): Promise<void> {
   // another account as the owner.
   const configuredOwner = (process.env.AGENTTRUST_OWNER_PRIMARY_ACCOUNT ?? '').trim();
 
+// Skills registry seeding (idempotent): built-in manifests are registered once,
+  // and the deployment's local agent is granted the built-ins it may execute.
+  // This is a bootstrap of the local deployment, not an authorization shortcut:
+  // execution still re-checks the live grant on every run.
+  {
+    const { ensureBuiltinSkills, BUILTIN_SKILL_MANIFESTS } = await import('../src/pairing/skillRegistry.js');
+    ensureBuiltinSkills(stores.skills);
+    for (const m of BUILTIN_SKILL_MANIFESTS) {
+      stores.skills.setStatus(m.skillId, m.version, 'active');
+      stores.skills.grant({ agentId: DEFAULT_AGENT_ID, skillId: m.skillId, version: m.version, grantedBy: configuredOwner || 'deployment-bootstrap' });
+    }
+  }
+
   const handler = createPairingHandler(
     {
       store,
@@ -584,6 +622,18 @@ async function main(): Promise<void> {
         const resolved = await resolveRegistryOwner(discoverAgent, agentId, NETWORK);
         return resolved.ok ? resolved.ownerAccount : null;
       },
+      // Runtime registry: the SQLite-backed persistent registry from
+      // the shared state DB, plus the operator-issued enrolment proof for
+      // first runtime registration. The proof is env-only (never argv) and
+      // is compared by hash; heartbeats use per-runtime credentials.
+      runtimeRegistry: stores.runtimes,
+      skillsRegistry: stores.skills,
+      // The authenticated signing boundary: the control plane's wallet
+      // manager is the only holder of signing keys (vault-gated). The
+      // runtime credential above authorizes the request; the manager
+      // applies the wallet binding, permission and spending checks.
+      signing: walletManager,
+      ...(RUNTIME_ENROLMENT_TOKEN !== '' ? { runtimeEnrolmentToken: RUNTIME_ENROLMENT_TOKEN } : {}),
       permissions,
       ownerAuthorizations: stores.ownerAuthorizations,
       a2aTasks,
@@ -594,6 +644,13 @@ async function main(): Promise<void> {
       skills,
       identity,
       registryLookup,
+      workflows,
+      policy,
+      workflowsAgentOwner: (agentId: string) => {
+        if (agentId === DEFAULT_AGENT_ID) return configuredOwner;
+        const found = walletManager.findByAgent(agentId, NETWORK);
+        return found.ok ? found.wallet.ownerWalletAddress : null;
+      },
       x402: { provider: x402Provider, client: x402Client },
       agentWallet: {
         resolveContext: (sessionId) => agentWalletRegistry.ensure(sessionId),
@@ -631,6 +688,8 @@ async function main(): Promise<void> {
     // the process exits. Then close the durable stores.
     try { vault.lock(); } catch { /* best effort: the process is exiting */ }
     try { identity.close(); } catch { /* best effort */ }
+    try { policy.close(); } catch { /* best effort */ }
+    try { workflows.close(); } catch { /* best effort */ }
     try { a2aTasks.close(); } catch { /* best effort */ }
     try { provisioningStore.close(); } catch { /* best effort */ }
     try { stores.close(); } catch { /* best effort */ }

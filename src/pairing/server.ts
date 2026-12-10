@@ -36,6 +36,17 @@ import { deriveProvisioningState, type ProvisioningStore } from './agentProvisio
 import { evaluateWalletLifecycle, type WalletLifecycleEvaluation } from './walletLifecycleStatus.js';
 import { createHash, randomBytes } from 'node:crypto';
 import { MAINNET, TESTNET } from '../core/types.js';
+import type { RuntimeRegistry } from './runtimeRegistry.js';
+import type { SkillRegistry } from './skillRegistry.js';
+import type { WorkflowEngine } from './workflowEngine.js';
+import type { PolicyEngine } from './policyEngine.js';
+import { validateWorkflowDefinition } from './workflowEngine.js';
+import {
+  RUNTIME_PROTOCOL_VERSION, MAX_CAPABILITIES, MAX_CAPABILITY_LENGTH, MAX_DIAGNOSTICS_LENGTH,
+  MAX_HEARTBEAT_BODY_BYTES, MAX_REGISTER_BODY_BYTES,
+} from './runtimeRegistry.js';
+import { CredentialFailureLimiter, mintRuntimeCredential, parseRuntimeBearer, runtimeSecretMatches } from './runtimeAuth.js';
+import { createHash as nodeCreateHash, timingSafeEqual as nodeTimingSafeEqual } from 'node:crypto';
 import { microCcdToCcd } from '../payments/x402.js';
 import { agreedPayToProblem, isSameAccount } from '../core/walletRoles.js';
 import { WalletSkills } from './walletSkills.js';
@@ -181,6 +192,59 @@ export interface PairingServerDeps {
     suggested_energy: number;
     sender: string;
   }>;
+  /**
+   * Runtime registry. Optional: when absent, runtime endpoints fail
+   * closed with 503 runtime_unavailable and /api/agents reports no runtime
+   * evidence. The launcher wires the SQLite-backed registry.
+   */
+  runtimeRegistry?: RuntimeRegistry;
+  /**
+   * Enrolment proof for first runtime registration: a shared
+   * operator-issued token presented in X-AgentTrust-Enrolment. Compared
+   * by hash, constant-time. Absent/empty = registration disabled (503).
+   * Heartbeats never use this token — they use per-runtime credentials.
+   */
+  runtimeEnrolmentToken?: string;
+  /**
+   * Skills registry. Optional: when absent, skill routes fail closed with
+   * 503 skills_unavailable and runtime execution uses the legacy in-process
+   * path. The launcher wires the SQLite-backed registry.
+   */
+  skillsRegistry?: SkillRegistry;
+  /**
+   * Workflow engine. Optional: when absent, workflow routes fail closed with
+   * 503 workflows_unavailable. The launcher wires it over the shared state DB
+   * and task store.
+   */
+  workflows?: WorkflowEngine;
+  /** Registry owner lookup for workflow delegation validation (null = unknown). */
+  workflowsAgentOwner?: (agentId: string) => string | null;
+  /**
+   * Unified policy engine. Optional: when absent, policy routes fail closed
+   * with 503 policy_unavailable and the signing boundary relies on the
+   * signing service's own checks alone (documented, never presented as
+   * policy-enforced). The launcher wires the SQLite-backed engine.
+   */
+  policy?: PolicyEngine;
+  /**
+   * Authenticated signing boundary for runtime signing requests. When
+   * wired (production: the agent wallet manager), the control plane is the
+   * only process that can reach signing keys; a runtime presents its own
+   * credential but never sees key material. When absent (or the vault is
+   * locked inside the manager), signing fails closed — there is no fallback
+   * signer.
+   */
+  signing?: {
+    signDigest(args: {
+      walletId: string;
+      agentId: string;
+      ownerWalletAddress: string;
+      network: string;
+      digest: Uint8Array;
+      reservationId?: string;
+      params: { recipient?: string; amountMicroCcd?: string; context?: string };
+    }): { ok: true; signature: { 0: { 0: string } }; publicKeyHex: string } | { ok: false; reason: string };
+  };
   /** Permission manager. Optional; when absent, permission routes fail closed. */
   permissions?: import('./permissions.js').PermissionManager;
   /**
@@ -213,13 +277,6 @@ export interface PairingServerDeps {
   provisioning?: ProvisioningStore;
   /** Skills layer. Optional; when absent, skills routes fail closed. */
   skills?: WalletSkills;
-  /**
-   * Unified policy engine. Optional; when absent, the preflight reports
-   * no policy boundary. Typed unknown here because policyEngine.ts is
-   * not in this tree yet — the handler only presence-checks it; the
-   * real PolicyEngine type arrives with the policy work.
-   */
-  policy?: unknown;
   /** x402 provider + agent-wallet client. Optional. */
   x402?: {
     provider: import('../x402/provider.js').X402Provider;
@@ -521,13 +578,6 @@ function createApiHandler(deps: PairingServerDeps) {
           : {}),
       })
     : null;
-
-  // JSON responder for the commerce routes, mirroring the alias the
-  // runtime routes define in the source tree (those routes are not in
-  // this tree yet). It is exactly the module-level json helper.
-  const runtimeJson = (res: ServerResponse, status: number, body: Record<string, unknown>): void => {
-    json(res, status, body);
-  };
 
   /**
    * Owner challenges issued by this handler, bound to their intended
@@ -2124,6 +2174,9 @@ function createApiHandler(deps: PairingServerDeps) {
 
     // ── Agentic wallet routes ──────────────────────────────────
     const wallets = deps.walletManager;
+    // Runtime registry (declared early: /api/activity/recent below also
+    // reads it). Absent = no runtime evidence anywhere (fail closed).
+    const runtimeRegistry = deps.runtimeRegistry;
 
     // Owner scoping: every wallet / activity read below requires a live
     // pairing bearer session and answers only for the owner bound to it. The
@@ -2164,6 +2217,10 @@ function createApiHandler(deps: PairingServerDeps) {
     // Status channels stay separate (see agentStatus.ts); runtime is never
     // claimed. Public registry discovery is a different surface
     // (/api/discovery/*, /api/services) and never appears here.
+    // Server-derived runtime status for one agent from persisted evidence.
+    // UNKNOWN when nothing registered, never ONLINE without a lease.
+    const agentRuntimeStatusFor = (agentId: string): 'ONLINE' | 'OFFLINE' | 'DEGRADED' | 'UNKNOWN' | 'REVOKED' =>
+      deps.runtimeRegistry ? deps.runtimeRegistry.agentRuntimeStatus(agentId).status : 'UNKNOWN';
     const AGENT_ID_MAX = 64;
     const agentAggregation = async (agentIdHint: string | null, res: ServerResponse): Promise<void> => {
       const session = requireBearerSession(req, res);
@@ -2211,16 +2268,29 @@ function createApiHandler(deps: PairingServerDeps) {
         } catch {
           verification = null; // failed verification attempt is 'unknown'
         }
+        const derived = deriveAgentStatus({
+          registry,
+          verification,
+          wallet: wallet ? { status: wallet.status, fundingStatus: wallet.fundingStatus } : null,
+          ...(runtimeRegistry
+            ? {
+                runtime: registry !== null && (registry.status ?? '').toLowerCase() === 'revoked'
+                  ? ('REVOKED' as const)
+                  : agentRuntimeStatusFor(agentId),
+              }
+            : {}),
+        });
+        if (runtimeRegistry) {
+          const rt = runtimeRegistry.agentRuntimeStatus(agentId);
+          derived.runtimeInstances = rt.instances;
+          derived.lastHeartbeatAt = rt.lastHeartbeatAt;
+        }
         agents.push({
           agentId,
           walletId: wallet ? wallet.walletId : null,
           selected: agentId === selected,
           identity: { source: 'pairing store (agent id) + agent_wallets (owner keyed) + CIS-8004 agent_of' },
-          status: deriveAgentStatus({
-            registry,
-            verification,
-            wallet: wallet ? { status: wallet.status, fundingStatus: wallet.fundingStatus } : null,
-          }),
+          status: derived,
         });
       }
       json(res, 200, {
@@ -2319,6 +2389,21 @@ function createApiHandler(deps: PairingServerDeps) {
             source: 'pairing-audit',
             sourceId: `pairing:${ev.pairingId}:${ev.action}:${ev.at}`,
             detail: `pairing ${ev.action}`,
+            settled: null,
+          });
+        }
+      }
+      // 4. Runtime lifecycle events for this owner.
+      if (runtimeRegistry) {
+        for (const ev of runtimeRegistry.eventsForOwner(owner, 100)) {
+          rows.push({
+            at: ev.at,
+            category: 'runtime',
+            kind: `runtime_${ev.action}`,
+            agentId: String(ev.agentId),
+            source: 'runtime-registry',
+            sourceId: `rt:${ev.runtimeId}:${ev.action}:${ev.at}`,
+            detail: ev.detail,
             settled: null,
           });
         }
@@ -3051,6 +3136,1000 @@ function createApiHandler(deps: PairingServerDeps) {
       };
       agentPrepareStore.set(operationId, { operationId, mode, sessionKey: agentPrepareKey(session), expiresAt, consumed: false, payload });
       json(res, 200, payload);
+      return;
+    }
+
+    if (method === 'POST' && url === '/api/x402/prepare') {
+      if (!checkout) {
+        json(res, 503, { ok: false, error: 'checkout_unavailable' });
+        return;
+      }
+      // Preparing a payment is an owner-scoped operation. The body
+      // may name the agent/owner/network, but the bearer session must
+      // bind exactly that tuple — a caller cannot prepare a payment for
+      // another owner's agent, and the sender is always resolved from
+      // the selected agent's wallet record server-side (never the body).
+      const prepareSession = requireBearerSession(req, res);
+      if (!prepareSession) return;
+      const body = await readJson(req);
+      const agentId = body?.['agentId'];
+      const ownerWalletAddress = body?.['ownerWalletAddress'];
+      const network = body?.['network'];
+      if (typeof agentId !== 'string' || !validAddress(ownerWalletAddress) || typeof network !== 'string') {
+        json(res, 400, { ok: false, error: 'invalid agentId, ownerWalletAddress, or network' });
+        return;
+      }
+      // Explicit send terms are optional (all three, or none): a dashboard
+      // send names its recipient + amount; a resource checkout uses the
+      // provider's challenge terms. The sponsor still comes from the
+      // challenge, never from the caller.
+      const payTo = body?.['payTo'];
+      const amountMicroCcd = body?.['amountMicroCcd'];
+      const resourceUrl = body?.['resourceUrl'];
+      if (
+        (payTo !== undefined && typeof payTo !== 'string') ||
+        (amountMicroCcd !== undefined && typeof amountMicroCcd !== 'string') ||
+        (resourceUrl !== undefined && typeof resourceUrl !== 'string')
+      ) {
+        json(res, 400, { ok: false, error: 'invalid payTo, amountMicroCcd, or resourceUrl' });
+        return;
+      }
+      if (ownerWalletAddress !== prepareSession.walletAddress || agentId !== prepareSession.agentId || network !== prepareSession.network) {
+        json(res, 403, { ok: false, error: 'owner_mismatch' });
+        return;
+      }
+      const result = await checkout.prepare({
+        agentId,
+        ownerWalletAddress,
+        network,
+        ...(payTo !== undefined ? { payTo } : {}),
+        ...(amountMicroCcd !== undefined ? { amountMicroCcd } : {}),
+        ...(resourceUrl !== undefined ? { resourceUrl } : {}),
+      });
+      if (!result.ok) {
+        const status = result.reason === 'agent_not_paired' ? 403 : 422;
+        json(res, status, { ok: false, error: result.reason });
+        return;
+      }
+      json(res, 200, { ok: true, checkout: result.checkout });
+      return;
+    }
+
+    if (method === 'POST' && url === '/api/x402/confirm') {
+      if (!checkout) {
+        json(res, 503, { ok: false, error: 'checkout_unavailable' });
+        return;
+      }
+      const body = await readJson(req);
+      const checkoutId = body?.['checkoutId'];
+      const signedTransaction = body?.['signedTransaction'];
+      if (typeof checkoutId !== 'string' || signedTransaction === undefined || signedTransaction === null || typeof signedTransaction !== 'object' || Array.isArray(signedTransaction)) {
+        json(res, 400, { ok: false, error: 'invalid checkoutId or signedTransaction' });
+        return;
+      }
+      const result = await checkout.confirm({ checkoutId, signedTransaction });
+      if (result.ok) {
+        json(res, 200, { ok: true, status: result.status, checkout: result.checkout, receipt: result.receipt });
+        return;
+      }
+      const status =
+        result.reason === 'unknown_checkout' ? 404
+        : result.reason === 'checkout_already_confirmed' ? 409
+        : result.reason === 'checkout_expired' || result.reason.startsWith('signed_transaction_mismatch') ? 422
+        : result.reason === 'agent_not_paired' || result.reason === 'permission_revoked' ? 403
+        : 200;
+      json(res, status, {
+        ok: false,
+        status: result.status,
+        error: result.reason,
+        ...(result.checkout ? { checkout: result.checkout } : {}),
+      });
+      return;
+    }
+
+    if (method === 'POST' && url === '/api/x402/cancel') {
+      if (!checkout) {
+        json(res, 503, { ok: false, error: 'checkout_unavailable' });
+        return;
+      }
+      const body = await readJson(req);
+      const checkoutId = body?.['checkoutId'];
+      if (typeof checkoutId !== 'string') {
+        json(res, 400, { ok: false, error: 'invalid checkoutId' });
+        return;
+      }
+      const result = checkout.cancel({ checkoutId });
+      if (!result.ok) {
+        const status = result.reason === 'unknown_checkout' ? 404 : 409;
+        json(res, status, { ok: false, error: result.reason });
+        return;
+      }
+      json(res, 200, { ok: true, status: result.status, reason: result.reason, checkout: result.checkout });
+      return;
+    }
+
+    if (method === 'GET' && url === '/api/x402/checkout') {
+      if (!checkout) {
+        json(res, 503, { ok: false, error: 'checkout_unavailable' });
+        return;
+      }
+      const checkoutId = new URL(req.url ?? '/', 'http://x').searchParams.get('checkoutId');
+      if (!checkoutId) {
+        json(res, 400, { ok: false, error: 'checkoutId query param required' });
+        return;
+      }
+      const view = checkout.get(checkoutId);
+      if (!view) {
+        json(res, 404, { ok: false, error: 'unknown_checkout' });
+        return;
+      }
+      json(res, 200, { ok: true, checkout: view });
+      return;
+    }
+
+    // Manual reconcile for a checkout left `pending` or `unknown`
+    // after confirm: re-read its settlement hash on chain and finalize
+    // or release it (see `reconcileCheckout`). Session-gated — the
+    // caller must hold the live pairing bearer <redacted> for the agent
+    // the checkout belongs to, the same credential the dashboard
+    // holds after pairing. A checkout that is already finalized,
+    // rejected, or expired is not reconcilable (409); a checkout the
+    // chain cannot resolve yet answers 200 with ok:false and
+    // `still_unresolved`, so the caller retries later.
+    if (method === 'POST' && url === '/api/x402/reconcile') {
+      if (!checkout) {
+        json(res, 503, { ok: false, error: 'checkout_unavailable' });
+        return;
+      }
+      const session = requireBearerSession(req, res);
+      if (session === null) return;
+      const body = await readJson(req);
+      const checkoutId = body?.['checkoutId'];
+      if (typeof checkoutId !== 'string') {
+        json(res, 400, { ok: false, error: 'invalid checkoutId' });
+        return;
+      }
+      // A session reconciles only its own agent's checkouts: a live
+      // session for another agent is 403, never a cross-agent
+      // reconcile. Unknown checkouts stay 404 from the service.
+      const existing = checkout.get(checkoutId);
+      if (existing !== null && existing.agentId !== session.agentId) {
+        json(res, 403, { ok: false, error: 'agent_mismatch' });
+        return;
+      }
+      const result = await checkout.reconcileCheckout({ checkoutId });
+      if (result.ok) {
+        json(res, 200, { ok: true, status: result.status, checkout: result.checkout });
+        return;
+      }
+      const status =
+        result.reason === 'unknown_checkout'
+          ? 404
+          : result.reason === 'checkout_not_reconcilable'
+            ? 409
+            : 200;
+      json(res, status, {
+        ok: false,
+        ...(result.status ? { status: result.status } : {}),
+        error: result.reason,
+        ...(result.checkout ? { checkout: result.checkout } : {}),
+      });
+      return;
+    }
+
+    // ── Runtime registry ─────────────────────────────────────
+    // The agent runtime is a SEPARATE process. It authenticates with its own
+    // credential (per-runtime bearer, or the operator enrolment proof for the
+    // first registration) — never with an owner browser session, and never
+    // with the Agent Wallet sender key. All liveness facts below are derived
+    // server-side from persisted evidence.
+    const runtimeLimiter = new CredentialFailureLimiter();
+    const enrolmentHash = deps.runtimeEnrolmentToken && deps.runtimeEnrolmentToken.trim() !== ''
+      ? nodeCreateHash('sha256').update(deps.runtimeEnrolmentToken.trim()).digest('hex')
+      : null;
+    const checkEnrolment = (req: IncomingMessage): boolean => {
+      if (enrolmentHash === null) return false;
+      const presented = req.headers['x-agenttrust-enrolment'];
+      if (typeof presented !== 'string' || presented === '') return false;
+      const h = nodeCreateHash('sha256').update(presented).digest('hex');
+      const a = Buffer.from(h, 'hex');
+      const b = Buffer.from(enrolmentHash, 'hex');
+      return a.length === b.length && nodeTimingSafeEqual(a, b);
+    };
+    /** Agent must exist in the registry, must not be revoked, owner must match the session/record. */
+    const resolveRuntimeAgent = async (
+      agentId: string,
+    ): Promise<{ ok: true; ownerAccount: string } | { ok: false; status: number; error: string; reason?: string }> => {
+      const resolveOwner = deps.resolveAgentOwner;
+      if (!resolveOwner) return { ok: false, status: 503, error: 'registry_unavailable' };
+      let r: Awaited<ReturnType<NonNullable<PairingServerDeps['resolveAgentOwner']>>>;
+      try {
+        r = await resolveOwner(agentId, config.network);
+      } catch (e) {
+        return { ok: false, status: 502, error: 'registry_unavailable', reason: (e as Error)?.message ?? 'registry lookup failed' };
+      }
+      if (!r.ok) return { ok: false, status: 404, error: 'agent_not_found', reason: r.reason };
+      if ((r.status ?? '').toLowerCase() === 'revoked') return { ok: false, status: 403, error: 'agent_revoked' };
+      if ((r.status ?? '').toLowerCase() !== 'active') return { ok: false, status: 404, error: 'agent_not_found', reason: 'registry status is not active' };
+      return { ok: true, ownerAccount: r.ownerAccount };
+    };
+    const runtimeJson = (res: ServerResponse, status: number, body: Record<string, unknown>): void => {
+      json(res, status, body);
+    };
+
+    // ── Skills registry ───────────────────────────────────────
+    // Discovery is metadata only. Execution authorization is separate: a
+    // per-agent grant checked by the runtime at execution time. Lifecycle
+    // changes are restricted to the manifest publisher or the configured
+    // control-plane owner.
+    const skillLifecycleAllowed = (session: SessionRecord, publisher: string): boolean =>
+      session.walletAddress === publisher || session.walletAddress === config.ownerPrimaryAccount;
+
+    // ── Unified policy (effective policy, decisions, approvals) ────────────
+    if (url.startsWith('/api/policy')) {
+      if (!deps.policy) {
+        runtimeJson(res, 503, { ok: false, error: 'policy_unavailable' });
+        return;
+      }
+      const session = requireBearerSession(req, res);
+      if (!session) return;
+      const owner = session.walletAddress;
+      const engine = deps.policy;
+      const agentOf = (id: string): string | null => {
+        if (id === session.agentId) return owner;
+        const resolved = deps.workflowsAgentOwner?.(id) ?? null;
+        return resolved === owner ? owner : null;
+      };
+
+      if (method === 'GET' && url === '/api/policy/effective') {
+        const agentId = new URL(req.url ?? '/', 'http://x').searchParams.get('agentId') ?? session.agentId;
+        if (!agentOf(agentId)) { runtimeJson(res, 404, { ok: false, error: 'agent_not_found' }); return; }
+        const permission = deps.permissions?.getPermission(owner, agentId, config.network) ?? null;
+        const policies = engine.list(owner)
+          .filter((pol) => pol.agentId === agentId)
+          .map((pol) => ({
+            policyId: pol.policyId, version: pol.version, action: pol.action, resource: pol.resource,
+            status: pol.status, network: pol.network, approval: pol.approval,
+            validFrom: pol.validFrom, validUntil: pol.validUntil,
+          }));
+        const grants = deps.skillsRegistry ? deps.skillsRegistry.listGrants(agentId).map((g) => ({
+          skillId: g.skillId, version: g.version, status: g.status,
+        })) : [];
+        runtimeJson(res, 200, {
+          ok: true,
+          agentId,
+          network: config.network,
+          permission: permission ? {
+            policyId: 'wallet:' + agentId + ':' + config.network,
+            version: String(permission.updatedAt),
+            enabled: permission.enabled, paused: permission.paused, revoked: permission.revoked,
+            expiresAt: permission.expiresAt, approvalPolicy: permission.policy,
+            limits: {
+              perTxMicroCcd: permission.limits.perTxMicroCcd?.toString() ?? null,
+              dailyMicroCcd: permission.limits.dailyMicroCcd?.toString() ?? null,
+              periodMicroCcd: permission.limits.periodMicroCcd?.toString() ?? null,
+              periodSeconds: permission.limits.periodSeconds,
+            },
+            recipientAllowlist: permission.recipientAllowlist,
+          } : null,
+          policies,
+          skillGrants: grants,
+        });
+        return;
+      }
+      if (method === 'GET' && url === '/api/policy/decisions') {
+        const agentId = new URL(req.url ?? '/', 'http://x').searchParams.get('agentId');
+        const limitRaw = Number.parseInt(new URL(req.url ?? '/', 'http://x').searchParams.get('limit') ?? '50', 10);
+        const limit = Number.isFinite(limitRaw) ? Math.min(Math.max(limitRaw, 1), 200) : 50;
+        let items = engine.decisions(owner, 500);
+        if (agentId) items = items.filter((d) => d.agentId === agentId);
+        runtimeJson(res, 200, { ok: true, items: items.slice(0, limit) });
+        return;
+      }
+      if (method === 'GET' && url === '/api/policy/approvals') {
+        const agentId = new URL(req.url ?? '/', 'http://x').searchParams.get('agentId') ?? session.agentId;
+        if (!agentOf(agentId)) { runtimeJson(res, 404, { ok: false, error: 'agent_not_found' }); return; }
+        const approvals = deps.permissions
+          ? deps.permissions.listApprovals(owner, agentId, config.network).map((a) => ({
+              id: a.id, status: a.status, recipient: a.recipient, amountMicroCcd: a.amountMicroCcd,
+              context: a.context, expiresAt: a.expiresAt, createdAt: a.createdAt,
+            }))
+          : [];
+        runtimeJson(res, 200, { ok: true, items: approvals });
+        return;
+      }
+      if (method === 'POST' && url === '/api/policy/define') {
+        const body = await readJson(req);
+        if (!body || typeof body !== 'object') { runtimeJson(res, 400, { ok: false, error: 'invalid_body' }); return; }
+        const out = engine.define(body, { owner });
+        if (!out.ok) {
+          runtimeJson(res, out.reason === 'conflict' ? 409 : 400, { ok: false, error: out.reason, errors: (out as { errors?: string[] }).errors });
+          return;
+        }
+        runtimeJson(res, 200, { ok: true, policyId: out.policy.policyId, version: out.policy.version, integrityHash: out.integrityHash });
+        return;
+      }
+      if (method === 'POST' && url === '/api/policy/revoke') {
+        const body = await readJson(req);
+        if (!body || typeof body !== 'object') { runtimeJson(res, 400, { ok: false, error: 'invalid_body' }); return; }
+        const { policyId, version, reason } = body as Record<string, unknown>;
+        const loaded = engine.load(String(policyId ?? ''), String(version ?? ''));
+        if (!loaded.ok) { runtimeJson(res, 404, { ok: false, error: 'policy_not_found' }); return; }
+        if (loaded.policy.owner !== owner) { runtimeJson(res, 404, { ok: false, error: 'policy_not_found' }); return; }
+        const revoked: Record<string, unknown> = {
+          ...loaded.policy, status: 'revoked', updatedAt: Math.floor(Date.now() / 1000),
+          audit: { createdBy: owner, reason: typeof reason === 'string' ? reason.slice(0, 256) : 'revoked via API' },
+        };
+        // Revocation is a NEW document under the same identity with bumped version:
+        const parts = loaded.policy.version.split('.').map(Number);
+        const nextVersion = `${parts[0] ?? 0}.${parts[1] ?? 0}.${(parts[2] ?? 0) + 1}`;
+        const out = engine.define({ ...revoked, version: nextVersion }, { owner });
+        if (!out.ok) { runtimeJson(res, 400, { ok: false, error: out.reason, errors: (out as { errors?: string[] }).errors }); return; }
+        runtimeJson(res, 200, { ok: true, policyId: out.policy.policyId, version: out.policy.version, status: 'revoked' });
+        return;
+      }
+      runtimeJson(res, 404, { ok: false, error: 'not_found' });
+      return;
+    }
+
+    // ── Workflows (durable orchestration) ──────────────────────────────────
+    if (url.startsWith('/api/workflows')) {
+      if (!deps.workflows) {
+        runtimeJson(res, 503, { ok: false, error: 'workflows_unavailable' });
+        return;
+      }
+      const session = requireBearerSession(req, res);
+      if (!session) return;
+      const owner = session.walletAddress;
+      const engine = deps.workflows;
+
+      if (method === 'POST' && url === '/api/workflows/validate') {
+        const body = await readJson(req);
+        if (!body || typeof body !== 'object') { runtimeJson(res, 400, { ok: false, error: 'invalid_body' }); return; }
+        const def = { ...(body as Record<string, unknown>), owner: (body as Record<string, unknown>)['owner'] ?? owner, coordinatorAgentId: (body as Record<string, unknown>)['coordinatorAgentId'] ?? session.agentId };
+        const v = validateWorkflowDefinition(def, {
+          skills: deps.skillsRegistry ?? null,
+          agentOwner: (agentId: string) => (agentId === session.agentId ? owner : (deps.workflowsAgentOwner?.(agentId) ?? null)),
+        });
+        runtimeJson(res, v.ok ? 200 : 400, v.ok
+          ? { ok: true, workflowId: v.definition.workflowId, version: v.definition.version, integrityHash: v.integrityHash, stepCount: v.definition.steps.length }
+          : { ok: false, error: v.reason, errors: v.errors });
+        return;
+      }
+      if (method === 'POST' && url === '/api/workflows/define') {
+        const body = await readJson(req);
+        if (!body || typeof body !== 'object') { runtimeJson(res, 400, { ok: false, error: 'invalid_body' }); return; }
+        const def = { ...(body as Record<string, unknown>), owner, coordinatorAgentId: (body as Record<string, unknown>)['coordinatorAgentId'] ?? session.agentId };
+        if (String(def['coordinatorAgentId']) !== session.agentId) { runtimeJson(res, 403, { ok: false, error: 'agent_mismatch' }); return; }
+        const out = engine.define(def, {
+          skills: deps.skillsRegistry ?? null,
+          agentOwner: (agentId: string) => (agentId === session.agentId ? owner : (deps.workflowsAgentOwner?.(agentId) ?? null)),
+        });
+        runtimeJson(res, out.ok ? 200 : 400, out.ok
+          ? { ok: true, workflowId: out.stored!.workflowId, version: out.stored!.version, integrityHash: out.stored!.integrityHash }
+          : { ok: false, error: out.reason, errors: (out as { errors?: string[] }).errors });
+        return;
+      }
+      if (method === 'POST' && url === '/api/workflows/start') {
+        const body = await readJson(req);
+        if (!body || typeof body !== 'object') { runtimeJson(res, 400, { ok: false, error: 'invalid_body' }); return; }
+        const { workflowId, version, idempotencyKey } = body as Record<string, unknown>;
+        const out = engine.start({
+          workflowId: String(workflowId ?? ''), version: String(version ?? ''),
+          owner, idempotencyKey: String(idempotencyKey ?? ''),
+        });
+        if (!out.ok) { runtimeJson(res, 400, { ok: false, error: out.reason }); return; }
+        runtimeJson(res, out.deduplicated ? 200 : 201, {
+          ok: true, instanceId: out.instance.instanceId, workflowId: out.instance.workflowId,
+          version: out.instance.version, status: out.instance.status, deduplicated: out.deduplicated,
+        });
+        return;
+      }
+      if (method === 'GET' && url === '/api/workflows') {
+        const items = engine.listForOwner(owner).map((i) => ({
+          instanceId: i.instanceId, workflowId: i.workflowId, version: i.version,
+          status: i.status, coordinatorAgentId: i.coordinatorAgentId, createdAt: i.createdAt,
+        }));
+        runtimeJson(res, 200, { ok: true, items });
+        return;
+      }
+      const m = url.match(/^\/api\/workflows\/([^/]+)(?:\/(tick|cancel|reconcile))?$/);
+      if (m) {
+        const instanceId = m[1]!;
+        const action = m[2];
+        const inst = engine.get(instanceId);
+        if (!inst || inst.owner !== owner) { runtimeJson(res, 404, { ok: false, error: 'workflow_not_found' }); return; }
+        if (method === 'GET' && !action) {
+          const after = engine.advance(instanceId);
+          runtimeJson(res, 200, {
+            ok: true,
+            instance: after ? { instanceId: after.instanceId, workflowId: after.workflowId, version: after.version, status: after.status, coordinatorAgentId: after.coordinatorAgentId, network: after.network, createdAt: after.createdAt, updatedAt: after.updatedAt } : null,
+            steps: engine.stepsOf(instanceId).map((s) => ({
+              stepId: s.stepId, agentId: s.agentId, skillId: s.skillId, skillVersion: s.skillVersion,
+              state: s.state, attempt: s.attempt, taskId: s.taskId, outputText: s.outputText, detail: s.detail,
+            })),
+          });
+          return;
+        }
+        if (method === 'POST' && action === 'tick') {
+          const after = engine.advance(instanceId);
+          runtimeJson(res, 200, { ok: true, status: after?.status ?? null });
+          return;
+        }
+        if (method === 'POST' && action === 'cancel') {
+          const out = engine.cancel(instanceId, owner);
+          runtimeJson(res, out.ok ? 200 : 400, out.ok ? { ok: true, status: 'cancelled' } : { ok: false, error: out.reason });
+          return;
+        }
+        if (method === 'POST' && action === 'reconcile') {
+          const body = await readJson(req);
+          const stepId = body && typeof body === 'object' ? String((body as Record<string, unknown>)['stepId'] ?? '') : '';
+          const out = engine.reconcileStep(instanceId, stepId, owner);
+          runtimeJson(res, out.ok ? 200 : 400, out.ok ? { ok: true, state: out.state } : { ok: false, error: out.reason });
+          return;
+        }
+      }
+      runtimeJson(res, 404, { ok: false, error: 'not_found' });
+      return;
+    }
+
+    if (method === 'GET' && url === '/api/skills') {
+      if (!deps.skillsRegistry) {
+        runtimeJson(res, 503, { ok: false, error: 'skills_unavailable' });
+        return;
+      }
+      const session = requireBearerSession(req, res);
+      if (!session) return;
+      const q = new URL(req.url ?? '/', 'http://x').searchParams;
+      const status = q.get('status');
+      runtimeJson(res, 200, {
+        ok: true,
+        skills: deps.skillsRegistry.discover({
+          ...(q.get('capability') !== null ? { capability: q.get('capability')! } : {}),
+          ...(q.get('permission') !== null ? { permission: q.get('permission')! } : {}),
+          ...(q.get('version') !== null ? { version: q.get('version')! } : {}),
+          ...(status !== null ? { status: status as never } : {}),
+        }),
+      });
+      return;
+    }
+
+    if (method === 'POST' && url === '/api/skills/register') {
+      const session = requireBearerSession(req, res);
+      if (!session) return;
+      if (!deps.skillsRegistry) {
+        runtimeJson(res, 503, { ok: false, error: 'skills_unavailable' });
+        return;
+      }
+      const body = await readJson(req);
+      const manifest = body?.['manifest'];
+      if (!manifest || typeof manifest !== 'object') {
+        runtimeJson(res, 400, { ok: false, error: 'invalid_manifest', errors: ['manifest is required'] });
+        return;
+      }
+      // Publisher is stamped from the session; a body-supplied publisher is
+      // never trusted. Registration lands in `validated` (schema passed).
+      const stamped = { ...(manifest as Record<string, unknown>), publisher: session.walletAddress, status: 'validated' };
+      const r = deps.skillsRegistry.register(stamped);
+      if (!r.ok) {
+        runtimeJson(res, r.reason === 'conflict' ? 409 : 400, { ok: false, error: r.reason, ...(r.reason === 'invalid_manifest' ? { errors: r.errors } : { detail: r.detail }) });
+        return;
+      }
+      runtimeJson(res, 200, { ok: true, skillId: r.stored.manifest.skillId, version: r.stored.manifest.version, integrityHash: r.stored.integrityHash, status: r.stored.status });
+      return;
+    }
+
+    const skillLifecycle = async (target: 'active' | 'disabled' | 'revoked'): Promise<void> => {
+      const session = requireBearerSession(req, res);
+      if (session === null) return;
+      if (!deps.skillsRegistry) {
+        runtimeJson(res, 503, { ok: false, error: 'skills_unavailable' });
+        return;
+      }
+      const body = await readJson(req);
+      const skillId = body?.['skillId'];
+      const version = body?.['version'];
+      if (typeof skillId !== 'string' || typeof version !== 'string') {
+        runtimeJson(res, 400, { ok: false, error: 'skillId_and_version_required' });
+        return;
+      }
+      const loaded = deps.skillsRegistry.get(skillId, version);
+      if (!loaded.stored) {
+        runtimeJson(res, 404, { ok: false, error: 'skill_not_found' });
+        return;
+      }
+      if (!skillLifecycleAllowed(session, loaded.stored.publisher)) {
+        runtimeJson(res, 403, { ok: false, error: 'not_authorized_for_skill' });
+        return;
+      }
+      const r = deps.skillsRegistry.setStatus(skillId, version, target);
+      if (!r.ok) {
+        runtimeJson(res, 400, { ok: false, error: r.reason ?? 'invalid_transition' });
+        return;
+      }
+      runtimeJson(res, 200, { ok: true, skillId, version, status: target });
+    };
+    if (method === 'POST' && url === '/api/skills/activate') { await skillLifecycle('active'); return; }
+    if (method === 'POST' && url === '/api/skills/disable') { await skillLifecycle('disabled'); return; }
+    if (method === 'POST' && url === '/api/skills/revoke') { await skillLifecycle('revoked'); return; }
+
+    if (method === 'POST' && url === '/api/skills/grant') {
+      const session = requireBearerSession(req, res);
+      if (!session) return;
+      if (!deps.skillsRegistry) {
+        runtimeJson(res, 503, { ok: false, error: 'skills_unavailable' });
+        return;
+      }
+      const body = await readJson(req);
+      const skillId = body?.['skillId'];
+      const version = body?.['version'];
+      const agentIdHint = body?.['agentId'];
+      if (typeof skillId !== 'string' || typeof version !== 'string' || (agentIdHint !== undefined && agentIdHint !== session.agentId)) {
+        runtimeJson(res, agentIdHint !== undefined && agentIdHint !== session.agentId ? 403 : 400, { ok: false, error: agentIdHint !== undefined && agentIdHint !== session.agentId ? 'agent_mismatch' : 'skillId_and_version_required' });
+        return;
+      }
+      const r = deps.skillsRegistry.grant({ agentId: session.agentId, skillId, version, grantedBy: session.walletAddress });
+      if (!r.ok) {
+        runtimeJson(res, 404, { ok: false, error: 'skill_not_found', reason: r.reason });
+        return;
+      }
+      runtimeJson(res, 200, { ok: true, agentId: session.agentId, skillId, version });
+      return;
+    }
+
+    if (method === 'POST' && url === '/api/skills/grant/revoke') {
+      const session = requireBearerSession(req, res);
+      if (!session) return;
+      if (!deps.skillsRegistry) {
+        runtimeJson(res, 503, { ok: false, error: 'skills_unavailable' });
+        return;
+      }
+      const body = await readJson(req);
+      const skillId = body?.['skillId'];
+      const version = body?.['version'];
+      if (typeof skillId !== 'string' || typeof version !== 'string') {
+        runtimeJson(res, 400, { ok: false, error: 'skillId_and_version_required' });
+        return;
+      }
+      const r = deps.skillsRegistry.revokeGrant({ agentId: session.agentId, skillId, version });
+      if (!r.ok) {
+        runtimeJson(res, 404, { ok: false, error: 'grant_not_found' });
+        return;
+      }
+      runtimeJson(res, 200, { ok: true, agentId: session.agentId, skillId, version, status: 'revoked' });
+      return;
+    }
+
+    if (method === 'POST' && url === '/api/runtime/register') {
+      if (!runtimeRegistry) {
+        runtimeJson(res, 503, { ok: false, error: 'runtime_unavailable' });
+        return;
+      }
+      if (!checkEnrolment(req)) {
+        runtimeLimiter.recordFailure('enrolment:' + String(req.socket.remoteAddress));
+        runtimeJson(res, 401, { ok: false, error: 'invalid_enrolment' });
+        return;
+      }
+      const raw = await readBody(req).catch(() => null);
+      if (raw === null || Buffer.byteLength(raw, 'utf8') > MAX_REGISTER_BODY_BYTES) {
+        runtimeJson(res, 413, { ok: false, error: 'payload_too_large' });
+        return;
+      }
+      let body: Record<string, unknown> | null = null;
+      try {
+        const parsed = JSON.parse(raw);
+        body = parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? (parsed as Record<string, unknown>) : null;
+      } catch {
+        body = null;
+      }
+      if (!body) {
+        runtimeJson(res, 400, { ok: false, error: 'malformed_payload' });
+        return;
+      }
+      const agentId = body['agentId'];
+      const runtimeVersion = body['runtimeVersion'];
+      const protocolVersion = body['protocolVersion'];
+      const network = body['network'];
+      const capabilities = body['capabilities'];
+      const startedAt = body['startedAt'];
+      const runtimeId = body['runtimeId'];
+      if (typeof agentId !== 'string' || !/^\d+$/.test(agentId)) {
+        runtimeJson(res, 400, { ok: false, error: 'agentId_required' });
+        return;
+      }
+      if (
+        typeof runtimeVersion !== 'string' || runtimeVersion.length < 1 || runtimeVersion.length > 64 ||
+        typeof protocolVersion !== 'string' || protocolVersion !== RUNTIME_PROTOCOL_VERSION ||
+        typeof network !== 'string' || network !== config.network ||
+        !Array.isArray(capabilities) || capabilities.length > MAX_CAPABILITIES ||
+        capabilities.some((c) => typeof c !== 'string' || c.length > MAX_CAPABILITY_LENGTH) ||
+        typeof startedAt !== 'number' || !Number.isSafeInteger(startedAt) || startedAt <= 0 ||
+        (runtimeId !== undefined && (typeof runtimeId !== 'string' || !/^[A-Za-z0-9_-]{8,64}$/.test(runtimeId)))
+      ) {
+        runtimeJson(res, 400, { ok: false, error: 'invalid_registration' });
+        return;
+      }
+      const agent = await resolveRuntimeAgent(agentId);
+      if (!agent.ok) {
+        runtimeJson(res, agent.status, { ok: false, error: agent.error, ...(agent.reason !== undefined ? { reason: agent.reason } : {}) });
+        return;
+      }
+      const result = runtimeRegistry.register(
+        {
+          agentId,
+          ownerWalletAddress: agent.ownerAccount,
+          network,
+          ...(runtimeId !== undefined ? { runtimeId } : {}),
+          runtimeVersion,
+          protocolVersion,
+          capabilities: capabilities.map((c) => String(c)),
+          startedAt,
+        },
+        mintRuntimeCredential,
+      );
+      if (!result.ok) {
+        const status = result.reason === 'runtime_id_conflict' ? 409 : result.reason === 'agent_revoked' ? 403 : 400;
+        runtimeJson(res, status, { ok: false, error: result.reason });
+        return;
+      }
+      console.log(`runtime registered runtimeId=${result.record.runtimeId} agentId=${result.record.agentId} version=${result.record.runtimeVersion}`);
+      // The raw secret is returned exactly once, here. Never logged.
+      runtimeJson(res, 200, {
+        ok: true,
+        runtimeId: result.record.runtimeId,
+        agentId: result.record.agentId,
+        ownerWalletAddress: result.record.ownerWalletAddress,
+        network: result.record.network,
+        protocolVersion: result.record.protocolVersion,
+        leaseSeconds: runtimeRegistry.leaseSeconds,
+        heartbeatIntervalSeconds: runtimeRegistry.heartbeatIntervalSeconds,
+        lastSequence: result.record.lastSequence ?? 0,
+        ...(result.secret !== '' ? { credential: `${result.record.runtimeId}.${result.secret}` } : { credential: null, note: 'existing runtime id: keep your stored credential' }),
+      });
+      return;
+    }
+
+    if (method === 'POST' && url === '/api/runtime/heartbeat') {
+      if (!runtimeRegistry) {
+        runtimeJson(res, 503, { ok: false, error: 'runtime_unavailable' });
+        return;
+      }
+      const raw = await readBody(req).catch(() => null);
+      if (raw === null || Buffer.byteLength(raw, 'utf8') > MAX_HEARTBEAT_BODY_BYTES) {
+        runtimeJson(res, 413, { ok: false, error: 'payload_too_large' });
+        return;
+      }
+      const parsedCred = parseRuntimeBearer(req.headers['authorization']);
+      const limiterKey = parsedCred ? 'rt:' + parsedCred.runtimeId : 'rt:anon';
+      if (runtimeLimiter.isLimited(limiterKey)) {
+        runtimeJson(res, 429, { ok: false, error: 'rate_limited' });
+        return;
+      }
+      let body: Record<string, unknown> | null = null;
+      try {
+        const parsed = JSON.parse(raw);
+        body = parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? (parsed as Record<string, unknown>) : null;
+      } catch {
+        body = null;
+      }
+      if (!body) {
+        runtimeJson(res, 400, { ok: false, error: 'malformed_payload' });
+        return;
+      }
+      const runtimeId = body['runtimeId'];
+      const agentId = body['agentId'];
+      const sequence = body['sequence'];
+      const sentAt = body['sentAt'];
+      const health = body['health'];
+      const capabilities = body['capabilities'];
+      const detail = body['diagnostics'];
+      if (
+        typeof runtimeId !== 'string' || typeof agentId !== 'string' ||
+        typeof sequence !== 'number' || !Number.isSafeInteger(sequence) || sequence < 1 ||
+        typeof sentAt !== 'number' || !Number.isSafeInteger(sentAt) ||
+        (health !== 'ok' && health !== 'degraded' && health !== 'unhealthy') ||
+        (capabilities !== undefined && (!Array.isArray(capabilities) || capabilities.length > MAX_CAPABILITIES || capabilities.some((c) => typeof c !== 'string' || c.length > MAX_CAPABILITY_LENGTH))) ||
+        (detail !== undefined && (typeof detail !== 'string' || detail.length > MAX_DIAGNOSTICS_LENGTH))
+      ) {
+        runtimeJson(res, 400, { ok: false, error: 'invalid_heartbeat' });
+        return;
+      }
+      if (parsedCred !== null && parsedCred.runtimeId !== runtimeId) {
+        runtimeJson(res, 403, { ok: false, error: 'runtime_mismatch' });
+        return;
+      }
+      const result = runtimeRegistry.heartbeat(
+        { runtimeId, agentId, sequence, sentAt, health, ...(capabilities !== undefined ? { capabilities: capabilities as string[] } : {}), ...(detail !== undefined ? { detail: detail as string } : {}) },
+        parsedCred ? parsedCred.secret : null,
+      );
+      if (!result.ok) {
+        runtimeLimiter.recordFailure(limiterKey);
+        const status =
+          result.reason === 'malformed_credential' || result.reason === 'unknown_runtime' || result.reason === 'credential_mismatch'
+            ? 401
+            : result.reason === 'agent_mismatch' || result.reason === 'runtime_revoked'
+              ? 403
+              : result.reason === 'stale_sequence' || result.reason === 'stale_timestamp' || result.reason === 'future_timestamp'
+                ? 409
+                : 400;
+        console.log(`runtime heartbeat rejected runtimeId=${runtimeId} agentId=${agentId} reason=${result.reason}`);
+        runtimeJson(res, status, { ok: false, error: result.reason });
+        return;
+      }
+      runtimeLimiter.reset(limiterKey);
+      runtimeJson(res, 200, {
+        ok: true,
+        runtimeId,
+        agentId,
+        sequence,
+        leaseExpiresAt: result.leaseExpiresAt,
+        status: result.status,
+      });
+      return;
+    }
+
+    if (method === 'GET' && url === '/api/runtime/status') {
+      const session = requireBearerSession(req, res);
+      if (!session) return;
+      if (!runtimeRegistry) {
+        runtimeJson(res, 200, { ok: true, agentId: session.agentId, status: 'UNKNOWN', instances: [], lastHeartbeatAt: null });
+        return;
+      }
+      const q = new URL(req.url ?? '/', 'http://x').searchParams;
+      const hint = q.get('agentId');
+      if (hint !== null && hint !== '' && hint !== session.agentId) {
+        runtimeJson(res, 403, { ok: false, error: 'agent_mismatch' });
+        return;
+      }
+      const agg = runtimeRegistry.agentRuntimeStatus(session.agentId);
+      runtimeJson(res, 200, { ok: true, agentId: session.agentId, ...agg });
+      return;
+    }
+
+    if (method === 'GET' && url === '/api/runtime/instances') {
+      const session = requireBearerSession(req, res);
+      if (!session) return;
+      if (!runtimeRegistry) {
+        runtimeJson(res, 200, { ok: true, instances: [] });
+        return;
+      }
+      const q = new URL(req.url ?? '/', 'http://x').searchParams;
+      const owner = q.get('owner');
+      if (owner !== null && owner !== '' && owner !== session.walletAddress) {
+        runtimeJson(res, 403, { ok: false, error: 'owner_mismatch' });
+        return;
+      }
+      const agentHint = q.get('agentId');
+      if (agentHint !== null && agentHint !== '' && agentHint !== session.agentId) {
+        runtimeJson(res, 403, { ok: false, error: 'agent_mismatch' });
+        return;
+      }
+      const nowSec = runtimeRegistry.nowSeconds();
+      const rows = runtimeRegistry.listForOwner(session.walletAddress, session.agentId);
+      runtimeJson(res, 200, {
+        ok: true,
+        agentId: session.agentId,
+        instances: rows.map((r) => ({
+          runtimeId: r.runtimeId,
+          runtimeVersion: r.runtimeVersion,
+          protocolVersion: r.protocolVersion,
+          capabilities: r.capabilities,
+          status: runtimeRegistry.instanceStatus(r, nowSec),
+          registeredAt: r.registeredAt,
+          startedAt: r.startedAt,
+          lastHeartbeatAt: r.lastHeartbeatAt,
+          leaseExpiresAt: r.leaseExpiresAt,
+          lastSequence: r.lastSequence,
+          lastHealth: r.lastHealth,
+          lastDetail: r.lastDetail,
+          revokedAt: r.revokedAt,
+        })),
+      });
+      return;
+    }
+
+    if (method === 'POST' && url === '/api/runtime/revoke') {
+      const session = requireBearerSession(req, res);
+      if (!session) return;
+      if (!runtimeRegistry) {
+        runtimeJson(res, 503, { ok: false, error: 'runtime_unavailable' });
+        return;
+      }
+      const body = await readJson(req);
+      const runtimeId = body?.['runtimeId'];
+      if (typeof runtimeId !== 'string' || runtimeId === '') {
+        runtimeJson(res, 400, { ok: false, error: 'runtimeId_required' });
+        return;
+      }
+      const rec = runtimeRegistry.get(runtimeId);
+      // Owner-scoped: another owner's runtime is indistinguishable from unknown.
+      if (!rec || rec.ownerWalletAddress !== session.walletAddress) {
+        runtimeJson(res, 404, { ok: false, error: 'runtime_not_found' });
+        return;
+      }
+      const result = runtimeRegistry.revoke(runtimeId);
+      if (!result.ok) {
+        runtimeJson(res, 404, { ok: false, error: 'runtime_not_found' });
+        return;
+      }
+      runtimeJson(res, 200, { ok: true, runtimeId, status: 'revoked' });
+      return;
+    }
+
+    // Authenticated signing boundary: a runtime asks the control plane to
+    // sign ONE digest for ITS agent/wallet. The request is bound to the
+    // runtime credential, the agent, the wallet record and the network;
+    // the wallet manager then applies its own binding + permission +
+    // spending-limit + reservation checks and the vault gate. No key
+    // material ever crosses this boundary. Fail closed: no signer wired or
+    // a locked vault means no signature, ever.
+    if (method === 'POST' && url === '/api/runtime/sign') {
+      if (!runtimeRegistry) {
+        runtimeJson(res, 503, { ok: false, error: 'signing_unavailable' });
+        return;
+      }
+      const parsedCred = parseRuntimeBearer(req.headers['authorization']);
+      const limiterKey = parsedCred ? 'sign:' + parsedCred.runtimeId : 'sign:anon';
+      if (runtimeLimiter.isLimited(limiterKey)) {
+        runtimeJson(res, 429, { ok: false, error: 'rate_limited' });
+        return;
+      }
+      const body = await readJson(req);
+      if (!body) {
+        runtimeJson(res, 400, { ok: false, error: 'malformed_payload' });
+        return;
+      }
+      const agentId = body['agentId'];
+      const walletId = body['walletId'];
+      const network = body['network'];
+      const digestHex = body['digestHex'];
+      const recipient = body['recipient'];
+      const amountMicroCcd = body['amountMicroCcd'];
+      const context = body['context'];
+      const reservationId = body['reservationId'];
+      const approvalToken = body['approvalToken'];
+      if (
+        typeof agentId !== 'string' || !/^\d+$/.test(agentId) ||
+        typeof walletId !== 'string' || walletId === '' ||
+        typeof network !== 'string' || network !== config.network ||
+        typeof digestHex !== 'string' || !/^[0-9a-f]{64}$/.test(digestHex) ||
+        (recipient !== undefined && (typeof recipient !== 'string' || !validAddress(recipient))) ||
+        (amountMicroCcd !== undefined && (typeof amountMicroCcd !== 'string' || !/^\d+$/.test(amountMicroCcd))) ||
+        (context !== undefined && (typeof context !== 'string' || context.length > 256)) ||
+        (reservationId !== undefined && typeof reservationId !== 'string') ||
+        (approvalToken !== undefined && (typeof approvalToken !== 'string' || approvalToken === ''))
+      ) {
+        runtimeJson(res, 400, { ok: false, error: 'invalid_sign_request' });
+        return;
+      }
+      const fail = (status: number, error: string): void => {
+        runtimeLimiter.recordFailure(limiterKey);
+        console.log(`runtime sign rejected agentId=${agentId} walletId=${walletId} error=${error}`);
+        runtimeJson(res, status, { ok: false, error });
+      };
+      if (parsedCred === null) {
+        fail(401, 'malformed_credential');
+        return;
+      }
+      const rec = runtimeRegistry.get(parsedCred.runtimeId);
+      if (!rec) {
+        fail(401, 'unknown_runtime');
+        return;
+      }
+      if (rec.status === 'revoked') {
+        fail(403, 'runtime_revoked');
+        return;
+      }
+      if (!runtimeSecretMatches(parsedCred.secret, rec.secretHash)) {
+        fail(401, 'credential_mismatch');
+        return;
+      }
+      if (rec.agentId !== agentId) {
+        fail(403, 'agent_mismatch');
+        return;
+      }
+      if (rec.network !== network) {
+        fail(403, 'wrong_network');
+        return;
+      }
+      if (!wallets) {
+        runtimeJson(res, 503, { ok: false, error: 'signing_unavailable' });
+        return;
+      }
+      const wallet = wallets.get(walletId);
+      if (!wallet) {
+        runtimeJson(res, 404, { ok: false, error: 'wallet_not_found' });
+        return;
+      }
+      if (wallet.agentId !== agentId) {
+        fail(403, 'agent_mismatch');
+        return;
+      }
+      if (wallet.network !== network) {
+        fail(403, 'wrong_network');
+        return;
+      }
+      if (!deps.signing) {
+        runtimeJson(res, 503, { ok: false, error: 'signing_unavailable' });
+        return;
+      }
+      // Unified policy boundary: every signing request is decided here
+      // before the signing service is touched. A deny never reaches the
+      // signer; an approval requirement must be satisfied by a single-use
+      // approval bound to this exact request digest.
+      if (deps.policy) {
+        const decision = deps.policy.decide({
+          agentId,
+          runtimeId: rec.runtimeId,
+          owner: wallet.ownerWalletAddress,
+          action: 'wallet.sign',
+          resource: walletId,
+          network,
+          ...(amountMicroCcd !== undefined ? { amountMicroCcd } : {}),
+          ...(recipient !== undefined ? { recipient } : {}),
+          domainCheck: () => {
+            if (!deps.permissions || recipient === undefined || amountMicroCcd === undefined) return { ok: true };
+            const assessed = deps.permissions.assessSpend({
+              walletAddress: wallet.ownerWalletAddress, agentId, network, recipient, amountMicroCcd,
+            });
+            return assessed.ok ? { ok: true } : { ok: false, reason: assessed.reason };
+          },
+        });
+        if (decision.result === 'DENY') {
+          runtimeJson(res, 403, { ok: false, error: 'policy_denied', reason: decision.reasonCode, decisionId: decision.decisionId });
+          return;
+        }
+        if (decision.result === 'REQUIRE_APPROVAL') {
+          if (typeof approvalToken !== 'string' || approvalToken === '') {
+            runtimeJson(res, 409, { ok: false, error: 'approval_required', reason: decision.reasonCode, decisionId: decision.decisionId });
+            return;
+          }
+          const consumed = deps.permissions?.consumeApproval(approvalToken, {
+            walletAddress: wallet.ownerWalletAddress, agentId, network,
+            recipient: recipient ?? '', amountMicroCcd: amountMicroCcd ?? '0', context: digestHex,
+          });
+          if (!consumed?.ok) {
+            runtimeJson(res, 403, { ok: false, error: 'approval_invalid', reason: consumed?.reason ?? 'approval_unavailable', decisionId: decision.decisionId });
+            return;
+          }
+        }
+      }
+      const result = deps.signing.signDigest({
+        walletId,
+        agentId,
+        ownerWalletAddress: wallet.ownerWalletAddress,
+        network,
+        digest: Buffer.from(digestHex, 'hex'),
+        ...(reservationId !== undefined ? { reservationId } : {}),
+        params: {
+          ...(recipient !== undefined ? { recipient } : {}),
+          ...(amountMicroCcd !== undefined ? { amountMicroCcd } : {}),
+          ...(context !== undefined ? { context } : {}),
+        },
+      });
+      if (!result.ok) {
+        const status =
+          result.reason === 'vault_locked' || result.reason === 'signing_identity_missing' || result.reason === 'key_absent'
+            ? 423
+            : result.reason === 'wallet_not_found'
+              ? 404
+              : result.reason === 'agent_mismatch' || result.reason === 'owner_mismatch' || result.reason === 'wrong_network'
+                ? 403
+                : 422;
+        console.log(`runtime sign refused runtimeId=${rec.runtimeId} agentId=${agentId} walletId=${walletId} reason=${result.reason}`);
+        runtimeJson(res, status, { ok: false, error: result.reason });
+        return;
+      }
+      runtimeLimiter.reset(limiterKey);
+      console.log(`runtime sign ok runtimeId=${rec.runtimeId} agentId=${agentId} walletId=${walletId} digest=${digestHex.slice(0, 8)}`);
+      runtimeJson(res, 200, {
+        ok: true,
+        runtimeId: rec.runtimeId,
+        agentId,
+        walletId,
+        signature: result.signature,
+        publicKeyHex: result.publicKeyHex,
+      });
       return;
     }
 

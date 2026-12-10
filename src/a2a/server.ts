@@ -156,6 +156,21 @@ export interface A2AServerOptions {
    * when this is wired (no implicit trust).
    */
   credentialVerifier?: (token: string, ctx: { audienceAgentId: string; action: string; resource: string; network: string }) => { ok: boolean; subjectAgentId?: string; reason?: string } | null;
+  /**
+   * Unified policy boundary for paid execution. When wired, a paid skill is
+   * only executed after ALLOW for (provider agent, payment.authorize) with
+   * the settled amount and payer as the resource evidence; the payment
+   * verification path itself is unchanged and still mandatory.
+   */
+  policy?: {
+    decide(req: {
+      agentId: string; owner: string; action: 'payment.authorize'; resource: string;
+      network: string; amountMicroCcd: string | null; recipient: string | null;
+      domainCheck?: () => { ok: true } | { ok: false; reason: string };
+    }): { result: 'ALLOW' | 'DENY' | 'REQUIRE_APPROVAL'; reasonCode: string; decisionId: string };
+  } | null;
+  /** Owner account the A2A provider's policy decisions are scoped to. */
+  policyOwner?: string | null;
 }
 
 const MAX_JSON_BODY_BYTES = 1024 * 1024;
@@ -401,6 +416,8 @@ export class A2AServer {
   /** Bearer token gating the task surfaces (null = no gate; loopback-only boundary). */
   private readonly taskToken: string | null;
   private readonly credentialVerifier: NonNullable<A2AServerOptions['credentialVerifier']> | null;
+  private readonly policy: A2AServerOptions['policy'];
+  private readonly policyOwner: string | null;
   /**
    * Per-task promise chains serializing payment submissions for one task
    * inside this process: a second submission waits for the first to
@@ -436,6 +453,8 @@ export class A2AServer {
     this.nowSeconds = opts.nowSeconds ?? (() => Math.floor(Date.now() / 1000));
     this.taskToken = opts.taskToken ?? null;
     this.credentialVerifier = opts.credentialVerifier ?? null;
+    this.policy = opts.policy ?? null;
+    this.policyOwner = opts.policyOwner ?? null;
     this.cardJson = JSON.stringify(this.agentCard);
     this.cardEtag = `"${createHash('sha256').update(this.cardJson).digest('hex').slice(0, 32)}"`;
   }
@@ -865,6 +884,51 @@ export class A2AServer {
       return { ...failed, ambiguous: false };
     }
 
+    // PRE-SETTLEMENT policy gate: authorization is decided BEFORE any
+    // facilitator verification, signing, or settlement may occur. A DENY
+    // here means nothing is verified, signed, settled, or broadcast for
+    // this payment. REQUIRE_APPROVAL holds the task in INPUT_REQUIRED
+    // (resubmittable) without any settlement. The gate is skipped only when
+    // the payment was ALREADY settled on chain in a previous attempt —
+    // that settlement is a historical fact; execution is still re-authorized
+    // by the post-chain re-evaluation before executeSkill.
+    if (this.policy && record?.paymentStatus !== 'settled') {
+      const decision = this.policy.decide({
+        agentId: this.agentId,
+        owner: this.policyOwner ?? '',
+        action: 'payment.authorize',
+        resource: record?.skillId ?? 'paid_task',
+        network: requirements.network,
+        amountMicroCcd: requirements.amount ?? null,
+        recipient: requirements.payTo ?? this.payTo,
+      });
+      if (decision.result === 'DENY') {
+        const failed = this.failTask(task, `payment policy denied: ${decision.reasonCode}`, `policy deny before settlement: ${decision.reasonCode} (decision ${decision.decisionId})`, 'failed');
+        return { ...failed, ambiguous: false };
+      }
+      if (decision.result === 'REQUIRE_APPROVAL') {
+        const waiting: Task = {
+          ...task,
+          status: {
+            state: 'TASK_STATE_INPUT_REQUIRED',
+            message: this.newMessage('ROLE_AGENT', `Payment authorization requires approval (${decision.reasonCode}). No settlement has occurred. Resubmit after the required approval is in place.`),
+            timestamp: a2aTimestamp(this.now()),
+          },
+        };
+        const written = this.taskStore.updateIf(
+          task.id,
+          { task: waiting, taskState: 'TASK_STATE_INPUT_REQUIRED', detail: `policy require approval before settlement: ${decision.reasonCode} (decision ${decision.decisionId})` },
+          { taskState: 'TASK_STATE_INPUT_REQUIRED' },
+        );
+        if (written === null) {
+          const stored = this.taskStore.get(task.id);
+          const storedTask = stored ? this.taskStore.taskOf(stored) : null;
+          return { task: storedTask ?? task, events: [{ task: storedTask ?? task }], ambiguous: false };
+        }
+        return { task: waiting, events: [{ task: waiting }], ambiguous: true };
+      }
+    }
+
     let verify: Awaited<ReturnType<ConsumerFacilitator['verify']>>;
     try {
       verify = await this.facilitator.verify(payload, requirements);
@@ -1203,6 +1267,52 @@ export class A2AServer {
     let completed: Task;
     let events: StreamEvent[];
     try {
+      // Claim the execution first (compare-and-swap from awaiting payment to
+      // WORKING): a cancel or a concurrent writer that landed in the meantime
+      // wins, and the skill runs at most once for this task.
+      const claimed = this.taskStore.updateIf(
+        task.id,
+        {
+          task: { ...task, status: { state: 'TASK_STATE_WORKING', timestamp: a2aTimestamp(this.now()) } },
+          taskState: 'TASK_STATE_WORKING',
+          detail: `skill ${skillId} execution claimed after settlement tx=${settle.transaction}`,
+        },
+        { taskState: 'TASK_STATE_INPUT_REQUIRED', paymentStatus: 'settled' },
+      );
+      if (claimed === null) {
+        const stored = this.taskStore.get(task.id);
+        const storedTask = stored ? this.taskStore.taskOf(stored) : null;
+        const current = storedTask ?? task;
+        return { task: current, events: [{ task: current }], ambiguous: false };
+      }
+      if (this.policy) {
+        const decision = this.policy.decide({
+          agentId: this.agentId,
+          owner: this.policyOwner ?? '',
+          action: 'payment.authorize',
+          resource: skillId,
+          network: this.network,
+          amountMicroCcd: settle.amount ?? null,
+          recipient: this.payTo,
+        });
+        if (decision.result !== 'ALLOW') {
+          // Post-settlement refusal: keep every settlement receipt
+          // (paymentStatus stays settled, tx hash and digest are
+          // preserved) and hold the task INPUT_REQUIRED with the
+          // refusal recorded. No second settlement is attempted, and
+          // no refund is claimed (none exists).
+          const held: Task = {
+            ...task,
+            status: {
+              state: 'TASK_STATE_INPUT_REQUIRED',
+              message: this.newMessage('ROLE_AGENT', `Payment settled on chain, but execution policy refused it (${decision.reasonCode}). Settlement evidence is preserved; the payment will not settle a second time.`),
+              timestamp: a2aTimestamp(this.now()),
+            },
+          };
+          this.taskStore.updateIf(task.id, { task: held, taskState: 'TASK_STATE_INPUT_REQUIRED', detail: `policy_${decision.result.toLowerCase()}:${decision.reasonCode}` }, { taskState: 'TASK_STATE_WORKING' });
+          return { task: held, events: [{ task: held }], ambiguous: false };
+        }
+      }
       ({ task: completed, events } = this.executeSkill(task, skillId, inputText));
     } catch (e) {
       // The skill threw AFTER the payment settled: the durable record
@@ -1232,7 +1342,7 @@ export class A2AServer {
           paymentStatus: 'settled',
           detail: `skill execution failed after settlement: ${(e as Error).message} — settled+INPUT_REQUIRED, resubmission allowed, no second settle`,
         },
-        { taskState: 'TASK_STATE_INPUT_REQUIRED' },
+        { taskState: 'TASK_STATE_WORKING' },
       );
       if (waitingWritten === null) {
         const stored = this.taskStore.get(task.id);
@@ -1265,7 +1375,7 @@ export class A2AServer {
         paymentStatus: 'settled',
         detail: `skill ${skillId} completed after settlement tx=${settle.transaction} (${chainEvidence})`,
       },
-      { taskState: 'TASK_STATE_INPUT_REQUIRED', paymentStatus: 'settled' },
+      { taskState: 'TASK_STATE_WORKING', paymentStatus: 'settled' },
     );
     if (written === null) {
       const stored = this.taskStore.get(task.id);
@@ -1475,8 +1585,24 @@ export class A2AServer {
         paymentStatus: 'not_required',
       });
       const inputText = partText(message.parts);
+      // Claim before executing: only the writer that moves SUBMITTED →
+      // WORKING runs the skill (a concurrent cancel wins instead).
+      const claimed = this.taskStore.updateIf(
+        taskId,
+        { task: { ...baseTask, status: { state: 'TASK_STATE_WORKING', timestamp: a2aTimestamp(this.now()) } }, taskState: 'TASK_STATE_WORKING', detail: `skill ${skill.id} execution claimed (free)` },
+        { taskState: 'TASK_STATE_SUBMITTED' },
+      );
+      if (claimed === null) {
+        const stored = this.taskStore.get(taskId);
+        const current = stored ? (this.taskStore.taskOf(stored) ?? baseTask) : baseTask;
+        return { task: current, events: [{ task: current }] };
+      }
       const { task: completed, events } = this.executeSkill(baseTask, skill.id, inputText);
-      this.taskStore.update(taskId, { task: completed, taskState: 'TASK_STATE_COMPLETED', detail: `skill ${skill.id} completed (free)` });
+      this.taskStore.updateIf(
+        taskId,
+        { task: completed, taskState: 'TASK_STATE_COMPLETED', detail: `skill ${skill.id} completed (free)` },
+        { taskState: 'TASK_STATE_WORKING' },
+      );
       return { task: completed, events: [{ task: baseTask }, ...events] };
     }
 

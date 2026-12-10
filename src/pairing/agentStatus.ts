@@ -21,7 +21,7 @@ export type RegistryStatus = 'active' | 'revoked' | 'unknown';
 export type VerificationStatus = 'verified' | 'rejected' | 'inconclusive' | 'unknown';
 export type WalletStatus = 'provisioned' | 'not_provisioned' | 'unknown';
 export type FundingStatus = 'funded' | 'unfunded' | 'unknown';
-export type RuntimeStatus = 'unknown' | 'not_registered';
+export type RuntimeStatus = 'ONLINE' | 'OFFLINE' | 'DEGRADED' | 'UNKNOWN' | 'REVOKED' | 'not_registered';
 /**
  * Derived display state. Precedence is documented and tested:
  *   MISSING        no wallet record and no registry record for the agent
@@ -54,6 +54,18 @@ export interface AgentStatusView extends AgentStatusChannels {
   overallStatus: OverallStatus;
   /** Why the overall state is what it is (short, non-secret, ordered). */
   reasons: string[];
+  /** Per-instance runtime evidence (present when a registry is wired). */
+  runtimeInstances?: Array<{
+    runtimeId: string;
+    status: string;
+    lastHeartbeatAt: number | null;
+    leaseExpiresAt: number | null;
+    lastSequence: number | null;
+    runtimeVersion: string;
+    lastHealth: string | null;
+    lastDetail: string | null;
+  }>;
+  lastHeartbeatAt?: number | null;
 }
 
 export interface AgentStatusInputs {
@@ -63,6 +75,11 @@ export interface AgentStatusInputs {
   verification: { trusted: boolean; verdict?: 'TRUSTED' | 'REJECTED' | 'INCONCLUSIVE'; reason?: string } | null;
   /** Owner-scoped wallet record, or null when the owner has none for this agent. */
   wallet: { status: string; fundingStatus: string } | null;
+  /**
+   * Server-derived runtime status from the runtime registry, when the
+   * control plane has one wired. Absent = no runtime evidence exists.
+   */
+  runtime?: RuntimeStatus;
 }
 
 /** Map a CIS-8004 record status string to the closed vocabulary. */
@@ -96,8 +113,9 @@ export function deriveAgentStatus(inputs: AgentStatusInputs): AgentStatusView {
   const fundingRaw = inputs.wallet?.fundingStatus;
   const fundingStatus: FundingStatus =
     fundingRaw === 'funded' ? 'funded' : fundingRaw === 'unfunded' ? 'unfunded' : 'unknown';
-  // No runtime evidence exists: never claim a runtime.
-  const runtimeStatus: RuntimeStatus = 'not_registered';
+  // Runtime liveness comes only from the runtime registry's persisted
+  // evidence. Without it, no runtime is claimed.
+  const runtimeStatus: RuntimeStatus = inputs.runtime ?? 'not_registered';
 
   const reasons: string[] = [];
   let overallStatus: OverallStatus;
@@ -126,7 +144,11 @@ export function deriveAgentStatus(inputs: AgentStatusInputs): AgentStatusView {
       verificationStatus === 'unknown' ? 'identity verification unavailable' : '',
     );
   }
-  reasons.push('runtime not registered: no liveness evidence');
+  reasons.push(
+    inputs.runtime === undefined
+      ? 'runtime not registered: no liveness evidence'
+      : `runtime evidence: ${inputs.runtime.toLowerCase()}`,
+  );
   return {
     registryStatus,
     verificationStatus,
