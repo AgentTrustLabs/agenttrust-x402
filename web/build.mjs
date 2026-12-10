@@ -83,6 +83,8 @@ copyFileSync(join(root, 'api-routing.mjs'), join(root, 'dist', 'api-routing.mjs'
 copyFileSync(join(root, 'a2a-client.mjs'), join(root, 'dist', 'a2a-client.mjs'));
 copyFileSync(join(root, 'agent-identity.mjs'), join(root, 'dist', 'agent-identity.mjs'));
 copyFileSync(join(root, 'ownership-proof.html'), join(root, 'dist', 'ownership-proof.html'));
+copyFileSync(join(root, 'registration-sign.bundle.mjs'), join(root, 'dist', 'registration-sign.bundle.mjs'));
+copyFileSync(join(root, 'cis8004-schema.b64'), join(root, 'dist', 'cis8004-schema.b64'));
 console.log('built dist/index.html (landing)');
 console.log(`built dist/app.html (pairing: ${pairingBase || '(same origin)'}, resource: ${resourceBase || legacyBase || '(not configured)'}, a2a: ${a2aBase || '(not configured)'})`);
 console.log('built dist/hero.webp');
