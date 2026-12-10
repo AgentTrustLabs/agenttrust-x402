@@ -52,6 +52,17 @@ export interface PairingServerConfig {
    * authorization always uses the pairing record's wallet address.
    */
   ownerPrimaryAccount?: string;
+  /**
+   * Provisioning authorizer (delegate / operator) for the configured
+   * agent: the registry owner for that agent's token, resolved per
+   * token by the launcher from verified agent identity — never a
+   * global constant and never a default. It names the same account
+   * as the registry owner for the token (and the same account as
+   * `ownerPrimaryAccount` for the configured agent). When absent
+   * the config reports null and the page leaves the delegate
+   * unresolved (fail closed) rather than guessing an authorizer.
+   */
+  provisioningAuthorizer?: string;
 }
 
 /** Provisioning challenges issued by the wallet routes (short-lived, single-use). */
@@ -75,6 +86,14 @@ export interface PairingServerDeps {
   getAccountInfo: (address: string) => Promise<AccountInfo | null>;
   /** CIS-8004 identity + Agent Card verification. */
   verifyAgentIdentity: (agentId: string, network: string) => Promise<AgentIdentityVerification>;
+  /**
+   * Resolve the provisioning authorizer (registry owner) for one
+   * agent token id. The production launcher wires the registry
+   * resolver; when absent, GET /api/config answers a non-default
+   * `agentId` with a null authorizer (fail closed) instead of
+   * reporting the default agent's authorizer for another token.
+   */
+  resolveProvisioningAuthorizer?: (agentId: string) => Promise<string | null>;
   /** Permission manager. Optional; when absent, permission routes fail closed. */
   permissions?: import('./permissions.js').PermissionManager;
   /**
@@ -401,11 +420,28 @@ function createApiHandler(deps: PairingServerDeps) {
     const method = req.method ?? 'GET';
 
     if (method === 'GET' && url === '/api/config') {
+      // Per-agent resolution: a caller asking for another token gets
+      // that token's registry owner as the authorizer (and owner),
+      // never the default agent's. Without a resolver, or when the
+      // resolution fails, the answer is null for that agent — fail
+      // closed, never the wrong agent's authorizer.
+      const query = new URL(req.url ?? '/', 'http://x').searchParams;
+      const requestedAgent = query.get('agentId');
+      let ownerPrimaryAccount: string | null = config.ownerPrimaryAccount ?? OWNER_PRIMARY_WALLET;
+      let provisioningAuthorizer: string | null = config.provisioningAuthorizer ?? null;
+      if (requestedAgent !== null && requestedAgent !== config.defaultAgentId) {
+        const resolved = deps.resolveProvisioningAuthorizer
+          ? await deps.resolveProvisioningAuthorizer(requestedAgent).catch(() => null)
+          : null;
+        ownerPrimaryAccount = resolved;
+        provisioningAuthorizer = resolved;
+      }
       json(res, 200, {
         ok: true,
         network: config.network,
         defaultAgentId: config.defaultAgentId,
-        ownerPrimaryAccount: config.ownerPrimaryAccount ?? OWNER_PRIMARY_WALLET,
+        ownerPrimaryAccount,
+        provisioningAuthorizer,
         nodeConfigured: true,
         registryConfigured: true,
       });
