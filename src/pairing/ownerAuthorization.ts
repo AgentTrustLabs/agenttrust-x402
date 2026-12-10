@@ -240,7 +240,7 @@ export class OwnerAuthorizationStore {
 
   close(): void { this.db.close(); }
 
-  private authorizeRow(walletAddress: string, agentId: string, network: string, challengeId: string):
+  private authorizeRow(walletAddress: string, agentId: string, network: string, challengeId: string, currentOwner?: string):
     { ok: true; record: OwnerAuthorizationRow } | { ok: false; reason: string; detail?: string } {
     const nowSec = Math.floor(this.now() / 1000);
     const active = this.db.prepare(
@@ -275,10 +275,46 @@ export class OwnerAuthorizationStore {
       return { ok: false, reason: 'owner_account_mismatch' };
     }
     const clash = this.db.prepare(
-      "SELECT wallet_address FROM owner_authorizations WHERE agent_id = ? AND network = ? AND state = 'active'",
+      "SELECT id, wallet_address FROM owner_authorizations WHERE agent_id = ? AND network = ? AND state = 'active'",
     ).get(agentId, network) as Record<string, unknown> | undefined;
     if (clash !== undefined) {
-      return { ok: false, reason: 'owner_already_authorized', detail: String(clash['wallet_address']) };
+      const clashWallet = String(clash['wallet_address']);
+      const clashIsCurrentOwner =
+        currentOwner !== undefined && clashWallet.toLowerCase() === currentOwner.toLowerCase();
+      // A live grant for the CURRENT owner blocks a new grant. A row for a
+      // wallet that is no longer the current owner is stale: it must not
+      // block the current owner. The row leaves 'active' here, in the same
+      // transaction as the new grant, with the displacing challenge as its
+      // provenance — never a fabricated holder signature for the old owner.
+      // The partial unique index still admits only one 'active' row per
+      // (agent, network), so supersede-then-insert is one transaction and
+      // the index itself stays the backstop for the invariant.
+      if (currentOwner === undefined || clashIsCurrentOwner) {
+        return { ok: false, reason: 'owner_already_authorized', detail: clashWallet };
+      }
+      if (walletAddress.toLowerCase() !== currentOwner.toLowerCase()) {
+        return { ok: false, reason: 'owner_already_authorized', detail: clashWallet };
+      }
+      const id = createHash('sha256').update(`${walletAddress}:${agentId}:${network}:${challengeId}`).digest('hex');
+      this.db.exec('BEGIN IMMEDIATE');
+      try {
+        this.db.prepare(
+          `UPDATE owner_authorizations SET state = 'superseded', superseded_at = ?, superseded_by = ? WHERE id = ? AND state = 'active'`,
+        ).run(nowSec, `authorize:${challengeId}`, String(clash['id']));
+        this.db.prepare(
+          `INSERT INTO owner_authorizations
+             (id, wallet_address, agent_id, network, state, challenge_id, created_at, authorized_at, revoked_at, expires_at, scope)
+           VALUES (?, ?, ?, ?, 'active', ?, ?, ?, NULL, ?, ?)`,
+        ).run(id, walletAddress, agentId, network, challengeId, nowSec, nowSec, grantExpiryFor(nowSec), OWNER_GRANT_SCOPE);
+        this.db.exec('COMMIT');
+      } catch (e) {
+        try { this.db.exec('ROLLBACK'); } catch { /* ignore */ }
+        throw e;
+      }
+      const row = this.db.prepare(
+        "SELECT * FROM owner_authorizations WHERE id = ?",
+      ).get(id) as Record<string, unknown>;
+      return { ok: true, record: rowToRecord(row) };
     }
     const id = createHash('sha256').update(`${walletAddress}:${agentId}:${network}:${challengeId}`).digest('hex');
     this.db.prepare(
@@ -292,13 +328,20 @@ export class OwnerAuthorizationStore {
     return { ok: true, record: rowToRecord(row) };
   }
 
-  /** Authorize after the signed challenge passed verification. */
-  authorize(input: { walletAddress: string; agentId: string; network: string; challengeId: string }):
+  /** Authorize after the signed challenge passed verification.
+   * `currentOwner` is the wallet record's owner for this agent, resolved
+   * by the caller from the wallet record — never read from the wallet
+   * database inside this store. When it is absent the conflict check
+   * behaves exactly as before (any live grant for the agent clashes).
+   * When it is present, a live grant for a wallet that is no longer the
+   * current owner is stale and does not block the current owner. */
+  authorize(input: { walletAddress: string; agentId: string; network: string; challengeId: string; currentOwner?: string }):
     { ok: true; record: OwnerAuthorizationRow; idempotent: boolean } | { ok: false; reason: string; detail?: string } {
     if (!/^[1-9A-HJ-NP-Za-km-z]{50,60}$/.test(input.walletAddress)) return { ok: false, reason: 'invalid_owner_wallet' };
     if (typeof input.agentId !== 'string' || input.agentId.length === 0) return { ok: false, reason: 'invalid_agent_id' };
     if (input.network.length === 0) return { ok: false, reason: 'invalid_network' };
     if (typeof input.challengeId !== 'string' || input.challengeId.length === 0) return { ok: false, reason: 'invalid_challenge_id' };
+    if (input.currentOwner !== undefined && !/^[1-9A-HJ-NP-Za-km-z]{50,60}$/.test(input.currentOwner)) return { ok: false, reason: 'invalid_current_owner' };
     const existing = this.db.prepare(
       "SELECT * FROM owner_authorizations WHERE wallet_address = ? AND agent_id = ? AND network = ? AND state = 'active'",
     ).get(input.walletAddress, input.agentId, input.network) as Record<string, unknown> | undefined;
@@ -310,7 +353,7 @@ export class OwnerAuthorizationStore {
         return { ok: true, record, idempotent: true };
       }
     }
-    const result = this.authorizeRow(input.walletAddress, input.agentId, input.network, input.challengeId);
+    const result = this.authorizeRow(input.walletAddress, input.agentId, input.network, input.challengeId, input.currentOwner);
     if (!result.ok) return result;
     return { ok: true, record: result.record, idempotent: false };
   }
@@ -320,6 +363,16 @@ export class OwnerAuthorizationStore {
     if (this.consumed.has(challengeId)) return false;
     this.consumed.add(challengeId);
     return true;
+  }
+
+  /** Count rows in state='active'. Expiry is enforced at read time by
+   * `getActive` / `isAuthorized`, not here: a lapsed-but-unrevoked row
+   * still counts. The launcher uses this for its startup state report. */
+  countActive(): number {
+    const row = this.db.prepare(
+      "SELECT COUNT(*) AS c FROM owner_authorizations WHERE state = 'active'",
+    ).get() as { c: number };
+    return Number(row.c);
   }
 
   /** An expired grant authorizes nothing, even though its row is
