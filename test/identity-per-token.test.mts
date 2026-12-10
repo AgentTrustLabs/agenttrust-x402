@@ -38,7 +38,7 @@ import type { AddressInfo } from 'node:net';
 import { eq, ok, notOk } from './helpers.mjs';
 import { WalletSession } from '../src/pairing/walletSession.js';
 import { createPairingHandler } from '../src/pairing/server.js';
-import { sha256Hex } from '../src/discovery/externalAgents.js';
+import { createHash } from 'node:crypto';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const html = readFileSync(join(root, 'web', 'prototype-v5-6.html'), 'utf8');
@@ -204,7 +204,7 @@ test('07. card #1804 returns the exact served bytes and the parsed card', async 
     eq(body.tokenId, 1804, 'tokenId 1804');
     eq(body.agentUri, CARD_URL_1804, 'URI');
     eq(body.rawText, cardText, 'raw bytes are the exact served text');
-    eq(sha256Hex(Buffer.from(body.rawText, 'utf8')), CARD_HASH_1804, 'raw bytes hash to the on-chain metadata hash');
+    eq(createHash('sha256').update(Buffer.from(body.rawText, 'utf8')).digest('hex'), CARD_HASH_1804, 'raw bytes hash to the on-chain metadata hash');
     eq(body.card.name, 'ShopBot (defended) — Vouch demo target', 'parsed card name');
   } finally { await s.close(); }
 });

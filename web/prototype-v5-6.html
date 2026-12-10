@@ -9290,6 +9290,11 @@
        passes the record's current owner as the second argument, an event
        whose owner differs from it is marked 'historical owner at event
        time': the event is history, not a live authorization. */
+    function shortAccountAddress(address) {
+      if (typeof address !== 'string' || !address) return 'not available';
+      return address.length > 16 ? address.slice(0, 8) + '…' + address.slice(-6) : address;
+    }
+
     function auditEventsHtml(events, currentOwner) {
       const list = Array.isArray(events) ? events : [];
       if (!list.length) return '<div style="display:flex;align-items:center;gap:12px;font-size:12.5px;color:var(--text-secondary);">' + '<svg class="at-empty-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M22 12h-6l-2 3h-4l-2-3H2"/><path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"/></svg>' + '<span>No audit events recorded for this wallet.</span></div>';
