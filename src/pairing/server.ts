@@ -1846,6 +1846,7 @@ function serialisePermission(p: import('./permissions.js').AgentPermission) {
     recipientAllowlist: p.recipientAllowlist,
     createdAt: p.createdAt,
     updatedAt: p.updatedAt,
+    expiresAt: p.expiresAt,
     dailySpent: dayTotals,
     periodSpent: p.periodSpent.toString(),
     periodStart: p.periodStart,
