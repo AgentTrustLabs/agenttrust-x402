@@ -179,7 +179,7 @@ if (!isLoopbackHost(HOST)) {
 }
 const PORT = Number(process.env.AGENTTRUST_PAIRING_PORT ?? 4518);
 const NETWORK = process.env.AGENTTRUST_PAIRING_NETWORK ?? TESTNET.caip2;
-// The local agent identity is REQUIRED configuration (PR2): there is no
+// The local agent identity is REQUIRED configuration: there is no
 // built-in default agent. An unset value refuses startup instead of
 // silently becoming agent 1004 on a deployment that never chose it.
 const DEFAULT_AGENT_ID = (process.env.AGENTTRUST_PAIRING_AGENT_ID ?? '').trim();

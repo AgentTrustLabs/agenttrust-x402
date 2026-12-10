@@ -265,7 +265,7 @@ test('pairing server refuses to start with the payTo env unset', async () => {
   const port = await freePort();
   const { child, getOut } = spawnLauncher(PAIRING_SCRIPT, {
     AGENTTRUST_PAIRING_HOST: '127.0.0.1',
-    // PR2: the local agent identity is required (no default agent).
+    // The local agent identity is required (no default agent).
     AGENTTRUST_PAIRING_AGENT_ID: '1004',
     AGENTTRUST_PAIRING_PORT: String(port),
     AGENTTRUST_STATE_DB: join(dir, 'state.db'),
@@ -292,7 +292,7 @@ test('pairing server refuses to start on an explicitly configured sponsor recipi
   const port = await freePort();
   const { child, getOut } = spawnLauncher(PAIRING_SCRIPT, {
     AGENTTRUST_PAIRING_HOST: '127.0.0.1',
-    // PR2: the local agent identity is required (no default agent).
+    // The local agent identity is required (no default agent).
     AGENTTRUST_PAIRING_AGENT_ID: '1004',
     AGENTTRUST_PAIRING_PORT: String(port),
     AGENTTRUST_X402_PAY_TO: SPONSOR_FEE_PAYER,
@@ -319,7 +319,7 @@ test('pairing server with the agreed recipient proceeds past the guard (fails la
   const deadNodePort = await freePort();
   const { child, getOut } = spawnLauncher(PAIRING_SCRIPT, {
     AGENTTRUST_PAIRING_HOST: '127.0.0.1',
-    // PR2: the local agent identity is required (no default agent).
+    // The local agent identity is required (no default agent).
     AGENTTRUST_PAIRING_AGENT_ID: '1004',
     AGENTTRUST_PAIRING_PORT: String(port),
     AGENTTRUST_X402_PAY_TO: PROVIDER_PAY_TO,

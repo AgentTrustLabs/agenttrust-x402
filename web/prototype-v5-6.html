@@ -6708,7 +6708,7 @@
     // the form then fails closed until they type an id).
     let createAgentIdEdited = false;
     function formAgentId() {
-      // Explicit entry only (PR2): the create-agent field is the single
+      // Explicit entry only: the create-agent field is the single
       // source. No configured default is substituted when it is empty —
       // callers fail closed and ask for an agent id.
       const input = document.getElementById('create-agent-id-input');
@@ -8161,7 +8161,7 @@
     // Session-free: the server does not gate this route on the session
     // (it answers unauthenticated reads too); a non-200 here is a
     // server-side refusal, not proof a session expired.
-    // GET /api/agents (PR3) — the ONE owner-scoped agent view. Identity
+    // GET /api/agents — the ONE owner-scoped agent view. Identity
     // (agent id), status channels and the selected agent come from the
     // server aggregation; this page never derives its own ACTIVE flag.
     // The wallet records are joined client-side from the owner-scoped
@@ -12211,7 +12211,7 @@
       const hashEl = document.getElementById('identity-live-card-hash');
       const badgeEl = document.getElementById('identity-live-card-badge');
       if (!statusEl) return;
-      // Token: explicit route selection only (PR2). The configured
+      // Token: explicit route selection only. The configured
       // default agent is never substituted — no selection, no identity.
       const tokenId = routeTokenId || null;
       if (!tokenId || !/^[1-9]\d*$/.test(tokenId)) {
@@ -12240,7 +12240,7 @@
       }
       populatePassportIdentity();
       // Card fetch: always the pairing server's pinned-transport fetch
-      // of the registry-named card URI (PR2: no default-token shortcut
+      // of the registry-named card URI (no default-token shortcut
       // through the resource server).
       statusEl.textContent = 'Fetching the live Agent Card…';
       let fetched;
@@ -12704,7 +12704,7 @@
       const input = document.getElementById('create-agent-id-input');
       if (input) { input.scrollIntoView({ behavior: 'smooth', block: 'center' }); input.focus(); }
     });
-    // No default agent is prefilled (PR2): the create-agent field starts
+    // No default agent is prefilled: the create-agent field starts
     // empty and the operator (or a deep link) names the agent explicitly.
     // fetchPairingConfig still loads the deployment config for the
     // connect handshake; its defaultAgentId is never substituted here.

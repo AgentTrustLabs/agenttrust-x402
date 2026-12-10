@@ -547,7 +547,7 @@ test('11. session failure does not bypass payment: prepare + skills invoke still
     // GRANTOR (never the wallet owner, never the session owner).
     const prepareBody = { agentId: '1004', ownerWalletAddress: GRANTOR, network: CAIP2 };
     const skillBody = { agentId: '1004', ownerWalletAddress: GRANTOR, network: CAIP2, skill: 'wallet_get_status', args: {} };
-    // PR2: prepare is owner-scoped. Without a usable session it is 401 and
+    // Prepare is owner-scoped. Without a usable session it is 401 and
     // never reaches the presenter check; with a live session for the pairing
     // signer, the wrong presenter is still 422 owner_mismatch. Skills keep
     // the presenter gate without a bearer.
@@ -577,7 +577,7 @@ test('11. session failure does not bypass payment: prepare + skills invoke still
     eq(revoke.json.revoked, true, 'fresh session revoked for the test');
     await checkMismatch('revoked session', bearer(fresh.token), 401);
     // Positive control: the authorizer prepares and invokes with its own
-    // live session (PR2: prepare requires the bearer that binds the tuple).
+    // live session (prepare requires the bearer that binds the tuple).
     const authorizerSession = stack.sessions.createSession({
       walletAddress: AUTHORIZER, agentId: '1004', network: CAIP2, pairingId, supersede: true,
     });

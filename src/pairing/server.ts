@@ -656,7 +656,7 @@ function createApiHandler(deps: PairingServerDeps) {
     // record exists for the REGISTRY owner (not merely for the agent)
     // and the configured payTo is the agreed recipient.
     if (method === 'GET' && url === '/api/agent') {
-      // Explicit agent, always (PR2): a missing or malformed agentId is a
+      // Explicit agent, always: a missing or malformed agentId is a
       // 400 — never silently the configured default agent's facts.
       const requestedAgentId = new URL(req.url ?? '/', 'http://x').searchParams.get('agentId');
       if (requestedAgentId === null || requestedAgentId === '') {
@@ -2125,7 +2125,7 @@ function createApiHandler(deps: PairingServerDeps) {
     // ── Agentic wallet routes ──────────────────────────────────
     const wallets = deps.walletManager;
 
-    // Owner scoping (PR1): every wallet / activity read below requires a live
+    // Owner scoping: every wallet / activity read below requires a live
     // pairing bearer session and answers only for the owner bound to it. The
     // session's walletAddress IS the owner account (the pairing signer); the
     // `owner`, `wallet`, `walletId`, `address`, `agentId`, `agent` query
@@ -2152,7 +2152,7 @@ function createApiHandler(deps: PairingServerDeps) {
       return w;
     };
 
-    // ── Unified agent registry (PR3) ───────────────────────────
+    // ── Unified agent registry ───────────────────────────────
     // One owner-scoped view of the session owner's agents:
     //   identity  pairing-store agent ids for this owner (a durable record,
     //             never a browser-supplied id)
@@ -3059,7 +3059,7 @@ function createApiHandler(deps: PairingServerDeps) {
         json(res, 503, { ok: false, error: 'checkout_unavailable' });
         return;
       }
-      // PR2: preparing a payment is an owner-scoped operation. The body
+      // Preparing a payment is an owner-scoped operation. The body
       // may name the agent/owner/network, but the bearer session must
       // bind exactly that tuple — a caller cannot prepare a payment for
       // another owner's agent, and the sender is always resolved from

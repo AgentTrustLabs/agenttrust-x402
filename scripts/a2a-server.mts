@@ -202,7 +202,7 @@ async function main(): Promise<void> {
   if (!Number.isSafeInteger(port) || port < 0 || port > 65535) {
     throw new Error(`a2a server: invalid --port "${portRaw}"`);
   }
-  // Required, no default agent (PR2): an unset --agent-id refuses
+  // Required, no default agent: an unset --agent-id refuses
   // startup rather than silently serving as agent 1004.
   const agentId = args['agent-id'];
   if (typeof agentId !== 'string' || agentId.trim() === '') {

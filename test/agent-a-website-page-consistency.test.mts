@@ -1061,7 +1061,7 @@ test('36. wallet card styles: hero, orange Send, collapsible details, narrow act
   ok(cssRule('.runtime-pipeline-bar').includes('grid-template-columns: repeat(auto-fit, minmax(220px, 1fr))'), 'diagnostic bar still collapses by card width');
 });
 
-test('37. balance, wallet list and wallet detail reads require the pairing session (PR1)', async () => {
+test('37. balance, wallet list and wallet detail reads require the pairing session', async () => {
   // Owner-scoped server-side now: the three reads go through the
   // session helper (walletApiJson) and the server refuses without a
   // live bearer. The harness stubs walletApiJson with the same table
