@@ -27,7 +27,7 @@ import type { SessionManager, SessionRecord } from './sessions.js';
 import { createWalletChallenge } from './agenticWallet.js';
 import { receiptFromTaskRecord } from '../a2a/commerceReceipt.js';
 import { estimateDeploymentFeeMicroCcd } from './agentCredentialDeployment.js';
-import { validateCard } from '../verify/crossAgent.js';
+import { validateCard, postJsonPinned, type PostJsonResult } from '../verify/crossAgent.js';
 import { deriveAgentStatus, type AgentStatusView } from './agentStatus.js';
 import type { ExternalDiscovery } from '../discovery/externalAgents.js';
 import type { ScopedIdentityManager } from './scopedIdentity.js';
@@ -49,6 +49,7 @@ import { CredentialFailureLimiter, mintRuntimeCredential, parseRuntimeBearer, ru
 import { createHash as nodeCreateHash, timingSafeEqual as nodeTimingSafeEqual } from 'node:crypto';
 import { microCcdToCcd } from '../payments/x402.js';
 import { agreedPayToProblem, isSameAccount } from '../core/walletRoles.js';
+import type { ExternalPaidTaskRunner } from '../a2a/externalPayment.js';
 import { WalletSkills } from './walletSkills.js';
 import { WalletSession } from './walletSession.js';
 import type { OwnerAuthorizationRow } from './ownerAuthorization.js';
@@ -275,6 +276,15 @@ export interface PairingServerDeps {
    * summary are served.
    */
   provisioning?: ProvisioningStore;
+  /**
+  /**
+   * External-agent paid task runner (POST /api/a2a/external/pay).
+   * Optional; when absent the route fails closed with
+   * `external_payment_unavailable`. The launcher wires it from the
+   * registry + card + pinned transport + the agent payment executor
+   * + the facilitator mode probe; tests inject a fixture runner.
+   */
+  externalPaidTask?: ExternalPaidTaskRunner;
   /** Skills layer. Optional; when absent, skills routes fail closed. */
   skills?: WalletSkills;
   /** x402 provider + agent-wallet client. Optional. */
@@ -370,16 +380,6 @@ export interface PairingServerDeps {
     endpoint: string,
     payloadText: string,
   ) => Promise<{ ok: boolean; status: number; body: unknown; rawText: string | null; error: string | null; failure: 'none' | 'permanent' | 'transient' }>;
-  /**
-   * External-agent paid task runner (POST /api/a2a/external/pay).
-   * Optional; when absent the route fails closed with
-   * `external_payment_unavailable`. Structural type: the full
-   * ExternalPaidTaskRunner type lives in PR-09/PR-10
-   * (src/a2a/externalPayment.ts), not in this tree.
-   */
-  externalPaidTask?: {
-    run: (args: { tokenId: number; text: string; skillId?: string; expectedAmountMicroCcd?: string }) => Promise<{ ok: boolean; reason: string; [k: string]: unknown }>;
-  };
   config: PairingServerConfig;
 }
 
@@ -540,6 +540,22 @@ export function createPairingHandler(
       if (!res.headersSent) json(res, 500, { ok: false, error: 'internal_error' });
     });
   };
+}
+
+function readPaymentRequirement(challenge: unknown): { payTo: string; amountMicroCcd: string; feePayer: string | null } | null {
+  if (!challenge || typeof challenge !== 'object') return null;
+  const accepts = (challenge as Record<string, unknown>)['accepts'];
+  if (!Array.isArray(accepts) || accepts.length === 0) return null;
+  const first = accepts[0];
+  if (!first || typeof first !== 'object') return null;
+  const entry = first as Record<string, unknown>;
+  const payTo = entry['payTo'];
+  const amount = entry['amount'];
+  if (typeof payTo !== 'string' || payTo.length === 0) return null;
+  if (typeof amount !== 'string' || !/^\d+$/.test(amount)) return null;
+  const extra = entry['extra'];
+  const feePayer = extra && typeof extra === 'object' ? (extra as Record<string, unknown>)['feePayer'] : null;
+  return { payTo, amountMicroCcd: amount, feePayer: typeof feePayer === 'string' ? feePayer : null };
 }
 
 function createApiHandler(deps: PairingServerDeps) {
@@ -1010,12 +1026,8 @@ function createApiHandler(deps: PairingServerDeps) {
         json(res, 502, { ok: false, error: 'endpoint_unavailable', reason: 'registered card names no A2A endpoint' });
         return;
       }
-      const post = deps.postExternalMessage;
-      if (!post) {
-        json(res, 503, { ok: false, error: 'transport_unavailable', reason: 'no external message transport wired' });
-        return;
-      }
-      let upstream: Awaited<ReturnType<typeof post>>;
+      const post = deps.postExternalMessage ?? ((e: string, t: string) => postJsonPinned(e, t, {}));
+      let upstream: PostJsonResult;
       try {
         upstream = await post(endpoint, JSON.stringify(p));
       } catch (e) {
@@ -4500,21 +4512,6 @@ function accountBalanceMicroCcd(info: AccountInfo): string | null {
  * address: the requirement is the live source of payTo / amount /
  * feePayer, and an unreadable one carries no routing fact at all.
  */
-function readPaymentRequirement(challenge: unknown): { payTo: string; amountMicroCcd: string; feePayer: string | null } | null {
-  if (!challenge || typeof challenge !== 'object') return null;
-  const accepts = (challenge as Record<string, unknown>)['accepts'];
-  if (!Array.isArray(accepts) || accepts.length === 0) return null;
-  const first = accepts[0];
-  if (!first || typeof first !== 'object') return null;
-  const entry = first as Record<string, unknown>;
-  const payTo = entry['payTo'];
-  const amount = entry['amount'];
-  if (typeof payTo !== 'string' || payTo.length === 0) return null;
-  if (typeof amount !== 'string' || !/^\d+$/.test(amount)) return null;
-  const extra = entry['extra'];
-  const feePayer = extra && typeof extra === 'object' ? (extra as Record<string, unknown>)['feePayer'] : null;
-  return { payTo, amountMicroCcd: amount, feePayer: typeof feePayer === 'string' ? feePayer : null };
-}
 
 /** Serialise an owner-authorization record for the wire: no challenge id, no internals. */
 function serialiseOwnerAuthorization(r: OwnerAuthorizationRow) {

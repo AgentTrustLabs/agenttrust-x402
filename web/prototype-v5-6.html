@@ -10168,6 +10168,13 @@
     async function renderServiceDetailInspector(serviceId) {
       const panel = document.getElementById('discover-detail-panel');
       if (!panel) return;
+      // External agents have their own detail: the registry list never
+      // contains them, so an ext- id must not fall through to the first
+      // registry service.
+      if (serviceId && serviceId.startsWith('ext-')) {
+        await renderExternalAgentDetailInspector(serviceId.slice(4), panel);
+        return;
+      }
       panel.innerHTML = '<p style="padding:16px;font-size:13px;color:var(--text-secondary);">Loading service from the live registry…</p>';
       let services;
       try {
@@ -10573,6 +10580,52 @@
 
     function escapeHtml(s) {
       return String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+    }
+
+    // Middle-truncate for long identifiers (hashes, token ids, task ids,
+    // payTo addresses): first `head` + '…' + last `tail` characters. The
+    // full value is kept in a title attribute and on the Copy button next
+    // to it, so truncation never destroys information. Short values pass
+    // through unchanged.
+    function middleTruncate(value, head, tail) {
+      if (typeof value !== 'string' || !value) return value || '';
+      const h = head || 8;
+      const t = tail || 8;
+      return value.length > h + t + 1 ? value.slice(0, h) + '…' + value.slice(-t) : value;
+    }
+
+    function isLoopbackEndpoint(endpoint) {
+      if (typeof endpoint !== 'string' || !endpoint) return false;
+      const match = /^[a-z][a-z0-9+.-]*:\/\/(?:[^@\/?#]*@)?(\[[^\]]+\]|[^:\/?#]+)/i.exec(endpoint);
+      if (!match) return false;
+      const host = match[1].toLowerCase();
+      if (host === 'localhost' || host === '::1' || host === '[::1]') return true;
+      if (/^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(host)) return true;
+      if (host === '0.0.0.0') return true;
+      if (/^10\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(host)) return true;
+      if (/^172\.(1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3}$/.test(host)) return true;
+      if (/^192\.168\.\d{1,3}\.\d{1,3}$/.test(host)) return true;
+      return false;
+    }
+
+    function externalAgentToDiscoveryCard(agent) {
+      return {
+        id: 'ext-' + agent.tokenId,
+        name: agent.name,
+        category: 'other',
+        status: 'active',
+        description: agent.description,
+        endpoint: agent.endpoint,
+        pricing: null,
+        available: !isLoopbackEndpoint(agent.endpoint),
+        external: true,
+        tokenId: agent.tokenId,
+        ownerAccount: agent.ownerAccount,
+        agentWallet: agent.agentWallet,
+        x402Support: agent.x402Support,
+        skills: Array.isArray(agent.skills) ? agent.skills.slice() : [],
+        card: agent,
+      };
     }
 
     /* Strict Backend Schema Validation for GET /api/services */
