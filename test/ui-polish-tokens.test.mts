@@ -122,7 +122,7 @@ test('08. nav icons are prominent: 22px, opacity .92, stroke-width 2', () => {
   assert.ok((m[1] as string).includes('stroke-width: 2'), 'nav icon stroke is 2');
   assert.ok(!html.includes('stroke-width="1.75"'), 'no 1.75 icon stroke remains');
   const icons = html.match(/class="nav-icon"[^>]*stroke-width="2"/g) ?? [];
-  assert.equal(icons.length, 15, 'all 15 nav icons (11 rail + 4 mobile) use stroke-width 2');
+  assert.equal(icons.length, 16, 'all 16 nav icons (11 rail + 4 mobile + 1 operator) use stroke-width 2');
 });
 
 test('09. icon classes exist at the mandated sizes and the emblem uses the hero glow', () => {

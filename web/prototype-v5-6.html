@@ -5095,7 +5095,7 @@
           </a></li>
           <li class="nav-item" data-route="operator"><a href="#/operator">
             <span class="nav-link-inner">
-              <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/><path d="M12 15.5v2" stroke="#60A5FA"/></svg>
+              <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/><path d="M12 15.5v2" stroke="#60A5FA"/></svg>
               Operator
             </span>
           </a></li>
@@ -6138,7 +6138,7 @@
           <div class="vc-top-bar">
             <div class="section-title-group">
               <span class="eyebrow-label">07 // ON-CHAIN IDENTITY DOSSIER</span>
-              <h1 class="card-title" style="font-size:20px;"><svg class="at-sec-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22s8-3.6 8-10V5.2L12 2 4 5.2V12c0 6.4 8 10 8 10Z"/><path d="m8.8 11.8 2.2 2.2 4.2-4.4"/></svg>AgentTrust Gateway &middot; Token #1004</h1>
+              <h1 class="card-title" style="font-size:20px;"><svg class="at-sec-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22s8-3.6 8-10V5.2L12 2 4 5.2V12c0 6.4 8 10 8 10Z"/><path d="m8.8 11.8 2.2 2.2 4.2-4.4"/></svg><span id="identity-title-name">AgentTrust Gateway</span> &middot; <span id="identity-title-token">Token #…</span></h1>
               <span class="badge-live">LIVE - TESTNET</span>
               <span class="badge-pending">PRODUCTION VERIFICATION PENDING</span>
             </div>
@@ -7248,6 +7248,7 @@
       const receivePanel = '<div data-wallet-receive-panel-for="' + escapeHtml(String(w.walletId)) + '" hidden style="padding:10px 12px;border:1px solid var(--border-hairline);border-radius:var(--radius-xs);background:var(--bg-subtle);font-size:12.5px;color:var(--text-secondary);">'
         + (confirmedAddress
           ? 'Receive CCD at <code>' + escapeHtml(confirmedAddress) + '</code> · <a target="_blank" rel="noopener" href="' + escapeHtml(explorerAccountUrl(confirmedAddress)) + '">View account on CCDExplorer →</a>'
+            + '<div data-wallet-qr-for="' + escapeHtml(String(w.walletId)) + '" data-qr-address="' + escapeHtml(confirmedAddress) + '" style="margin-top:8px;max-width:180px;" role="img" aria-label="QR code for ' + escapeHtml(confirmedAddress) + '"></div>'
             + '<div style="margin-top:8px;">Fund this wallet: request Testnet CCD from the faucet — <a target="_blank" rel="noopener" href="' + escapeHtml(faucetUrlFor(confirmedAddress)) + '">faucet for ' + escapeHtml(confirmedAddress.slice(0, 10)) + '…</a> — or transfer CCD to <code>' + escapeHtml(confirmedAddress) + '</code> from your owner wallet.</div>'
           : (noAccountProven(w)
             ? 'No confirmed on-chain account yet — credential deployment pending. Funding is not possible until the account exists.'
@@ -7437,7 +7438,13 @@
           const panel = scope.querySelector('[data-wallet-receive-panel-for="' + CSS.escape(btn.dataset.receiveFor || '') + '"]');
           if (!panel) return;
           panel.hidden = !panel.hidden;
-          btn.textContent = panel.hidden ? '↓ Receive' : '↑ Hide receive';
+          if (!panel.hidden) {
+            const mount = panel.querySelector('[data-wallet-qr-for]');
+            if (mount) renderReceiveQrCode(panel, mount.dataset.qrAddress || '');
+          }
+          const receiveLabel = btn.querySelector ? btn.querySelector('[data-receive-label]') : null;
+          if (receiveLabel) receiveLabel.textContent = panel.hidden ? 'Receive' : 'Hide receive';
+          else btn.textContent = panel.hidden ? '↓ Receive' : '↑ Hide receive';
         });
       });
       root.querySelectorAll('.wallet-balance-refresh-btn').forEach(btn => {
@@ -13527,8 +13534,6 @@
     // An unpaired agent takes the original pairing flow instead: challenge
     // → wallet signature → server ownership verification → CIS-8004 identity
     // check → pairing → server session. The bearer credential stays in memory only.
-    // The secondary button still describes WalletConnect, which is out of
-    // scope for T5 and remains not implemented.
     //
     // The wallet state machine in wallet-connect.mjs is the single source of
     // truth for the whole Wallet UI. Every transition calls
