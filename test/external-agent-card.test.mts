@@ -149,6 +149,10 @@ test('04. detail shows the full card: skills, endpoint, badge, send form', () =>
   ok(out.includes('same-origin proxy'), 'proxy note shown');
   ok(out.includes('supported — paid skills sit behind an x402 challenge'), 'x402 support shown');
   notOk(out.includes('Full card unavailable'), 'no unavailable note when the card loaded');
+  ok(out.includes('External agent wallet'), 'external wallet field shown');
+  ok(out.includes('3zLzwFcY…GVFLVG'), 'external wallet truncated, full value in title');
+  ok(out.includes('Concordium Testnet'), 'external wallet names its network');
+  ok(out.includes('not an AgentTrust wallet'), 'external wallet disclaimed');
 });
 
 test('05. detail without a card still shows the record and the send form', () => {
@@ -158,6 +162,8 @@ test('05. detail without a card still shows the record and the send form', () =>
   ok(out.includes(ENDPOINT_1804), 'endpoint shown');
   ok(out.includes('Full card unavailable — showing the verified registry record only.'), 'honest record-only note');
   ok(out.includes('id="external-a2a-send-btn"'), 'send form still present');
+  ok(out.includes('External agent wallet'), 'external wallet still shown from the record');
+  ok(out.includes('3zLzwFcY…GVFLVG'), 'external wallet truncated, full value in title');
 });
 
 test('06. detail escapes hostile card and record text', () => {
