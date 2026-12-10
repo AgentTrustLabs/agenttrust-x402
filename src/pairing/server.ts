@@ -29,6 +29,7 @@ import { microCcdToCcd } from '../payments/x402.js';
 import { OWNER_PRIMARY_WALLET } from '../core/walletRoles.js';
 import { WalletSkills } from './walletSkills.js';
 import { WalletSession } from './walletSession.js';
+import type { OwnerAuthorizationRow } from './ownerAuthorization.js';
 import type { ConcordiumWalletProvider } from './walletConnector.js';
 import { createA2ATasksHandler } from '../a2a/server.js';
 
@@ -76,6 +77,14 @@ export interface PairingServerDeps {
   verifyAgentIdentity: (agentId: string, network: string) => Promise<AgentIdentityVerification>;
   /** Permission manager. Optional; when absent, permission routes fail closed. */
   permissions?: import('./permissions.js').PermissionManager;
+  /**
+   * Owner-authorization store. Optional; when absent, the owner routes
+   * fail closed with `owner_authorization_unavailable`. The production
+   * launcher wires `stores.ownerAuthorizations` (same state file as the
+   * pairings). Owner authorization is independent from provider pairing:
+   * authorizing an owner never creates or edits a pairing.
+   */
+  ownerAuthorizations?: import('./ownerAuthorization.js').OwnerAuthorizationStore;
   /** Agentic wallet manager. Optional; when absent, wallet routes fail closed. */
   walletManager?: import('./agenticWallet.js').AgenticWalletManager;
   /** Skills layer. Optional; when absent, skills routes fail closed. */
@@ -324,6 +333,17 @@ function createApiHandler(deps: PairingServerDeps) {
           : {}),
       })
     : null;
+
+  /**
+   * Owner challenges issued by this handler, bound to their intended
+   * action. The permission manager holds the challenge itself (message
+   * + expiry + single-use consumption), but its stored challenge carries
+   * no action field — so this map is what stops a challenge issued for
+   * revocation from authorizing a grant (and vice versa). Entries are
+   * in-memory only, like every other challenge here: a restart
+   * invalidates them fail-closed.
+   */
+  const ownerChallenges = new Map<string, { action: 'owner_authorize' | 'owner_revoke'; expiresAt: number }>();
 
   /**
    * Resolve the bearer session for this request, or null when there is
@@ -664,8 +684,165 @@ function createApiHandler(deps: PairingServerDeps) {
       return;
     }
 
-    // ── Permission routes ──────────────────────────────────────
+    // ── Owner authorization routes ─────────────────────────────
+    // Separate from provider pairing: these record which primary account
+    // may manage provisioning + permissions for an agent. Authorizing an
+    // owner never creates or edits a pairing; unlinking a pairing never
+    // revokes owner authorization. Every grant and revocation needs a
+    // fresh signed owner challenge (challenge → authorize / revoke), the
+    // signature is verified against the node account, and the challenge
+    // is single-use. The store enforces the 90-day grant TTL and the
+    // configured primary-account allowlist (when the wiring layer passes
+    // one); an expired grant authorizes nothing until re-authorized.
+    const ownerAuthz = deps.ownerAuthorizations;
     const perms = deps.permissions;
+
+    if (method === 'GET' && url === '/api/owner/authorization') {
+      if (!ownerAuthz) {
+        json(res, 503, { ok: false, error: 'owner_authorization_unavailable' });
+        return;
+      }
+      const q = new URL(req.url ?? '/', 'http://x').searchParams;
+      const walletAddress = q.get('walletAddress');
+      const agentId = q.get('agentId');
+      if (!validAddress(walletAddress) || !agentId || agentId.length > 64) {
+        json(res, 400, { ok: false, error: 'walletAddress and agentId query params required' });
+        return;
+      }
+      const active = ownerAuthz.getActive(walletAddress, agentId, config.network);
+      const expired = active === null ? ownerAuthz.getExpired(walletAddress, agentId, config.network) : null;
+      const revoked = active === null && expired === null ? ownerAuthz.getRevoked(walletAddress, agentId, config.network) : null;
+      const superseded = active === null && expired === null && revoked === null
+        ? ownerAuthz.getSuperseded(walletAddress, agentId, config.network)
+        : null;
+      const row = active ?? expired ?? revoked ?? superseded;
+      json(res, 200, {
+        ok: true,
+        authorized: active !== null,
+        walletAddress,
+        agentId,
+        network: config.network,
+        state: active ? 'active' : expired ? 'expired' : revoked ? 'revoked' : superseded ? 'superseded' : 'none',
+        authorizedAt: row?.authorizedAt ?? null,
+        expiresAt: row?.expiresAt ?? null,
+        scope: row?.scope ?? null,
+        expired: expired !== null,
+        revoked: revoked !== null,
+        revokedAt: row?.revokedAt ?? null,
+        superseded: superseded !== null,
+        supersededAt: superseded?.supersededAt ?? null,
+        supersededBy: superseded?.supersededBy ?? null,
+      });
+      return;
+    }
+
+    if (method === 'POST' && url === '/api/owner/challenge') {
+      if (!ownerAuthz) {
+        json(res, 503, { ok: false, error: 'owner_authorization_unavailable' });
+        return;
+      }
+      if (!perms) {
+        json(res, 503, { ok: false, error: 'permission_store_unavailable' });
+        return;
+      }
+      const body = await readJson(req);
+      const ownerWalletAddress = body?.['ownerWalletAddress'];
+      const agentId = body?.['agentId'];
+      const action = body?.['action'];
+      if (
+        !validAddress(ownerWalletAddress) || typeof agentId !== 'string' || agentId.length < 1 || agentId.length > 64 ||
+        (action !== 'authorize' && action !== 'revoke')
+      ) {
+        json(res, 400, { ok: false, error: 'invalid ownerWalletAddress, agentId, or action' });
+        return;
+      }
+      const ownerAction = action === 'revoke' ? 'owner_revoke' as const : 'owner_authorize' as const;
+      const c = perms.issueChallenge({ walletAddress: ownerWalletAddress, agentId, network: config.network, action: ownerAction });
+      ownerChallenges.set(c.id, { action: ownerAction, expiresAt: c.expiresAt });
+      json(res, 200, { ok: true, challengeId: c.id, message: c.message, network: c.network, expiresAt: c.expiresAt });
+      return;
+    }
+
+    if (method === 'POST' && (url === '/api/owner/authorize' || url === '/api/owner/revoke')) {
+      if (!ownerAuthz) {
+        json(res, 503, { ok: false, error: 'owner_authorization_unavailable' });
+        return;
+      }
+      if (!perms) {
+        json(res, 503, { ok: false, error: 'permission_store_unavailable' });
+        return;
+      }
+      const body = await readJson(req);
+      const ownerWalletAddress = body?.['ownerWalletAddress'];
+      const agentId = body?.['agentId'];
+      const challengeId = body?.['challengeId'];
+      if (!validAddress(ownerWalletAddress) || typeof agentId !== 'string' || agentId.length < 1 || agentId.length > 64 || !validId(challengeId)) {
+        json(res, 400, { ok: false, error: 'invalid ownerWalletAddress, agentId, or challengeId' });
+        return;
+      }
+      const expectedAction = url === '/api/owner/revoke' ? 'owner_revoke' : 'owner_authorize';
+      const bound = ownerChallenges.get(challengeId);
+      if (!bound || bound.action !== expectedAction) {
+        json(res, 422, { ok: false, error: 'challenge_action_mismatch' });
+        return;
+      }
+      const challenge = perms.getChallenge(challengeId);
+      if (!challenge) {
+        json(res, 404, { ok: false, error: 'unknown challenge' });
+        return;
+      }
+      const accountInfo = await loadAccount(deps, ownerWalletAddress, res);
+      if (accountInfo === undefined) return;
+      const owned = await verifyOwnership({
+        walletAddress: ownerWalletAddress,
+        challenge,
+        signature: body?.['signature'],
+        accountInfo,
+        network: config.network,
+        nowSeconds: perms.nowSecondsPublic(),
+      });
+      if (!owned.ok) {
+        json(res, 403, { ok: false, error: owned.reason ?? 'invalid_signature' });
+        return;
+      }
+      if (!perms.consumeChallenge(challengeId)) {
+        json(res, 409, { ok: false, error: 'challenge_used' });
+        return;
+      }
+      ownerChallenges.delete(challengeId);
+      if (url === '/api/owner/authorize') {
+        // No displacement: a live grant for another wallet still blocks
+        // a new grant (`owner_already_authorized`). A superseded grant
+        // does not block — after the owner record is re-keyed the old
+        // grant reads `superseded`, so the new owner records here.
+        const result = ownerAuthz.authorize({
+          walletAddress: ownerWalletAddress,
+          agentId,
+          network: config.network,
+          challengeId,
+        });
+        if (!result.ok) {
+          json(res, 422, { ok: false, error: result.reason });
+          return;
+        }
+        json(res, 200, { ok: true, authorization: serialiseOwnerAuthorization(result.record), idempotent: result.idempotent });
+        return;
+      }
+      const revoked = ownerAuthz.revoke(ownerWalletAddress, agentId, config.network);
+      // Report the grant's resulting state: a superseded row is not
+      // revoked by this call and must read as superseded, never active.
+      const state = revoked.changed
+        ? 'revoked'
+        : ownerAuthz.getSuperseded(ownerWalletAddress, agentId, config.network) !== null
+          ? 'superseded'
+          : ownerAuthz.getRevoked(ownerWalletAddress, agentId, config.network) !== null
+            ? 'revoked'
+            : 'none';
+      json(res, 200, { ok: true, revoked: revoked.changed, state });
+      return;
+    }
+
+    // ── Permission routes ──────────────────────────────────────
 
     if (method === 'GET' && url === '/api/permission') {
       if (!perms) {
@@ -1499,6 +1676,42 @@ function accountBalanceMicroCcd(info: AccountInfo): string | null {
     return null;
   };
   return unwrap(amount);
+}
+
+/**
+ * Read the payment routing out of a live x402 challenge body, or null
+ * when the shape is unreadable. A null here is reported as
+ * `requirement_unreadable`, never patched up with a configured
+ * address: the requirement is the live source of payTo / amount /
+ * feePayer, and an unreadable one carries no routing fact at all.
+ */
+function readPaymentRequirement(challenge: unknown): { payTo: string; amountMicroCcd: string; feePayer: string | null } | null {
+  if (!challenge || typeof challenge !== 'object') return null;
+  const accepts = (challenge as Record<string, unknown>)['accepts'];
+  if (!Array.isArray(accepts) || accepts.length === 0) return null;
+  const first = accepts[0];
+  if (!first || typeof first !== 'object') return null;
+  const entry = first as Record<string, unknown>;
+  const payTo = entry['payTo'];
+  const amount = entry['amount'];
+  if (typeof payTo !== 'string' || payTo.length === 0) return null;
+  if (typeof amount !== 'string' || !/^\d+$/.test(amount)) return null;
+  const extra = entry['extra'];
+  const feePayer = extra && typeof extra === 'object' ? (extra as Record<string, unknown>)['feePayer'] : null;
+  return { payTo, amountMicroCcd: amount, feePayer: typeof feePayer === 'string' ? feePayer : null };
+}
+
+/** Serialise an owner-authorization record for the wire: no challenge id, no internals. */
+function serialiseOwnerAuthorization(r: OwnerAuthorizationRow) {
+  return {
+    walletAddress: r.walletAddress,
+    agentId: r.agentId,
+    network: r.network,
+    state: r.state,
+    authorizedAt: r.authorizedAt,
+    expiresAt: r.expiresAt,
+    scope: r.scope,
+  };
 }
 
 /** Serialise a wallet record for the wire: BigInt → decimal string. */
