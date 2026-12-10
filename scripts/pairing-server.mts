@@ -603,6 +603,20 @@ async function main(): Promise<void> {
   const externalPaymentExecutor = createAgentTrustPaymentExecutor({
     permissions,
     facilitator,
+    // Pre-settlement policy gate for the external paid-task path: the
+    // decision runs before signing and before any facilitator contact.
+    authorize: (a: { agentId: string; ownerWalletAddress: string; network: string; payTo: string; amountMicroCcd: string; resourceUrl: string }) => {
+      const decision = policy.decide({
+        agentId: a.agentId,
+        owner: a.ownerWalletAddress,
+        action: 'payment.authorize',
+        resource: 'external_paid_task',
+        network: a.network,
+        amountMicroCcd: a.amountMicroCcd,
+        recipient: a.payTo,
+      });
+      return decision.result === 'ALLOW' ? { ok: true as const } : { ok: false as const, reason: `policy_${decision.result.toLowerCase()}:${decision.reasonCode}` };
+    },
     createPaymentPayload: createAgentPaymentPayloadFactory({
       wallets: agentWalletsPort(walletManager),
       getNextNonce: createGrpcNonceProvider({
