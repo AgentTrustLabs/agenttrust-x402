@@ -195,7 +195,7 @@ test('04. wallet_get_status returns the authenticated agent wallet and distingui
   eq(d.network, CAIP2, 'network');
   eq(d.lifecycle, 'awaiting_funding', 'lifecycle');
   eq(d.accountAddress, null, 'no on-chain address');
-  eq(d.onChainAccount, false, 'not on chain');
+  eq(d.accountAddressPresent, false, 'no stored account address');
   eq(d.locallyProvisionedOnly, true, 'local only');
 });
 

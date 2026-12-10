@@ -303,7 +303,7 @@ async function main() {
   note('trust.policy', results.policy);
 
   // ── 6. the happy path: simulated commerce (access granted) ───────────
-  const commerce = await c.call('commerce.simulate', { token_id: 1004, amount_micro_ccd: '250000' });
+  const commerce = await c.call('commerce.simulate', { token_id: 1004, amount_micro_ccd: '1' });
   results.commerce = {
     isError: commerce.isError,
     stage: commerce.payload?.stage,
