@@ -139,7 +139,7 @@ import { createWalletPaymentExecutor } from '../src/pairing/walletPaymentPipelin
 import { structuralPayload } from '../src/commerce/simulation.js';
 import { agentWalletsPort, createGrpcNonceProvider } from '../src/x402/agentSenderSigning.js';
 import { createPairingFacilitator } from '../src/pairing/facilitatorWiring.js';
-import { verifySettleTokenAccepted } from ../src/x402/settleToken.js;
+import { verifySettleTokenAccepted } from '../src/x402/settleToken.js';
 import { createAgentWalletContextRegistry } from '../src/pairing/agentWalletContextRegistry.js';
 import { createCheckoutService } from '../src/pairing/checkout.js';
 import { buildPaymentRequirements, buildPaymentRequired, preflightPaymentPayload } from '../src/payments/x402.js';
