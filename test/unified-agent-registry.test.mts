@@ -1,5 +1,5 @@
 /**
- * Unified agent registry, status and activity aggregation (PR3).
+ * Unified agent registry, status and activity aggregation.
  *
  * Pins the ONE owner-scoped agent contract:
  *   GET /api/agents[?agentId=]       GET /api/activity/recent

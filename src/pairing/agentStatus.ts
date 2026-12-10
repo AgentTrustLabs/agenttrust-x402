@@ -1,5 +1,5 @@
 /**
- * Unified agent status model (PR3).
+ * Unified agent status model.
  *
  * One vocabulary for every agent-list consumer. The five evidence channels
  * are kept separate and only then combined into a display state:
@@ -8,12 +8,12 @@
  *   verificationStatus verified | rejected | inconclusive | unknown
  *   walletStatus       provisioned | not_provisioned | unknown
  *   fundingStatus      funded | unfunded | unknown
- *   runtimeStatus      unknown | not_registered  (no runtime evidence in PR3)
+ *   runtimeStatus      unknown | not_registered  (when no runtime registry is wired)
  *
  * Nothing here is a liveness signal. A registered agent is not online; a
  * funded wallet is not a live runtime; a verified card is not executing
  * tasks. `runtimeStatus` stays `not_registered` until a runtime actually
- * registers (PR5 heartbeat, PR6 execution) and `overallStatus` never says
+ * registers (runtime heartbeat) and task execution is reported separately; `overallStatus` never says
  * ONLINE from registry/wallet evidence alone.
  */
 
@@ -96,7 +96,7 @@ export function deriveAgentStatus(inputs: AgentStatusInputs): AgentStatusView {
   const fundingRaw = inputs.wallet?.fundingStatus;
   const fundingStatus: FundingStatus =
     fundingRaw === 'funded' ? 'funded' : fundingRaw === 'unfunded' ? 'unfunded' : 'unknown';
-  // No runtime evidence exists in PR3: never claim a runtime.
+  // No runtime evidence exists: never claim a runtime.
   const runtimeStatus: RuntimeStatus = 'not_registered';
 
   const reasons: string[] = [];
