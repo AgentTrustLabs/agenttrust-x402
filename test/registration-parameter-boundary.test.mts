@@ -12,8 +12,15 @@ import { Parameter } from '@concordium/web-sdk';
 import { serializeReceiveContractParameters } from '@concordium/rust-bindings';
 
 const schemaHex = Buffer.from(readFileSync(new URL('../web/cis8004-schema.b64', import.meta.url), 'utf8'), 'base64').toString('hex');
-const pack = JSON.parse(readFileSync('/tmp/register-params-1848.json', 'utf8'));
-const expectedHex: string = pack.parameter_hex;
+// Approved register parameter bytes for the parameters below, kept
+// inline so the test is hermetic: it must not depend on a fixture
+// file that only exists on one machine. The length and SHA-256
+// assertions in the test pin these bytes independently.
+const expectedHex =
+  '014d00000068747470733a2f2f6170692e7361626f6b756e2e6d792e69642f6167656e74' +
+  '74727573742d73746167696e672d746573742f2e77656c6c2d6b6e6f776e2f6167656e74' +
+  '2d636172642e6a736f6e011732147990b16ab5b3925b6bb26c0f48f3f007085aa3a2dc3' +
+  '642f1fb4536a2ed0000000000';
 const cardHashHex = '1732147990b16ab5b3925b6bb26c0f48f3f007085aa3a2dc3642f1fb4536a2ed';
 const parameters = {
   agent_uri: { Some: ['https://api.sabokun.my.id/agenttrust-staging-test/.well-known/agent-card.json'] },
