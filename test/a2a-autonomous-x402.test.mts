@@ -48,7 +48,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { eq, ok, notOk } from './helpers.mjs';
-import { AccountAddress, signMessage } from '@concordium/web-sdk';
+import { AccountAddress, AccountTransactionV1, Transaction, signMessage } from '@concordium/web-sdk';
 import { makeFakeAccountInfo } from '../services/facilitator/src/senderVerifier.js';
 import { PairingStore } from '../src/pairing/pairing.js';
 import { PermissionManager } from '../src/pairing/permissions.js';
@@ -836,13 +836,26 @@ test('amount wiring: per-tx cap 1 µCCD refuses a 2 µCCD payment, allows 1 µCC
 test('signDigest: cross-agent request refused (agent_mismatch); same-agent succeeds', async () => {
   const w = await buildWorld();
   try {
-    const digest = new Uint8Array(32).fill(7);
+    const transaction = {
+      version: 1,
+      header: {
+        sender: AGENT_A_ACCOUNT, nonce: 7, expiry: Math.floor(Date.now() / 1000) + 300,
+        executionEnergyAmount: 300, numSignatures: 1,
+        sponsor: { account: FEE_PAYER, numSignatures: 1 },
+      },
+      payload: { type: 'transfer', toAddress: PAY_TO, amount: '1' },
+      signatures: { sender: {}, sponsor: {} },
+    };
+    const signable = Transaction.signableFromJSON(transaction as never);
+    const unsigned = Transaction.preFinalized(signable as never);
+    const digest = Buffer.from(AccountTransactionV1.signDigest(unsigned as never));
     const wrong = w.mgr.signDigest({
       walletId: w.walletAId,
       agentId: AGENT_B_ID,
       ownerWalletAddress: OWNER,
       network: CAIP2,
       digest,
+      transaction,
       params: { recipient: PAY_TO, amountMicroCcd: '1', context: '' },
     });
     eq(wrong.ok, false, 'Agent B cannot sign with Agent A’s wallet');
@@ -854,6 +867,7 @@ test('signDigest: cross-agent request refused (agent_mismatch); same-agent succe
       ownerWalletAddress: OWNER,
       network: CAIP2,
       digest,
+      transaction,
       params: { recipient: PAY_TO, amountMicroCcd: '1', context: '' },
     });
     ok(right.ok, 'same-agent signing succeeds');

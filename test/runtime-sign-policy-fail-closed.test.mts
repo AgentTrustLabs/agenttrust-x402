@@ -26,6 +26,7 @@ import { ProvisioningStore } from '../src/pairing/agentProvisioning.js';
 import { RuntimeRegistry } from '../src/pairing/runtimeRegistry.js';
 import { SqliteRuntimeBackend } from '../src/pairing/runtimeSqlite.js';
 import { makeFakeAccountInfo } from '../services/facilitator/src/senderVerifier.js';
+import { AccountTransactionV1, Transaction } from '@concordium/web-sdk';
 
 const tests: Array<[string, () => Promise<void> | void]> = [];
 const test = (name: string, fn: () => Promise<void> | void) => { tests.push([name, fn]); };
@@ -35,6 +36,29 @@ const GENESIS = '4221332d34e1694168c2a0c0b3fd0f273809612cb13d000d5c2e00e85f50f79
 const OWNER_A = '3o2gp4jwrDA7ctB2pwp4dqXVuxqboEYVPAuyn2RnQUuVi9y2Zf';
 const AGENT_A = '1004';
 const ENROLMENT = 'runtime-enrolment-proof';
+
+const SENDER_A = '32VsMpTYVive9NbxYWdZw8AE5YYxNbkxmXfqocvUJaU7XdDU2E';
+const RECIPIENT_A = '3whdieGHx43KKRwQYbC5pAUdmWZ61B7yreNRU9i36MtdCvajR8';
+const SPONSOR_A = '3xRV448QMiTDyeAdiS9FfzZLWFUnKqTJZ2bx2aNd44zksrSxUK';
+let signNonce = 100;
+function signBodyFor(amountMicroCcd = '1') {
+  signNonce += 1;
+  const transaction = {
+    version: 1,
+    header: {
+      sender: SENDER_A, nonce: signNonce, expiry: Math.floor(Date.now() / 1000) + 300,
+      executionEnergyAmount: 300, numSignatures: 1,
+      sponsor: { account: SPONSOR_A, numSignatures: 1 },
+    },
+    payload: { type: 'transfer', toAddress: RECIPIENT_A, amount: amountMicroCcd },
+    signatures: { sender: {}, sponsor: {} },
+  };
+  const signable = Transaction.signableFromJSON(transaction as never);
+  const unsigned = Transaction.preFinalized(signable as never);
+  const digestHex = Buffer.from(AccountTransactionV1.signDigest(unsigned as never)).toString('hex');
+  return { agentId: AGENT_A, walletId: 'w_a', network: CAIP2, transaction, digestHex, recipient: RECIPIENT_A, amountMicroCcd };
+}
+
 
 function walletRecord(walletId: string, owner: string, agentId: string, sender: string): WalletRecord {
   return {
@@ -193,7 +217,7 @@ async function buildStack(opts: { policy?: unknown; permissions?: unknown; signi
     call('POST', '/api/runtime/register',
       { agentId, runtimeVersion: '0.1.0', protocolVersion: '1', network: CAIP2, capabilities: ['heartbeat'], startedAt: 1700000000 },
       { 'X-AgentTrust-Enrolment': ENROLMENT });
-  const signBase = { agentId: AGENT_A, walletId: 'w_a', network: CAIP2, digestHex: 'ab'.repeat(32) };
+  const signBase = signBodyFor();
   return {
     dir, port, registry, walletStore, tokenA, vault, signingCalls, call, register, signBase,
     policy: policy as PolicyDouble,

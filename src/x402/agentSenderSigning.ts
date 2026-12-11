@@ -164,9 +164,11 @@ export interface AgentWalletSignerPort {
     ownerWalletAddress: string;
     network: string;
     digest: Uint8Array;
+    /** The built transfer transaction the digest was recomputed from. */
+    transaction: unknown;
     /** Reservation already made for this payment; excludes it from the capacity re-check. */
     reservationId?: string;
-    params: { recipient?: string; amountMicroCcd?: string; context?: string };
+    params: { recipient: string; amountMicroCcd: string; context?: string };
   }): { ok: true; signature: { 0: { 0: string } }; publicKeyHex: string } | { ok: false; reason: string };
 }
 
@@ -740,6 +742,7 @@ export async function buildAgentPaymentPayload(
       ownerWalletAddress: agent.ownerWalletAddress,
       network: agent.network,
       digest: Uint8Array.from(Buffer.from(digestHex, 'hex')),
+      transaction: txJson,
       reservationId: agent.reservationId,
       params: { recipient: payTo, amountMicroCcd: amount, context: agent.context ?? '' },
     });

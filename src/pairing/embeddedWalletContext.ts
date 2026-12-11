@@ -59,7 +59,9 @@ export interface ContextSignerPort {
   /** Sign one digest. Mirrors the manager `signDigest` result shape. */
   signDigest(args: {
     digest: Uint8Array;
-    params: { recipient?: string; amountMicroCcd?: string; context?: string };
+    /** The validated transfer transaction the digest was recomputed from. */
+    transaction: unknown;
+    params: { recipient: string; amountMicroCcd: string; context?: string };
     /**
      * Reservation already made for this payment (a prepared checkout
      * reserves capacity before signing). Passed to the manager so the
@@ -84,6 +86,7 @@ export function managerSignerPort(
         ownerWalletAddress: identity.ownerWalletAddress,
         network: identity.network,
         digest: args.digest,
+        transaction: args.transaction,
         ...(args.reservationId ? { reservationId: args.reservationId } : {}),
         params: args.params,
       });
@@ -443,6 +446,7 @@ export function createEmbeddedWalletContext(opts: EmbeddedWalletContextOptions):
     try {
       signed = opts.signer.signDigest({
         digest: Uint8Array.from(Buffer.from(digestHex, 'hex')),
+        transaction: entry.txJson,
         params: {
           recipient: entry.summary.recipient,
           amountMicroCcd: entry.summary.amountMicroCcd,

@@ -26,6 +26,7 @@ import { PairingStore, verifyOwnership, type AgentIdentityVerification } from '.
 import type { SessionManager, SessionRecord } from './sessions.js';
 import { createWalletChallenge } from './agenticWallet.js';
 import { assertSigningDeps, signWithPolicy } from './signingBoundary.js';
+import { validateTransactionSigningIntent } from './transactionSigningIntent.js';
 import { receiptFromTaskRecord } from '../a2a/commerceReceipt.js';
 import { estimateDeploymentFeeMicroCcd } from './agentCredentialDeployment.js';
 import { validateCard, postJsonPinned, type PostJsonResult } from '../verify/crossAgent.js';
@@ -245,8 +246,9 @@ export interface PairingServerDeps {
       ownerWalletAddress: string;
       network: string;
       digest: Uint8Array;
+      transaction: unknown;
       reservationId?: string;
-      params: { recipient?: string; amountMicroCcd?: string; context?: string };
+      params: { recipient: string; amountMicroCcd: string; context?: string };
     }): { ok: true; signature: { 0: { 0: string } }; publicKeyHex: string } | { ok: false; reason: string };
   };
   /** Permission manager. Optional; when absent, permission routes fail closed. */
@@ -609,6 +611,16 @@ function createApiHandler(deps: PairingServerDeps) {
    * invalidates them fail-closed.
    */
   const ownerChallenges = new Map<string, { action: 'owner_authorize' | 'owner_revoke'; expiresAt: number }>();
+
+  /**
+   * Runtime-signed transaction digests, by wallet. A digest is reserved
+   * synchronously before policy evaluation so concurrent duplicates sign
+   * at most once; the reservation is released when signing does not
+   * produce a signature (a locked vault may be retried after unlock) and
+   * kept until the transaction expiry once a signature is produced, so
+   * the same transaction cannot be signed again through this boundary.
+   */
+  const runtimeSignedDigests = new Map<string, { expiresAtSec: number; signed: boolean }>();
 
   /**
    * Per-session admitted-request limiter for the external-agent write
@@ -4007,12 +4019,15 @@ function createApiHandler(deps: PairingServerDeps) {
     }
 
     // Authenticated signing boundary: a runtime asks the control plane to
-    // sign ONE digest for ITS agent/wallet. The request is bound to the
-    // runtime credential, the agent, the wallet record and the network;
-    // the wallet manager then applies its own binding + permission +
-    // spending-limit + reservation checks and the vault gate. No key
-    // material ever crosses this boundary. Fail closed: no signer wired or
-    // a locked vault means no signature, ever.
+    // sign ONE sponsored transfer transaction for ITS agent/wallet. The
+    // runtime credential is a scoped authorization only: the sender is
+    // resolved from the wallet record, the recipient, amount, type, nonce
+    // and digest are derived from the validated transaction itself, and
+    // any caller-asserted copy of those fields must match exactly. A bare
+    // digest is never signed. The wallet manager then applies its own
+    // binding + permission + spending-limit + reservation checks and the
+    // vault check. No key material ever crosses this boundary. Fail
+    // closed: no signer wired or a locked vault means no signature, ever.
     if (method === 'POST' && url === '/api/runtime/sign') {
       if (!runtimeRegistry) {
         runtimeJson(res, 503, { ok: false, error: 'signing_unavailable' });
@@ -4032,6 +4047,7 @@ function createApiHandler(deps: PairingServerDeps) {
       const agentId = body['agentId'];
       const walletId = body['walletId'];
       const network = body['network'];
+      const transaction = body['transaction'];
       const digestHex = body['digestHex'];
       const recipient = body['recipient'];
       const amountMicroCcd = body['amountMicroCcd'];
@@ -4042,11 +4058,12 @@ function createApiHandler(deps: PairingServerDeps) {
         typeof agentId !== 'string' || !/^\d+$/.test(agentId) ||
         typeof walletId !== 'string' || walletId === '' ||
         typeof network !== 'string' || network !== config.network ||
+        typeof transaction !== 'object' || transaction === null || Array.isArray(transaction) ||
         typeof digestHex !== 'string' || !/^[0-9a-f]{64}$/.test(digestHex) ||
-        (recipient !== undefined && (typeof recipient !== 'string' || !validAddress(recipient))) ||
-        (amountMicroCcd !== undefined && (typeof amountMicroCcd !== 'string' || !/^\d+$/.test(amountMicroCcd))) ||
+        typeof recipient !== 'string' || !validAddress(recipient) ||
+        typeof amountMicroCcd !== 'string' || !/^(0|[1-9]\d*)$/.test(amountMicroCcd) ||
         (context !== undefined && (typeof context !== 'string' || context.length > 256)) ||
-        (reservationId !== undefined && typeof reservationId !== 'string') ||
+        (reservationId !== undefined && (typeof reservationId !== 'string' || reservationId === '')) ||
         (approvalToken !== undefined && (typeof approvalToken !== 'string' || approvalToken === ''))
       ) {
         runtimeJson(res, 400, { ok: false, error: 'invalid_sign_request' });
@@ -4108,9 +4125,6 @@ function createApiHandler(deps: PairingServerDeps) {
         runtimeJson(res, 503, { ok: false, error: 'signing_unavailable' });
         return;
       }
-      // Defence-in-depth: the startup check already guarantees a policy
-      // engine and permission store when a signer is wired; these presence
-      // checks fail closed if a future refactor bypasses construction.
       if (!deps.policy) {
         runtimeJson(res, 503, { ok: false, error: 'policy_unavailable' });
         return;
@@ -4119,53 +4133,107 @@ function createApiHandler(deps: PairingServerDeps) {
         runtimeJson(res, 503, { ok: false, error: 'permission_store_unavailable' });
         return;
       }
+      // The sender identity comes from the wallet record, never from the
+      // runtime: a wallet with no recorded on-chain account cannot sign.
+      if (!validAddress(wallet.accountAddress)) {
+        fail(422, 'wallet_sender_unavailable');
+        return;
+      }
+      const validated = validateTransactionSigningIntent(transaction, wallet.accountAddress);
+      if (!validated.ok) {
+        fail(422, 'invalid_transaction', { reason: validated.reason });
+        return;
+      }
+      const intent = validated.intent;
+      if (
+        digestHex !== intent.digestHex ||
+        recipient !== intent.recipient ||
+        amountMicroCcd !== intent.amountMicroCcd
+      ) {
+        fail(422, 'transaction_mismatch');
+        return;
+      }
+      // Replay guard: reserve this wallet+digest synchronously, before
+      // the first await below, so a duplicate (sequential or concurrent)
+      // cannot obtain a second signature for the same transaction.
+      const nowSec = Math.floor(Date.now() / 1000);
+      for (const [key, entry] of runtimeSignedDigests) {
+        if (entry.expiresAtSec <= nowSec) runtimeSignedDigests.delete(key);
+      }
+      const replayKey = `${walletId}:${intent.digestHex}`;
+      if (runtimeSignedDigests.has(replayKey)) {
+        fail(409, 'transaction_replayed');
+        return;
+      }
+      runtimeSignedDigests.set(replayKey, { expiresAtSec: intent.expiry, signed: false });
+      const releaseReservation = (): void => {
+        const entry = runtimeSignedDigests.get(replayKey);
+        if (entry && !entry.signed) runtimeSignedDigests.delete(replayKey);
+      };
       // The single signing boundary: a valid policy decision is required
       // before the signer is touched. Only ALLOW, or REQUIRE_APPROVAL with
-      // a consumed single-use token, proceeds to the signer.
-      const signed = await signWithPolicy({
-        policy: deps.policy,
-        permissions: deps.permissions,
-        signing: deps.signing,
-        request: {
-          agentId,
-          runtimeId: rec.runtimeId,
-          owner: wallet.ownerWalletAddress,
-          action: 'wallet.sign',
-          resource: walletId,
-          network,
-          ...(amountMicroCcd !== undefined ? { amountMicroCcd } : {}),
-          ...(recipient !== undefined ? { recipient } : {}),
-          domainCheck: () => {
-            if (!deps.permissions || recipient === undefined || amountMicroCcd === undefined) return { ok: true };
-            const assessed = deps.permissions.assessSpend({
-              walletAddress: wallet.ownerWalletAddress, agentId, network, recipient, amountMicroCcd,
-            });
-            return assessed.ok ? { ok: true } : { ok: false, reason: assessed.reason };
+      // a consumed single-use token, proceeds to the signer. The policy,
+      // permission, approval and signer arguments all carry the intent
+      // derived from the transaction; the boundary re-derives it and
+      // refuses any mismatch. The caller-supplied context is validated
+      // above but never trusted: the signing context is fixed here.
+      let signed: Awaited<ReturnType<typeof signWithPolicy>>;
+      try {
+        signed = await signWithPolicy({
+          policy: deps.policy,
+          permissions: deps.permissions,
+          signing: deps.signing,
+          request: {
+            agentId,
+            runtimeId: rec.runtimeId,
+            owner: wallet.ownerWalletAddress,
+            action: 'wallet.sign',
+            resource: walletId,
+            network,
+            amountMicroCcd: intent.amountMicroCcd,
+            recipient: intent.recipient,
+            domainCheck: () => {
+              try {
+                const assessed = deps.permissions!.assessSpend({
+                  walletAddress: wallet.ownerWalletAddress, agentId, network,
+                  recipient: intent.recipient, amountMicroCcd: intent.amountMicroCcd,
+                });
+                return assessed.ok ? { ok: true } : { ok: false, reason: assessed.reason };
+              } catch {
+                return { ok: false, reason: 'permission_store_unavailable' };
+              }
+            },
           },
-        },
-        signArgs: {
-          walletId,
-          agentId,
-          ownerWalletAddress: wallet.ownerWalletAddress,
-          network,
-          digest: Buffer.from(digestHex, 'hex'),
-          ...(reservationId !== undefined ? { reservationId } : {}),
-          params: {
-            ...(recipient !== undefined ? { recipient } : {}),
-            ...(amountMicroCcd !== undefined ? { amountMicroCcd } : {}),
-            ...(context !== undefined ? { context } : {}),
+          signArgs: {
+            walletId,
+            agentId,
+            ownerWalletAddress: wallet.ownerWalletAddress,
+            network,
+            digest: Buffer.from(intent.digestHex, 'hex'),
+            transaction,
+            ...(reservationId !== undefined ? { reservationId } : {}),
+            params: {
+              recipient: intent.recipient,
+              amountMicroCcd: intent.amountMicroCcd,
+              context: 'runtime-sign',
+            },
           },
-        },
-        ...(approvalToken !== undefined ? { approvalToken } : {}),
-        approvalContext: digestHex,
-      });
+          intent,
+          ...(approvalToken !== undefined ? { approvalToken } : {}),
+          approvalContext: intent.digestHex,
+        });
+      } catch (e) {
+        releaseReservation();
+        throw e;
+      }
       if (!signed.ok) {
-        // Policy/approval refusals go through fail() so the limiter records them.
+        releaseReservation();
         fail(signed.status, signed.error, { reason: signed.reason, decisionId: signed.decisionId });
         return;
       }
       const result = signed.result;
       if (!result.ok) {
+        releaseReservation();
         const status =
           result.reason === 'vault_locked' || result.reason === 'signing_identity_missing' || result.reason === 'key_absent'
             ? 423
@@ -4178,13 +4246,18 @@ function createApiHandler(deps: PairingServerDeps) {
         runtimeJson(res, status, { ok: false, error: result.reason });
         return;
       }
+      runtimeSignedDigests.set(replayKey, { expiresAtSec: intent.expiry, signed: true });
       runtimeLimiter.reset(limiterKey);
-      console.log(`runtime sign ok runtimeId=${rec.runtimeId} agentId=${agentId} walletId=${walletId} digest=${digestHex.slice(0, 8)} decisionId=${signed.decision.decisionId}`);
+      console.log(`runtime sign ok runtimeId=${rec.runtimeId} agentId=${agentId} walletId=${walletId} digest=${intent.digestHex.slice(0, 8)} decisionId=${signed.decision.decisionId}`);
       runtimeJson(res, 200, {
         ok: true,
         runtimeId: rec.runtimeId,
         agentId,
         walletId,
+        sender: intent.sender,
+        recipient: intent.recipient,
+        amountMicroCcd: intent.amountMicroCcd,
+        digestHex: intent.digestHex,
         signature: result.signature,
         publicKeyHex: result.publicKeyHex,
       });

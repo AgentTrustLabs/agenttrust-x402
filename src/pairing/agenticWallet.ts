@@ -142,6 +142,7 @@ import { WalletStore, type WalletRecord } from './walletStore.js';
 import { FileWalletKeyStore, keyStoreErrorCode, type KeyCustodyState, type WalletKeyStore, type WalletSigner } from './walletSigner.js';
 import { vaultErrorCode } from './embeddedVault.js';
 import { PermissionManager, type AgentPermission } from './permissions.js';
+import { validateTransactionSigningIntent } from './transactionSigningIntent.js';
 import type { PairingStore } from './pairing.js';
 import { TESTNET_GENESIS_HASH } from './walletSession.js';
 import { X402_VERSION } from '../payments/x402.js';
@@ -1661,13 +1662,23 @@ export class AgenticWalletManager {
     return { ok: true };
   }
 
-  /** Sign a digest only after binding checks pass. */
+  /**
+   * Sign one sponsored transfer transaction only after binding checks
+   * pass. The transaction is required: the sender must be this wallet's
+   * recorded on-chain account, the recipient and amount the permission
+   * check evaluates are derived from the transaction payload, and the
+   * digest signed is recomputed from the transaction here — a
+   * caller-supplied digest or parameter that differs from the
+   * transaction is refused. There is no digest-only transfer path.
+   */
   signDigest(args: {
     walletId: string;
     agentId: string;
     ownerWalletAddress: string;
     network: string;
     digest: Uint8Array;
+    /** The sponsored transfer transaction the digest was computed from. */
+    transaction?: unknown;
     /**
      * Reservation already made for this payment by the caller (the payment
      * pipeline reserves before signing). Passed to the permission check so
@@ -1675,7 +1686,7 @@ export class AgenticWalletManager {
      * when the signer is called without a prior reservation.
      */
     reservationId?: string;
-    /** Caller-asserted transaction/request parameters (for audit). */
+    /** Caller-asserted parameters; must match the transaction exactly. */
     params: { recipient?: string; amountMicroCcd?: string; context?: string };
   }): { ok: true; signature: { 0: { 0: string } }; publicKeyHex: string } | { ok: false; reason: string } {
     const w = this.store.get(args.walletId);
@@ -1687,26 +1698,97 @@ export class AgenticWalletManager {
     if (w.status === 'paused') return { ok: false, reason: 'wallet_paused' };
     if (w.status === 'recovery_required') return { ok: false, reason: 'recovery_required' };
 
-    // permission gate (if wired)
-    if (this.permissions) {
-      const r = this.permissions.isPaymentAllowed({
+    if (!w.accountAddress) return { ok: false, reason: 'wallet_sender_unavailable' };
+    const validated = validateTransactionSigningIntent(args.transaction, w.accountAddress, { now: this.now });
+    if (!validated.ok) return { ok: false, reason: validated.reason };
+    const intent = validated.intent;
+    if (
+      !(args.digest instanceof Uint8Array) ||
+      Buffer.from(args.digest).toString('hex') !== intent.digestHex ||
+      args.params?.recipient !== intent.recipient ||
+      args.params?.amountMicroCcd !== intent.amountMicroCcd
+    ) {
+      return { ok: false, reason: 'transaction_mismatch' };
+    }
+
+    // Permission check: the constructor requires a permission manager, so
+    // this check is always wired; it evaluates the transaction's own
+    // recipient and amount, never caller-asserted copies.
+    if (!this.permissions) return { ok: false, reason: 'permission_store_unavailable' };
+    let r: { ok: boolean; reason?: string };
+    try {
+      r = this.permissions.isPaymentAllowed({
         walletAddress: w.ownerWalletAddress,
         agentId: args.agentId,
         network: args.network,
-        recipient: args.params.recipient ?? '',
-        amountMicroCcd: args.params.amountMicroCcd ?? '0',
+        recipient: intent.recipient,
+        amountMicroCcd: intent.amountMicroCcd,
         context: args.params.context ?? '',
         excludeReservationId: args.reservationId,
       });
-      if (!r.ok) return { ok: false, reason: r.reason ?? 'permission_denied' };
+    } catch {
+      return { ok: false, reason: 'permission_store_unavailable' };
     }
+    if (!r.ok) return { ok: false, reason: r.reason ?? 'permission_denied' };
 
+    return this.signWithCustodyChecks(w, Buffer.from(intent.digestHex, 'hex'), args.transaction, 'wallet_signed',
+      `digest=${intent.digestHex.slice(0, 16)}… sender=${intent.sender} recipient=${intent.recipient} amountMicroCcd=${intent.amountMicroCcd} nonce=${intent.nonce} context=${args.params.context ?? ''}`);
+  }
+
+  /**
+   * Operator-only signing for credential deployment, where the payload is
+   * not a transfer transaction. This is reachable only from operator
+   * tooling running in the control-plane process after the operator has
+   * unlocked the vault; it is never wired to a runtime, session, or HTTP
+   * authorization, and the purpose must name a deployment step. Transfer
+   * signing must use `signDigest`, which binds the signature to a
+   * validated transaction.
+   */
+  signOperatorDigest(args: {
+    walletId: string;
+    agentId: string;
+    ownerWalletAddress: string;
+    network: string;
+    digest: Uint8Array;
+    purpose: 'credential-deployment' | 'credential-deployment-step2';
+  }): { ok: true; signature: { 0: { 0: string } }; publicKeyHex: string } | { ok: false; reason: string } {
+    if (args.purpose !== 'credential-deployment' && args.purpose !== 'credential-deployment-step2') {
+      return { ok: false, reason: 'operator_purpose_not_allowed' };
+    }
+    if (!(args.digest instanceof Uint8Array) || args.digest.length !== 32) {
+      return { ok: false, reason: 'invalid_digest' };
+    }
+    const w = this.store.get(args.walletId);
+    if (!w) return { ok: false, reason: 'wallet_not_found' };
+    if (w.agentId !== args.agentId) return { ok: false, reason: 'agent_mismatch' };
+    if (w.ownerWalletAddress !== args.ownerWalletAddress) return { ok: false, reason: 'owner_mismatch' };
+    if (w.network !== args.network) return { ok: false, reason: 'wrong_network' };
+    if (w.status === 'revoked') return { ok: false, reason: 'wallet_revoked' };
+    if (w.status === 'paused') return { ok: false, reason: 'wallet_paused' };
+    if (w.status === 'recovery_required') return { ok: false, reason: 'recovery_required' };
+    return this.signWithCustodyChecks(w, args.digest, undefined, 'wallet_signed_operator',
+      `digest=${Buffer.from(args.digest).toString('hex').slice(0, 16)}… purpose=${args.purpose}`);
+  }
+
+  /**
+   * Custody, signing-binding, and vault checks shared by every signing
+   * path, then exactly one signature over `digest`. When a transaction is
+   * supplied it is forwarded to the signer so an out-of-process signing
+   * service can recompute the digest from it as well.
+   */
+  private signWithCustodyChecks(
+    w: WalletRecord,
+    digest: Uint8Array,
+    transaction: unknown,
+    event: string,
+    detail: string,
+  ): { ok: true; signature: { 0: { 0: string } }; publicKeyHex: string } | { ok: false; reason: string } {
     // Custody state at the key store: a suspended or revoked key never
     // signs, even if the DB record says otherwise (e.g. suspended
     // directly at the service). The signing service enforces this too;
     // this check covers the durable file-store fallback, where `load()`
     // is a dumb key-material accessor by design.
-    const custody = this.keyStore.keyState(args.walletId);
+    const custody = this.keyStore.keyState(w.walletId);
     if (custody.status === 'suspended') return { ok: false, reason: 'key_suspended' };
     if (custody.status === 'revoked') return { ok: false, reason: 'key_revoked' };
     if (custody.status === 'absent') return { ok: false, reason: 'signing_identity_missing' };
@@ -1725,11 +1807,19 @@ export class AgenticWalletManager {
       return { ok: false, reason: 'signing_binding_mismatch' };
     }
 
-    const { signer, locked } = this.loadSigner(args.walletId);
+    const { signer, locked } = this.loadSigner(w.walletId);
     if (locked) return { ok: false, reason: 'vault_locked' };
     if (!signer) return { ok: false, reason: 'signing_identity_missing' };
-    const signature = signer.signDigest(args.digest);
-    this.store.save(w, 'wallet_signed', `digest=${Buffer.from(args.digest).toString('hex').slice(0, 16)}… params=${JSON.stringify(args.params)}`);
+    let signature: { 0: { 0: string } };
+    try {
+      signature = signer.signDigest(digest, transaction);
+    } catch (e) {
+      if (vaultErrorCode(e) === 'vault_locked' || this.keyStore.isUnlocked?.() === false) {
+        return { ok: false, reason: 'vault_locked' };
+      }
+      throw e;
+    }
+    this.store.save(w, event, detail);
     return { ok: true, signature, publicKeyHex: signer.publicKeyHex };
   }
 

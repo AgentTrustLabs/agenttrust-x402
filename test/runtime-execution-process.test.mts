@@ -155,7 +155,7 @@ test('02. signing client fails closed when the control plane is unreachable', as
     const result = await requestRuntimeSignature(
       'http://127.0.0.1:1',
       { runtimeId: 'rt_deadbeefdeadbeef', credential: 'rt_deadbeefdeadbeef.' + 'ab'.repeat(32), agentId: AGENT_A },
-      { agentId: AGENT_A, walletId: 'w_a', network: CAIP2, digestHex: 'ab'.repeat(32) },
+      { agentId: AGENT_A, walletId: 'w_a', network: CAIP2, transaction: {}, digestHex: 'ab'.repeat(32), recipient: OWNER, amountMicroCcd: '1' },
     );
     eq(result.ok, false, 'no signature while unreachable');
     if (!result.ok) eq(result.status, 0, 'transport failure surfaced');

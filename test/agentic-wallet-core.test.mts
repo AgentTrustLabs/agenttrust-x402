@@ -14,7 +14,7 @@ import { generateKeyPairSync, sign as edSign, verify as edVerify, createPublicKe
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { AccountAddress, signMessage } from '@concordium/web-sdk';
+import { AccountAddress, AccountTransactionV1, Transaction, signMessage } from '@concordium/web-sdk';
 import { makeFakeAccountInfo } from '../services/facilitator/src/senderVerifier.js';
 import { PairingStore } from '../src/pairing/pairing.js';
 import { PermissionManager } from '../src/pairing/permissions.js';
@@ -33,6 +33,27 @@ const OTHER_NETWORK = 'ccd:9dd9ca4d19e9393877d2c44b70f89acb';
 const SENDER = '4dWn8miA4PB7qE7mQpAPtG71JNWz5BBsNJPuq98znRF5evZg4d';
 const OTHER_OWNER = '3dX7PEbUkmarXKhPo6HwRK6YWZtmAgJdDRt5UELd7k63AsUwUB';
 const RECIPIENT = '3whdieGHx43KKRwQYbC5pAUdmWZ61B7yreNRU9i36MtdCvajR8';
+
+
+const SPONSOR = '3xRV448QMiTDyeAdiS9FfzZLWFUnKqTJZ2bx2aNd44zksrSxUK';
+let txNonce = 100;
+function transferFor(amountMicroCcd: string) {
+  txNonce += 1;
+  const transaction = {
+    version: 1,
+    header: {
+      sender: SENDER, nonce: txNonce, expiry: 1_000_000_000 + 300,
+      executionEnergyAmount: 300, numSignatures: 1,
+      sponsor: { account: SPONSOR, numSignatures: 1 },
+    },
+    payload: { type: 'transfer', toAddress: RECIPIENT, amount: amountMicroCcd },
+    signatures: { sender: {}, sponsor: {} },
+  };
+  const signable = Transaction.signableFromJSON(transaction as never);
+  const unsigned = Transaction.preFinalized(signable as never);
+  const digest = Buffer.from(AccountTransactionV1.signDigest(unsigned as never));
+  return { transaction, digest };
+}
 
 const tests: Array<[string, () => Promise<void> | void]> = [];
 const test = (name: string, fn: () => Promise<void> | void) => tests.push([name, fn]);
@@ -252,8 +273,9 @@ test('09. signing is bound to wallet, agent, owner, and network', async () => {
   const { mgr, permissions } = managerWith(true, pairing);
   const p = await provision(mgr, { agent: 'agent-1' });
   await grantUnlimited(permissions, (p as any).wallet.walletId);
-  const digest = new Uint8Array([1, 2, 3, 4]);
-  const good = mgr.signDigest({ walletId: (p as any).wallet.walletId, agentId: 'agent-1', ownerWalletAddress: SENDER, network: CAIP2, digest, params: { recipient: RECIPIENT, amountMicroCcd: '1' } });
+  mgr.recordFunding((p as any).wallet.walletId, 1_000_000n, SENDER);
+  const { transaction, digest } = transferFor('1');
+  const good = mgr.signDigest({ walletId: (p as any).wallet.walletId, agentId: 'agent-1', ownerWalletAddress: SENDER, network: CAIP2, digest, transaction, params: { recipient: RECIPIENT, amountMicroCcd: '1' } });
   eq(good.ok, true, 'good sign');
   const wrongAgent = mgr.signDigest({ walletId: (p as any).wallet.walletId, agentId: 'agent-2', ownerWalletAddress: SENDER, network: CAIP2, digest, params: {} });
   eq(wrongAgent.ok, false, 'wrong agent');
@@ -280,7 +302,9 @@ test('10. paused and revoked wallets cannot sign', async () => {
   eq(paused.ok, false, 'paused');
   eq((paused as { reason: string }).reason, 'wallet_paused', 'reason');
   mgr.resume((p as any).wallet.walletId);
-  eq(mgr.signDigest({ walletId: (p as any).wallet.walletId, agentId: 'agent-1', ownerWalletAddress: SENDER, network: CAIP2, digest: new Uint8Array([1]), params: { recipient: RECIPIENT, amountMicroCcd: '1' } }).ok, true, 'resumed can sign');
+  mgr.recordFunding((p as any).wallet.walletId, 1_000_000n, SENDER);
+  const resumedTx = transferFor('1');
+  eq(mgr.signDigest({ walletId: (p as any).wallet.walletId, agentId: 'agent-1', ownerWalletAddress: SENDER, network: CAIP2, digest: resumedTx.digest, transaction: resumedTx.transaction, params: { recipient: RECIPIENT, amountMicroCcd: '1' } }).ok, true, 'resumed can sign');
   mgr.revoke((p as any).wallet.walletId);
   const revoked = mgr.signDigest({ walletId: (p as any).wallet.walletId, agentId: 'agent-1', ownerWalletAddress: SENDER, network: CAIP2, digest: new Uint8Array([1]), params: {} });
   eq(revoked.ok, false, 'revoked');
@@ -293,8 +317,9 @@ test('11. signature verifies against the wallet public key; no private key leaks
   const { mgr, keyStore, permissions } = managerWith(true, pairing);
   const p = await provision(mgr, { agent: 'agent-1' });
   await grantUnlimited(permissions, (p as any).wallet.walletId);
-  const digest = new Uint8Array([9, 8, 7]);
-  const sig = mgr.signDigest({ walletId: (p as any).wallet.walletId, agentId: 'agent-1', ownerWalletAddress: SENDER, network: CAIP2, digest, params: { recipient: RECIPIENT, amountMicroCcd: '1' } });
+  mgr.recordFunding((p as any).wallet.walletId, 1_000_000n, SENDER);
+  const { transaction, digest } = transferFor('1');
+  const sig = mgr.signDigest({ walletId: (p as any).wallet.walletId, agentId: 'agent-1', ownerWalletAddress: SENDER, network: CAIP2, digest, transaction, params: { recipient: RECIPIENT, amountMicroCcd: '1' } });
   eq(sig.ok, true, 'signed');
   const sigHex = (sig as { signature: { 0: { 0: string } } }).signature[0][0];
   const pubDer = Buffer.concat([Buffer.from('302a300506032b6570032100', 'hex'), Buffer.from((p as any).wallet.signingPublicKeyHex, 'hex')]);
@@ -340,10 +365,13 @@ test('13. spending limits remain enforced for agent wallets', async () => {
   });
   eq(g.ok, true, 'granted');
   // wallet-level sign still enforces the permission gate
-  const over = mgr.signDigest({ walletId: (p as any).wallet.walletId, agentId: 'agent-1', ownerWalletAddress: SENDER, network: CAIP2, digest: new Uint8Array([1]), params: { recipient: RECIPIENT, amountMicroCcd: '5000' } });
+  mgr.recordFunding((p as any).wallet.walletId, 1_000_000n, SENDER);
+  const overTx = transferFor('5000');
+  const over = mgr.signDigest({ walletId: (p as any).wallet.walletId, agentId: 'agent-1', ownerWalletAddress: SENDER, network: CAIP2, digest: overTx.digest, transaction: overTx.transaction, params: { recipient: RECIPIENT, amountMicroCcd: '5000' } });
   eq(over.ok, false, 'over-limit blocked');
   eq((over as { reason: string }).reason, 'per_tx_limit_exceeded', 'reason');
-  const within = mgr.signDigest({ walletId: (p as any).wallet.walletId, agentId: 'agent-1', ownerWalletAddress: SENDER, network: CAIP2, digest: new Uint8Array([1]), params: { recipient: RECIPIENT, amountMicroCcd: '500' } });
+  const withinTx = transferFor('500');
+  const within = mgr.signDigest({ walletId: (p as any).wallet.walletId, agentId: 'agent-1', ownerWalletAddress: SENDER, network: CAIP2, digest: withinTx.digest, transaction: withinTx.transaction, params: { recipient: RECIPIENT, amountMicroCcd: '500' } });
   eq(within.ok, true, 'within-limit allowed');
 });
 
@@ -517,14 +545,17 @@ test('20. signing while locked reports vault_locked, not signing_identity_missin
     vault.unlock(VAULT_PASS);
     const walletId = await provisionVaultWallet(mgr, vault, 'agent-1', 0);
     await grantUnlimited(permissions, walletId);
+    mgr.recordFunding(walletId, 1_000_000n, SENDER);
+    const lockedTx = transferFor('1');
     vault.lock();
-    const locked = mgr.signDigest({ walletId, agentId: 'agent-1', ownerWalletAddress: SENDER, network: CAIP2, digest: new Uint8Array([1, 2, 3]), params: { recipient: RECIPIENT, amountMicroCcd: '1' } });
+    const locked = mgr.signDigest({ walletId, agentId: 'agent-1', ownerWalletAddress: SENDER, network: CAIP2, digest: lockedTx.digest, transaction: lockedTx.transaction, params: { recipient: RECIPIENT, amountMicroCcd: '1' } });
     eq(locked.ok, false, 'locked sign fails closed');
     eq((locked as { reason: string }).reason, 'vault_locked', 'locked sign reports vault_locked');
     // Control: a genuinely absent key still reports signing_identity_missing.
     vault.unlock(VAULT_PASS);
     vault.remove(walletId);
-    const absent = mgr.signDigest({ walletId, agentId: 'agent-1', ownerWalletAddress: SENDER, network: CAIP2, digest: new Uint8Array([1, 2, 3]), params: { recipient: RECIPIENT, amountMicroCcd: '1' } });
+    const absentTx = transferFor('1');
+    const absent = mgr.signDigest({ walletId, agentId: 'agent-1', ownerWalletAddress: SENDER, network: CAIP2, digest: absentTx.digest, transaction: absentTx.transaction, params: { recipient: RECIPIENT, amountMicroCcd: '1' } });
     eq(absent.ok, false, 'absent key fails closed');
     eq((absent as { reason: string }).reason, 'signing_identity_missing', 'absent key still reports signing_identity_missing');
   } finally {

@@ -241,11 +241,13 @@ export async function registerRuntime(
 }
 
 /**
- * Ask the control plane to sign one digest for this runtime's agent.
- * The runtime presents ONLY its credential and the digest: key material
- * never leaves the control plane, and the control plane applies the wallet
- * binding, permission and spending checks before signing. A locked vault
- * or a down signing service fails closed here (no fallback signer).
+ * Ask the control plane to sign one sponsored transfer transaction for
+ * this runtime's agent. The runtime presents its credential and the full
+ * transaction: key material never leaves the control plane, which
+ * validates the transaction, derives the sender, recipient, amount and
+ * digest from it, and applies the wallet binding, policy, permission and
+ * spending checks before signing. A bare digest is never signed. A locked
+ * vault or a down signing service fails closed here (no fallback signer).
  */
 export async function requestRuntimeSignature(
   controlUrl: string,
@@ -254,11 +256,13 @@ export async function requestRuntimeSignature(
     agentId: string;
     walletId: string;
     network: string;
+    transaction: unknown;
     digestHex: string;
-    recipient?: string;
-    amountMicroCcd?: string;
+    recipient: string;
+    amountMicroCcd: string;
     context?: string;
     reservationId?: string;
+    approvalToken?: string;
   },
   fetchImpl: typeof fetch = fetch,
 ): Promise<{ ok: true; signature: unknown; publicKeyHex: string } | { ok: false; status: number; error: string }> {

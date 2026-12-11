@@ -12,6 +12,13 @@
  * given status/error/reason/decisionId.
  */
 import type { PolicyDecision, PolicyEvaluationRequest, PolicyAction } from './policyEngine.js';
+import {
+  validateTransactionSigningIntent,
+  transactionSigningIntentsEqual,
+  type TransactionSigningIntent,
+} from './transactionSigningIntent.js';
+
+export type { TransactionSigningIntent } from './transactionSigningIntent.js';
 
 export const POLICY_DECISION_TIMEOUT_MS = 5_000;
 
@@ -234,8 +241,10 @@ export interface SignDigestArgs {
   ownerWalletAddress: string;
   network: string;
   digest: Uint8Array;
+  /** The validated transfer transaction the digest was recomputed from. */
+  transaction: unknown;
   reservationId?: string;
-  params: { recipient?: string; amountMicroCcd?: string; context?: string };
+  params: { recipient: string; amountMicroCcd: string; context?: string };
 }
 
 /**
@@ -250,31 +259,70 @@ export async function signWithPolicy(input: {
   signing: { signDigest(args: SignDigestArgs): { ok: boolean; [k: string]: unknown } };
   request: SigningDecisionRequest;
   signArgs: SignDigestArgs;
+  /** Intent derived from `signArgs.transaction` by the caller; re-derived here. */
+  intent: TransactionSigningIntent;
   approvalToken?: string;
   approvalContext?: string;
 }): Promise<
   | { ok: true; status: 200; result: { ok: boolean; [k: string]: unknown }; decision: PolicyDecision }
   | { ok: false; status: 403 | 409 | 422 | 503; error: string; reason: string; decisionId: string | null }
 > {
+  // Binding check before any policy or signer call: the transaction is
+  // re-validated and its digest recomputed here, and every field the
+  // policy request, the approval consumption, and the signer arguments
+  // carry must equal the intent derived from that transaction. A caller
+  // cannot authorize one transfer and sign another.
+  const mismatch = {
+    ok: false as const, status: 422 as const,
+    error: 'transaction_mismatch', reason: 'transaction_mismatch', decisionId: null,
+  };
+  const intent = input.intent;
+  if (!intent || typeof intent !== 'object') return mismatch;
+  const rederived = validateTransactionSigningIntent(input.signArgs?.transaction, intent.sender);
+  if (!rederived.ok || !transactionSigningIntentsEqual(rederived.intent, intent)) return mismatch;
+  if (
+    input.request.recipient !== intent.recipient ||
+    input.request.amountMicroCcd !== intent.amountMicroCcd ||
+    input.request.resource !== input.signArgs.walletId ||
+    input.request.agentId !== input.signArgs.agentId ||
+    input.request.owner !== input.signArgs.ownerWalletAddress ||
+    input.request.network !== input.signArgs.network ||
+    input.signArgs.params?.recipient !== intent.recipient ||
+    input.signArgs.params?.amountMicroCcd !== intent.amountMicroCcd ||
+    !(input.signArgs.digest instanceof Uint8Array) ||
+    Buffer.from(input.signArgs.digest).toString('hex') !== intent.digestHex ||
+    input.approvalContext !== intent.digestHex ||
+    typeof input.request.domainCheck !== 'function'
+  ) {
+    return mismatch;
+  }
+  const permissions = input.permissions as PermissionsLike | undefined;
+  if (!permissions || typeof permissions.assessSpend !== 'function' || typeof permissions.consumeApproval !== 'function') {
+    return { ok: false, status: 503, error: 'permission_store_unavailable', reason: 'permission_store_unavailable', decisionId: null };
+  }
   const auth = await authorizeSigning({ policy: input.policy, request: input.request });
   if (!auth.ok) return auth;
   if (auth.decision.result === 'REQUIRE_APPROVAL') {
     if (!input.approvalToken) {
       return { ok: false, status: 409, error: 'approval_required', reason: auth.decision.reasonCode, decisionId: auth.decision.decisionId };
     }
-    const permissions = input.permissions as PermissionsLike | undefined;
-    const consumed = permissions?.consumeApproval(input.approvalToken, {
-      walletAddress: input.request.owner,
-      agentId: input.request.agentId,
-      network: input.request.network,
-      recipient: input.request.recipient ?? '',
-      amountMicroCcd: input.request.amountMicroCcd ?? '0',
-      context: input.approvalContext ?? '',
-    });
+    let consumed: { ok: boolean; reason: string };
+    try {
+      consumed = permissions.consumeApproval(input.approvalToken, {
+        walletAddress: input.request.owner,
+        agentId: input.request.agentId,
+        network: input.request.network,
+        recipient: intent.recipient,
+        amountMicroCcd: intent.amountMicroCcd,
+        context: intent.digestHex,
+      });
+    } catch {
+      return { ok: false, status: 503, error: 'permission_store_unavailable', reason: 'permission_store_unavailable', decisionId: auth.decision.decisionId };
+    }
     if (!consumed?.ok) {
       return { ok: false, status: 403, error: 'approval_invalid', reason: consumed?.reason ?? 'approval_unavailable', decisionId: auth.decision.decisionId };
     }
   }
-  const result = input.signing.signDigest(input.signArgs);
+  const result = input.signing.signDigest({ ...input.signArgs, digest: Buffer.from(intent.digestHex, 'hex') });
   return { ok: true, status: 200, result, decision: auth.decision };
 }

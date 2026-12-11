@@ -22,6 +22,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { randomBytes } from 'node:crypto';
+import { AccountTransactionV1, Transaction } from '@concordium/web-sdk';
 import { VaultKeyStore } from '../src/pairing/embeddedVault.js';
 import { deriveCredentialSigningKey } from '../src/pairing/hdDerivation.js';
 import {
@@ -53,13 +54,30 @@ function setup() {
   return { root, vault, walletId, publicKeyHex: k.publicKeyHex, service };
 }
 
-function signRequest(walletId: string, digestHex: string) {
+let signNonce = 100;
+function signRequest(walletId: string) {
+  signNonce += 1;
+  const transaction = {
+    version: 1,
+    header: {
+      sender: '32VsMpTYVive9NbxYWdZw8AE5YYxNbkxmXfqocvUJaU7XdDU2E',
+      nonce: signNonce, expiry: Math.floor(Date.now() / 1000) + 300,
+      executionEnergyAmount: 300, numSignatures: 1,
+      sponsor: { account: '3xRV448QMiTDyeAdiS9FfzZLWFUnKqTJZ2bx2aNd44zksrSxUK', numSignatures: 1 },
+    },
+    payload: { type: 'transfer', toAddress: '3whdieGHx43KKRwQYbC5pAUdmWZ61B7yreNRU9i36MtdCvajR8', amount: '1' },
+    signatures: { sender: {}, sponsor: {} },
+  };
+  const signable = Transaction.signableFromJSON(transaction as never);
+  const unsigned = Transaction.preFinalized(signable as never);
+  const digestHex = Buffer.from(AccountTransactionV1.signDigest(unsigned as never)).toString('hex');
   return {
     protocolVersion: 1,
     requestId: `req-${randomBytes(8).toString('hex')}`,
     operation: 'sign' as const,
     walletId,
     digest: digestHex,
+    transaction,
     authorization: mintAgentSigningAuthorization(SECRET, walletId, digestHex),
   };
 }
@@ -67,8 +85,7 @@ function signRequest(walletId: string, digestHex: string) {
 test('01. sign succeeds while unlocked', async () => {
   const { root, walletId, publicKeyHex, service } = setup();
   try {
-    const digest = randomBytes(32).toString('hex');
-    const res = await service.operate(signRequest(walletId, digest));
+    const res = await service.operate(signRequest(walletId));
     eq(res.outcome, 'ok', 'sign ok');
     eq((res.result as { publicKeyHex: string }).publicKeyHex, publicKeyHex, 'signs with the sealed key');
     const sig = (res.result as { signature: { 0: { 0: string } } }).signature;
@@ -84,8 +101,7 @@ test('02. lock refuses sign, get_public_key, and create_key as vault_locked', as
   try {
     vault.lock();
     eq(vault.isUnlocked(), false, 'locked');
-    const digest = randomBytes(32).toString('hex');
-    const signed = await service.operate(signRequest(walletId, digest));
+    const signed = await service.operate(signRequest(walletId));
     eq(signed.outcome, 'rejected', 'sign rejected');
     eq(signed.reason, 'vault_locked', 'sign reason is vault_locked, not signer_error');
     const pub = await service.operate({ protocolVersion: 1, requestId: 'req-pub', operation: 'get_public_key', walletId });
@@ -110,12 +126,11 @@ test('03. unlock after lock restores signing with the same key', async () => {
   const { root, vault, walletId, publicKeyHex, service } = setup();
   try {
     vault.lock();
-    const denied = await service.operate(signRequest(walletId, randomBytes(32).toString('hex')));
+    const denied = await service.operate(signRequest(walletId));
     eq(denied.reason, 'vault_locked', 'refused while locked');
     vault.unlock(PASS);
     eq(vault.isUnlocked(), true, 'unlocked again');
-    const digest = randomBytes(32).toString('hex');
-    const res = await service.operate(signRequest(walletId, digest));
+    const res = await service.operate(signRequest(walletId));
     eq(res.outcome, 'ok', 'sign ok after re-unlock');
     eq((res.result as { publicKeyHex: string }).publicKeyHex, publicKeyHex, 'same key after re-unlock');
   } finally {

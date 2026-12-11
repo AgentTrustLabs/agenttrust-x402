@@ -95,8 +95,13 @@ import { join } from 'node:path';
 export interface WalletSigner {
   readonly walletId: string;
   readonly publicKeyHex: string;
-  /** Sign a digest. Never exposes the private key. */
-  signDigest(digest: Uint8Array): { 0: { 0: string } };
+  /**
+   * Sign a digest. Never exposes the private key. When the digest belongs
+   * to a transfer transaction, the transaction is supplied so a signer
+   * backed by the out-of-process signing service can recompute the digest
+   * from it; that signer refuses a digest without its transaction.
+   */
+  signDigest(digest: Uint8Array, transaction?: unknown): { 0: { 0: string } };
 }
 
 /** Durable custody status of one wallet's key. `'absent'` means no key material. */

@@ -20,8 +20,9 @@
  * from that transaction (`Transaction.signableFromJSON` → `preFinalized` →
  * `AccountTransactionV1.signDigest`) and requires equality with the
  * requested digest — the same binding the sponsor service enforces. The
- * service signs the RECOMPUTED digest when a transaction is present, and
- * the authorized digest otherwise. The pairing server's binding checks
+ * service signs the RECOMPUTED digest, and a sign request without its
+ * transaction is refused — there is no digest-only path. The pairing
+ * server's binding checks
  * (wallet/agent/owner/network + permission gate in `signDigest`) are what
  * make the authorization meaningful: the service trusts only authorizations
  * it can verify, never a caller's bare claim.
@@ -58,8 +59,7 @@
  * type (notably `updateCredentials` / `updateCredentialKeys`) is refused
  * as `unsupported_transaction_type`: an agent key must never be able to
  * sign a credential update that could remove the owner's recovery
- * credential. The digest-only path (the manager's `signDigest`) is
- * unaffected — the pairing server's binding checks are the control there.
+ * credential.
  *
  * Fail-closed: the service is unreachable → the client throws
  * `signing_service_unavailable` and no signature is produced. The manager's
@@ -197,11 +197,10 @@ export type AgentSigningOperation =
   | 'get_key_events';
 
 /**
- * Transaction types the agent signing service will sign when a transaction
- * is supplied. The x402 payment types only. Credential updates are
- * deliberately EXCLUDED: an agent key must never be able to sign a
- * transaction that could remove the owner's recovery credential. The
- * digest-only path (manager `signDigest`) is unaffected by this list.
+ * Transaction types the agent signing service will sign. The x402 payment
+ * types only. Credential updates are deliberately EXCLUDED: an agent key
+ * must never be able to sign a transaction that could remove the owner's
+ * recovery credential.
  */
 export const AGENT_SIGNING_ALLOWED_TX_TYPES: ReadonlySet<number> = new Set([
   AccountTransactionType.Transfer,
@@ -216,11 +215,10 @@ export interface AgentSigningRequest {
   /** 64-char hex digest. Required for `sign`. */
   digest?: string;
   /**
-   * Signable V1 transaction JSON the digest was computed from. Optional;
-   * when present the service recomputes the digest from it and requires
-   * equality. The manager's `signDigest` path does not supply it (the
-   * pairing server validated the binding before minting the authorization);
-   * direct service callers SHOULD supply it.
+   * Signable V1 transaction JSON the digest was computed from. Required
+   * for `sign`: the service recomputes the digest from it, requires
+   * equality, and signs the recomputed digest. A digest without its
+   * transaction is refused.
    */
   transaction?: unknown;
   /** Single-use authorization minted by the pairing server. Required for `sign`. */
@@ -279,6 +277,9 @@ export function validateAgentSigningRequest(req: unknown): { ok: true; value: Ag
     }
     if (typeof r['authorization'] !== 'string' || r['authorization'].length === 0) {
       return { ok: false, reason: 'authorization_missing' };
+    }
+    if (typeof r['transaction'] !== 'object' || r['transaction'] === null || Array.isArray(r['transaction'])) {
+      return { ok: false, reason: 'transaction_required' };
     }
   }
   if (r['operation'] === 'revoke_key' || r['operation'] === 'suspend_key') {
@@ -430,10 +431,14 @@ export function createAgentSigningService(opts: AgentSigningServiceOptions): Age
       if (custody.status === 'suspended') return rejected(req, 'key_suspended', 'key is suspended');
       if (custody.status === 'revoked') return rejected(req, 'key_revoked', 'key is revoked');
       if (custody.status === 'absent') return rejected(req, 'key_not_found', 'no key material for this wallet');
-      // 2. When a transaction is supplied, the digest must be the hash of it.
-      // The service signs the RECOMPUTED digest, never the caller-supplied one.
+      // 2. The transaction is required and the digest must be the hash of
+      // it. The service signs the RECOMPUTED digest, never the
+      // caller-supplied one; a bare digest is refused.
+      if (typeof req.transaction !== 'object' || req.transaction === null || Array.isArray(req.transaction)) {
+        return rejected(req, 'transaction_required', 'a sign request must carry its transaction');
+      }
       let digestToSign = digestHex;
-      if (req.transaction !== undefined) {
+      {
         let recomputed: string;
         try {
           recomputed = agentSigningDigestOf(req.transaction);
@@ -878,10 +883,13 @@ export class AgentSigningServiceClient implements WalletKeyStore {
     return {
       walletId,
       publicKeyHex,
-      signDigest: (digest: Uint8Array): { 0: { 0: string } } => {
+      signDigest: (digest: Uint8Array, transaction?: unknown): { 0: { 0: string } } => {
         const digestHex = Buffer.from(digest).toString('hex');
         if (!/^[0-9a-fA-F]{64}$/.test(digestHex)) {
           throw new Error('agent_signing_rejected: invalid_digest');
+        }
+        if (typeof transaction !== 'object' || transaction === null || Array.isArray(transaction)) {
+          throw new Error('agent_signing_rejected: transaction_required');
         }
         const authorization = mintAgentSigningAuthorization(this.secret, walletId, digestHex, this.now() + AGENT_SIGNING_AUTH_TTL_MS, this.now());
         const signed = this.call({
@@ -890,6 +898,7 @@ export class AgentSigningServiceClient implements WalletKeyStore {
           operation: 'sign',
           walletId,
           digest: digestHex,
+          transaction,
           authorization,
         }) as { signature: { 0: { 0: string } }; publicKeyHex: string };
         return signed.signature;

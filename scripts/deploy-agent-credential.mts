@@ -403,13 +403,13 @@ async function runStep1(ctx: {
     permissions: new PermissionManager(),
     pairingStore: new PairingStore(),
   });
-  const signed = manager.signDigest({
+  const signed = manager.signOperatorDigest({
     walletId: ctx.walletId,
     agentId: ctx.agentId,
     ownerWalletAddress: ctx.ownerWalletAddress,
     network: ctx.network,
     digest: Buffer.from(build.signDigestHex, 'hex'),
-    params: { context: 'credential-deployment' },
+    purpose: 'credential-deployment',
   });
   if (!signed.ok) {
     console.error(`signing refused: ${signed.reason} — nothing submitted`);
@@ -598,13 +598,13 @@ async function runStep2(ctx: {
   // not a submission: nothing leaves this machine and nothing lands
   // on chain before the YES gate below, and aborting afterwards has
   // no on-chain effect.
-  const recoverySigned = manager.signDigest({
+  const recoverySigned = manager.signOperatorDigest({
     walletId,
     agentId,
     ownerWalletAddress,
     network,
     digest: Buffer.from(recoveryBuild.signDigestHex, 'hex'),
-    params: { context: 'credential-deployment-step2' },
+    purpose: 'credential-deployment-step2',
   });
   if (!recoverySigned.ok) {
     console.error(`recovery signing refused: ${recoverySigned.reason} — nothing submitted`);
@@ -639,13 +639,13 @@ async function runStep2(ctx: {
   }
 
   // Sign the update digest and assemble the finalized transaction.
-  const updateSigned = manager.signDigest({
+  const updateSigned = manager.signOperatorDigest({
     walletId,
     agentId,
     ownerWalletAddress,
     network,
     digest: Buffer.from(updateBuild.signDigestHex, 'hex'),
-    params: { context: 'credential-deployment-step2' },
+    purpose: 'credential-deployment-step2',
   });
   if (!updateSigned.ok) {
     console.error(`update signing refused: ${updateSigned.reason} — nothing submitted`);

@@ -37,6 +37,7 @@ import { ECHO_SKILL } from '../src/a2a/skills.js';
 import { mockFacilitator } from '../src/commerce/simulation.js';
 import { makeFakeAccountInfo } from '../services/facilitator/src/senderVerifier.js';
 import type { Task } from '../src/a2a/types.js';
+import { AccountTransactionV1, Transaction } from '@concordium/web-sdk';
 
 const tests: Array<[string, () => Promise<void> | void]> = [];
 const test = (name: string, fn: () => Promise<void> | void) => { tests.push([name, fn]); };
@@ -48,6 +49,29 @@ const OWNER_B = '4dWn8miA4PB7qE7mQpAPtG71JNWz5BBsNJPuq98znRF5evZg4d';
 const AGENT_A = '1004';
 const AGENT_B = '9002';
 const ENROLMENT = 'runtime-enrolment-proof';
+
+const SENDER_A = '32VsMpTYVive9NbxYWdZw8AE5YYxNbkxmXfqocvUJaU7XdDU2E';
+const RECIPIENT_A = '3whdieGHx43KKRwQYbC5pAUdmWZ61B7yreNRU9i36MtdCvajR8';
+const SPONSOR_A = '3xRV448QMiTDyeAdiS9FfzZLWFUnKqTJZ2bx2aNd44zksrSxUK';
+let signNonce = 100;
+function signBodyFor(amountMicroCcd = '1') {
+  signNonce += 1;
+  const transaction = {
+    version: 1,
+    header: {
+      sender: SENDER_A, nonce: signNonce, expiry: Math.floor(Date.now() / 1000) + 300,
+      executionEnergyAmount: 300, numSignatures: 1,
+      sponsor: { account: SPONSOR_A, numSignatures: 1 },
+    },
+    payload: { type: 'transfer', toAddress: RECIPIENT_A, amount: amountMicroCcd },
+    signatures: { sender: {}, sponsor: {} },
+  };
+  const signable = Transaction.signableFromJSON(transaction as never);
+  const unsigned = Transaction.preFinalized(signable as never);
+  const digestHex = Buffer.from(AccountTransactionV1.signDigest(unsigned as never)).toString('hex');
+  return { agentId: AGENT_A, walletId: 'w_a', network: CAIP2, transaction, digestHex, recipient: RECIPIENT_A, amountMicroCcd };
+}
+
 
 function walletRecord(walletId: string, owner: string, agentId: string, sender: string): WalletRecord {
   return {
@@ -315,8 +339,7 @@ test('07. signing: unauthenticated and wrong-agent requests are refused', async 
   try {
     const reg = await s.register(AGENT_A);
     const cred = reg.body.credential as string;
-    const digest = 'ab'.repeat(32);
-    const base = { agentId: AGENT_A, walletId: 'w_a', network: CAIP2, digestHex: digest };
+    const base = signBodyFor();
     const noCred = await s.call('POST', '/api/runtime/sign', base);
     eq(noCred.status, 401, 'no credential');
     const badCred = await s.call('POST', '/api/runtime/sign', base, { Authorization: 'Bearer rt_x.' + 'ab'.repeat(32) });
@@ -339,7 +362,7 @@ test('08. signing: locked vault fails closed; unlocked returns a signature only'
   try {
     const reg = await s.register(AGENT_A);
     const cred = reg.body.credential as string;
-    const base = { agentId: AGENT_A, walletId: 'w_a', network: CAIP2, digestHex: 'ab'.repeat(32), recipient: '3whdieGHx43KKRwQYbC5pAUdmWZ61B7yreNRU9i36MtdCvajR8', amountMicroCcd: '1' };
+    const base = signBodyFor();
     const signReq = { agentId: AGENT_A, owner: OWNER_A, action: 'wallet.sign', resource: 'w_a', network: CAIP2 };
     s.policy.scriptDecisions(allowSign(signReq), allowSign(signReq));
     const locked = await s.call('POST', '/api/runtime/sign', base, { Authorization: `Bearer ${cred}` });
@@ -381,7 +404,7 @@ test('09. signing: no signer wired is 503, never a fallback signer', async () =>
       const res = await fetch(`http://127.0.0.1:${port2}/api/runtime/sign`, {
         method: 'POST',
         headers: { 'content-type': 'application/json', Authorization: `Bearer ${cred}` },
-        body: JSON.stringify({ agentId: AGENT_A, walletId: 'w_a', network: CAIP2, digestHex: 'ab'.repeat(32) }),
+        body: JSON.stringify(signBodyFor()),
       });
       const body = (await res.json()) as Record<string, unknown>;
       eq(res.status, 503, 'no signer → 503');
@@ -403,7 +426,7 @@ test('10. signing: the policy decision is consulted exactly once per signature',
     const signReq = { agentId: AGENT_A, owner: OWNER_A, action: 'wallet.sign', resource: 'w_a', network: CAIP2 };
     s.policy.scriptDecisions(allowSign(signReq));
     const signed = await s.call('POST', '/api/runtime/sign',
-      { agentId: AGENT_A, walletId: 'w_a', network: CAIP2, digestHex: 'ab'.repeat(32), recipient: '3whdieGHx43KKRwQYbC5pAUdmWZ61B7yreNRU9i36MtdCvajR8', amountMicroCcd: '1' },
+      signBodyFor(),
       { Authorization: `Bearer ${cred}` });
     eq(signed.status, 200, 'signed: ' + JSON.stringify(signed.body));
     eq(s.policy.decideCalls.length, 1, 'decide called exactly once');

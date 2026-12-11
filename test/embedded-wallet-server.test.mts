@@ -22,7 +22,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { AccountAddress, signMessage, Transaction } from '@concordium/web-sdk';
+import { AccountAddress, AccountTransactionV1, signMessage, Transaction } from '@concordium/web-sdk';
 import { makeFakeAccountInfo } from '../services/facilitator/src/senderVerifier.js';
 import { PairingStore } from '../src/pairing/pairing.js';
 import { PermissionManager } from '../src/pairing/permissions.js';
@@ -100,6 +100,13 @@ function validTx() {
     payload: { type: 'transfer', toAddress: PAY_TO, amount: '500' },
     signatures: { sender: {}, sponsor: {} },
   };
+}
+
+
+function digestOfTx(tx: ReturnType<typeof validTx>): Buffer {
+  const signable = Transaction.signableFromJSON(tx as never);
+  const unsigned = Transaction.preFinalized(signable as never);
+  return Buffer.from(AccountTransactionV1.signDigest(unsigned as never));
 }
 
 interface ServerHandle {
@@ -630,9 +637,10 @@ test('10. vault-backed signing: unlock signs, lock refuses, unlock restores', as
       accountCredentials: info.accountCredentials,
       accountAddress: info.accountAddress,
     }), true, 'signed transaction verifies');
+    const directTx = validTx();
     const direct = mgr.signDigest({
       walletId: wallet.walletId, agentId: 'agent-1', ownerWalletAddress: OWNER, network: CAIP2,
-      digest: randomBytes(32), params: { recipient: PAY_TO, amountMicroCcd: '500', context: 'embedded-wallet' },
+      digest: digestOfTx(directTx), transaction: directTx, params: { recipient: PAY_TO, amountMicroCcd: '500', context: 'embedded-wallet' },
     });
     eq(direct.ok, true, 'manager signs while unlocked');
     const signedWhileUnlocked = mgr.events(wallet.walletId).filter((e) => e.event === 'wallet_signed').length;
@@ -642,9 +650,10 @@ test('10. vault-backed signing: unlock signs, lock refuses, unlock restores', as
     eq(locked.json.locked, true, 'lock reports locked');
     const statusLocked = await api(h.port, '/api/vault/status');
     eq(statusLocked.json.locked, true, 'status locked');
+    const directLockedTx = validTx();
     const directLocked = mgr.signDigest({
       walletId: wallet.walletId, agentId: 'agent-1', ownerWalletAddress: OWNER, network: CAIP2,
-      digest: randomBytes(32), params: { recipient: PAY_TO, amountMicroCcd: '500', context: 'embedded-wallet' },
+      digest: digestOfTx(directLockedTx), transaction: directLockedTx, params: { recipient: PAY_TO, amountMicroCcd: '500', context: 'embedded-wallet' },
     });
     eq(directLocked.ok, false, 'manager refuses while locked');
     eq((directLocked as { reason?: string }).reason, 'vault_locked', 'manager reason');
@@ -728,9 +737,10 @@ test('12. wrong passphrase via the API fails without leaking anything', async ()
     eq(deniedLocked.status, 422, 'wrong passphrase refused while locked');
     const stillLocked = await api(h.port, '/api/vault/status');
     eq(stillLocked.json.locked, true, 'stays locked');
+    const directLockedTx = validTx();
     const directLocked = mgr.signDigest({
       walletId: wallet.walletId, agentId: 'agent-1', ownerWalletAddress: OWNER, network: CAIP2,
-      digest: randomBytes(32), params: { recipient: PAY_TO, amountMicroCcd: '500', context: 'embedded-wallet' },
+      digest: digestOfTx(directLockedTx), transaction: directLockedTx, params: { recipient: PAY_TO, amountMicroCcd: '500', context: 'embedded-wallet' },
     });
     eq((directLocked as { reason?: string }).reason, 'vault_locked', 'signing still refused');
     // Right passphrase still opens afterwards.
