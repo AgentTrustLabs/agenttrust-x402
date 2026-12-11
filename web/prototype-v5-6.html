@@ -10120,7 +10120,7 @@
         resultEl.textContent = 'Sending via the same-origin proxy…';
         let res;
         try {
-          res = await apiJsonTimeout('/api/a2a/external', {
+          res = await walletApiJson('/api/a2a/external', {
             method: 'POST',
             headers: { 'content-type': 'application/json' },
             body: JSON.stringify({ tokenId: agent.tokenId, payload: buildExternalMessageSendPayload(agent.tokenId, text) }),

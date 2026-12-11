@@ -187,7 +187,7 @@ test('07. registry detail routes ext- ids to the external inspector, never to a 
   const ext = extractFunctionSource('renderExternalAgentDetailInspector');
   ok(ext.includes('fetchExternalAgents()'), 'record comes from the discovery list');
   ok(ext.includes("'/api/agent/card?tokenId='"), 'full card comes from the per-token card route');
-  ok(ext.includes("apiJsonTimeout('/api/a2a/external'"), 'send goes through the same-origin proxy');
+  ok(ext.includes("walletApiJson('/api/a2a/external'"), 'send goes through the session-authenticated same-origin proxy');
   ok(ext.includes('buildExternalMessageSendPayload(agent.tokenId, text)'), 'send uses the message/send payload builder');
   ok(ext.includes('parseExternalA2aChallenge(upstreamBody)'), '402 is parsed as a challenge');
   ok(ext.includes('PAYMENT REQUIRED'), '402 shows the payment requirement');

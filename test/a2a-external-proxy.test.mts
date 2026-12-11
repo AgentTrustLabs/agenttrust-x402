@@ -45,6 +45,7 @@ import type { AddressInfo } from 'node:net';
 import { execSync } from 'node:child_process';
 import { eq, ok, notOk } from './helpers.mjs';
 import { WalletSession } from '../src/pairing/walletSession.js';
+import { SessionManager } from '../src/pairing/sessions.js';
 import { createPairingHandler } from '../src/pairing/server.js';
 import { postJsonPinned } from '../src/verify/crossAgent.js';
 
@@ -56,6 +57,7 @@ const test = (name: string, fn: () => Promise<void> | void) => tests.push([name,
 const CAIP2 = 'ccd:4221332d34e1694168c2a0c0b3fd0f27';
 const GENESIS = '4221332d34e1694168c2a0c0b3fd0f273809612cb13d000d5c2e00e85f50f796';
 const OWNER_1804 = '3zLzwFcYBkRE4LhWabzBtrBwo9nN8BY7eJqhHoUii5LgGVFLVG';
+const OWNER_1004 = '4dWn8miA4PB7qE7mQpAPtG71JNWz5BBsNJPuq98znRF5evZg4d';
 const CARD_URL_1804 = 'https://vouch.mdloglabs.org/agents/shopbot-defended/.well-known/agent-card.json';
 const A2A_ENDPOINT_1804 = 'https://vouch.mdloglabs.org/agents/shopbot-defended/a2a';
 const URI_1004 = 'https://api.sabokun.my.id/agenttrust/.well-known/agent-card.json';
@@ -268,9 +270,12 @@ function cardWithEndpoint(endpoint: string | null): string {
 
 function handlerDeps(over: Record<string, unknown> = {}) {
   const calls: Array<{ endpoint: string; payloadText: string }> = [];
+  const sessions = new SessionManager();
+  const token = sessions.createSession({ walletAddress: OWNER_1004, agentId: '1004', network: CAIP2, pairingId: 'p-ext' }).token;
   const deps = {
     store: null as never,
     session: new WalletSession(),
+    sessions,
     config: { network: CAIP2, defaultAgentId: '1004', genesisHash: GENESIS },
     getAccountInfo: async () => null,
     verifyAgentIdentity: async () => ({ ok: false, reason: 'unused' }) as never,
@@ -290,7 +295,7 @@ function handlerDeps(over: Record<string, unknown> = {}) {
     },
     ...over,
   } as Parameters<typeof createPairingHandler>[0];
-  return { deps, calls };
+  return { deps, calls, token };
 }
 
 async function startServer(deps: Parameters<typeof createPairingHandler>[0]) {
@@ -300,20 +305,20 @@ async function startServer(deps: Parameters<typeof createPairingHandler>[0]) {
   return { port, close: () => new Promise<void>((r) => server.close(() => r())) };
 }
 
-async function post(port: number, path: string, body: unknown, raw?: string) {
+async function post(port: number, path: string, body: unknown, raw?: string, token?: string) {
   const res = await fetch(`http://127.0.0.1:${port}${path}`, {
     method: 'POST',
-    headers: { 'content-type': 'application/json' },
+    headers: { 'content-type': 'application/json', ...(token ? { authorization: `Bearer ${token}` } : {}) },
     body: raw ?? JSON.stringify(body),
   });
   return { status: res.status, body: (await res.json()) as Record<string, any> };
 }
 
 test('11. route resolves the endpoint from the registry and returns the upstream answer', async () => {
-  const { deps, calls } = handlerDeps();
+  const { deps, calls, token } = handlerDeps();
   const s = await startServer(deps);
   try {
-    const { status, body } = await post(s.port, '/api/a2a/external', { tokenId: 1804, payload: sendPayload() });
+    const { status, body } = await post(s.port, '/api/a2a/external', { tokenId: 1804, payload: sendPayload() }, undefined, token);
     eq(status, 200, '200');
     eq(body.ok, true, 'ok');
     eq(body.tokenId, 1804, 'token id');
@@ -327,12 +332,12 @@ test('11. route resolves the endpoint from the registry and returns the upstream
 });
 
 test('12. route passes a 402 challenge through with the challenge payTo', async () => {
-  const { deps } = handlerDeps({
+  const { deps, token } = handlerDeps({
     postExternalMessage: async () => ({ ok: true, status: 402, body: CHALLENGE_402, rawText: JSON.stringify(CHALLENGE_402), error: null, failure: 'none' as const }),
   });
   const s = await startServer(deps);
   try {
-    const { status, body } = await post(s.port, '/api/a2a/external', { tokenId: 1804, payload: sendPayload('expensive') });
+    const { status, body } = await post(s.port, '/api/a2a/external', { tokenId: 1804, payload: sendPayload('expensive') }, undefined, token);
     eq(status, 200, 'route answers 200 for a proxied 402');
     eq(body.status, 402, 'upstream status 402');
     eq((body.body as Record<string, unknown>).accepts !== undefined, true, 'challenge carried');
@@ -341,27 +346,27 @@ test('12. route passes a 402 challenge through with the challenge payTo', async 
 });
 
 test('13. route rejects a wrong method, a missing payload, and a bad token id with 400', async () => {
-  const { deps } = handlerDeps();
+  const { deps, token } = handlerDeps();
   const s = await startServer(deps);
   try {
-    const wrongMethod = await post(s.port, '/api/a2a/external', { tokenId: 1804, payload: { jsonrpc: '2.0', id: 'x', method: 'tasks/list', params: {} } });
+    const wrongMethod = await post(s.port, '/api/a2a/external', { tokenId: 1804, payload: { jsonrpc: '2.0', id: 'x', method: 'tasks/list', params: {} } }, undefined, token);
     eq(wrongMethod.status, 400, 'wrong method is 400');
     eq(wrongMethod.body.error, 'unsupported_method', 'names the error');
-    const noPayload = await post(s.port, '/api/a2a/external', { tokenId: 1804 });
+    const noPayload = await post(s.port, '/api/a2a/external', { tokenId: 1804 }, undefined, token);
     eq(noPayload.status, 400, 'missing payload is 400');
-    const noMessage = await post(s.port, '/api/a2a/external', { tokenId: 1804, payload: { jsonrpc: '2.0', id: 'x', method: 'message/send', params: {} } });
+    const noMessage = await post(s.port, '/api/a2a/external', { tokenId: 1804, payload: { jsonrpc: '2.0', id: 'x', method: 'message/send', params: {} } }, undefined, token);
     eq(noMessage.status, 400, 'payload without a message is 400');
-    const badToken = await post(s.port, '/api/a2a/external', { tokenId: 'abc', payload: sendPayload() });
+    const badToken = await post(s.port, '/api/a2a/external', { tokenId: 'abc', payload: sendPayload() }, undefined, token);
     eq(badToken.status, 400, 'bad token id is 400');
     eq(badToken.body.error, 'invalid_token_id', 'names the error');
-    const badJson = await post(s.port, '/api/a2a/external', null, '{not json');
+    const badJson = await post(s.port, '/api/a2a/external', null, '{not json', token);
     eq(badJson.status, 400, 'malformed JSON is 400');
     eq(badJson.body.error, 'invalid_body', 'names the error');
   } finally { await s.close(); }
 });
 
 test('14. route never answers an oversized body: the connection is torn down', async () => {
-  const { deps } = handlerDeps();
+  const { deps, token } = handlerDeps();
   const s = await startServer(deps);
   try {
     // readBody destroys the socket past 8 KiB, so the client sees a
@@ -369,7 +374,7 @@ test('14. route never answers an oversized body: the connection is torn down', a
     // and nothing is proxied. That is the property pinned here.
     let threw = false;
     try {
-      await post(s.port, '/api/a2a/external', null, JSON.stringify({ tokenId: 1804, payload: sendPayload('x'.repeat(9000)) }));
+      await post(s.port, '/api/a2a/external', null, JSON.stringify({ tokenId: 1804, payload: sendPayload('x'.repeat(9000)) }), token);
     } catch {
       threw = true;
     }
@@ -378,47 +383,48 @@ test('14. route never answers an oversized body: the connection is torn down', a
 });
 
 test('15. route fails 502 for an unknown token, a missing card URI, and a card without an endpoint', async () => {
-  const { deps } = handlerDeps();
+  const { deps, token } = handlerDeps();
   const s = await startServer(deps);
   try {
-    const unknown = await post(s.port, '/api/a2a/external', { tokenId: 9999, payload: sendPayload() });
+    const unknown = await post(s.port, '/api/a2a/external', { tokenId: 9999, payload: sendPayload() }, undefined, token);
     eq(unknown.status, 502, 'unknown token is 502');
     eq(unknown.body.error, 'registry_unavailable', 'names the error');
-    const noUri = await post(s.port, '/api/a2a/external', { tokenId: 1500, payload: sendPayload() });
+    const noUri = await post(s.port, '/api/a2a/external', { tokenId: 1500, payload: sendPayload() }, undefined, token);
     eq(noUri.status, 502, 'missing card URI is 502');
     eq(noUri.body.error, 'card_unavailable', 'names the error');
-    const noEndpoint = await post(s.port, '/api/a2a/external', { tokenId: 1004, payload: sendPayload() });
+    const noEndpoint = await post(s.port, '/api/a2a/external', { tokenId: 1004, payload: sendPayload() }, undefined, token);
     eq(noEndpoint.status, 502, 'card without an A2A endpoint is 502');
     eq(noEndpoint.body.error, 'endpoint_unavailable', 'names the error');
   } finally { await s.close(); }
 });
 
 test('16. route fails 502 when the upstream transport fails, and 503 with missing deps', async () => {
-  const { deps } = handlerDeps({
+  const { deps, token } = handlerDeps({
     postExternalMessage: async () => ({ ok: false, status: 0, body: null, rawText: null, error: 'socket hangup', failure: 'transient' as const }),
   });
   const s = await startServer(deps);
   try {
-    const { status, body } = await post(s.port, '/api/a2a/external', { tokenId: 1804, payload: sendPayload() });
+    const { status, body } = await post(s.port, '/api/a2a/external', { tokenId: 1804, payload: sendPayload() }, undefined, token);
     eq(status, 502, 'transport failure is 502');
     eq(body.error, 'a2a_unavailable', 'names the error');
   } finally { await s.close(); }
-  const noDeps = await startServer(handlerDeps({ resolveAgentOwner: undefined, fetchRegisteredCard: undefined }).deps);
+  const noDepsBuilt = handlerDeps({ resolveAgentOwner: undefined, fetchRegisteredCard: undefined });
+  const noDeps = await startServer(noDepsBuilt.deps);
   try {
-    const { status, body } = await post(noDeps.port, '/api/a2a/external', { tokenId: 1804, payload: sendPayload() });
+    const { status, body } = await post(noDeps.port, '/api/a2a/external', { tokenId: 1804, payload: sendPayload() }, undefined, noDepsBuilt.token);
     eq(status, 503, 'missing deps are 503');
     eq(body.error, 'discovery_unavailable', 'names the error');
   } finally { await noDeps.close(); }
 });
 
 test('17. route refuses a loopback endpoint from a card through the real transport', async () => {
-  const { deps } = handlerDeps({
+  const { deps, token } = handlerDeps({
     fetchRegisteredCard: async () => ({ ok: true, rawText: cardWithEndpoint('http://127.0.0.1:4021/a2a') }),
     postExternalMessage: undefined,
   });
   const s = await startServer(deps);
   try {
-    const { status, body } = await post(s.port, '/api/a2a/external', { tokenId: 1804, payload: sendPayload() });
+    const { status, body } = await post(s.port, '/api/a2a/external', { tokenId: 1804, payload: sendPayload() }, undefined, token);
     eq(status, 502, 'loopback endpoint is refused');
     eq(body.error, 'a2a_unavailable', 'names the error');
   } finally { await s.close(); }
@@ -427,22 +433,52 @@ test('17. route refuses a loopback endpoint from a card through the real transpo
 test('18. route drives the real pinned transport end to end to a local agent', async () => {
   const local = await startLocalA2a();
   try {
-    const { deps } = handlerDeps({
+    const { deps, token } = handlerDeps({
       fetchRegisteredCard: async () => ({ ok: true, rawText: cardWithEndpoint(`https://a2a.test:${local.port}/a2a`) }),
       postExternalMessage: (endpoint: string, payloadText: string) =>
         postJsonPinned(endpoint, payloadText, { lookup: testLookup, ca: local.certPem, allowPrivateHosts: true }),
     });
     const s = await startServer(deps);
     try {
-      const { status, body } = await post(s.port, '/api/a2a/external', { tokenId: 1804, payload: sendPayload() });
+      const { status, body } = await post(s.port, '/api/a2a/external', { tokenId: 1804, payload: sendPayload() }, undefined, token);
       eq(status, 200, '200');
       eq(body.status, 200, 'upstream status 200');
       eq(body.endpoint, `https://a2a.test:${local.port}/a2a`, 'endpoint from the card');
-      const challenge = await post(s.port, '/api/a2a/external', { tokenId: 1804, payload: sendPayload('expensive') });
+      const challenge = await post(s.port, '/api/a2a/external', { tokenId: 1804, payload: sendPayload('expensive') }, undefined, token);
       eq(challenge.body.status, 402, 'upstream 402 carried');
       eq(((challenge.body.body as Record<string, unknown>).accepts as Array<Record<string, unknown>>)[0]!.payTo, PAYTO_402, 'challenge payTo');
     } finally { await s.close(); }
   } finally { await local.close(); }
+});
+
+test('19. route answers 401 without a bearer session', async () => {
+  const { deps, token } = handlerDeps();
+  const s = await startServer(deps);
+  try {
+    const noToken = await post(s.port, '/api/a2a/external', { tokenId: 1804, payload: sendPayload() });
+    eq(noToken.status, 401, 'no token is 401');
+    eq(noToken.body.error, 'malformed_token', 'names the error');
+    const badToken = await post(s.port, '/api/a2a/external', { tokenId: 1804, payload: sendPayload() }, undefined, 'bogus');
+    eq(badToken.status, 401, 'unknown token is 401');
+    const authed = await post(s.port, '/api/a2a/external', { tokenId: 1804, payload: sendPayload() }, undefined, token);
+    eq(authed.status, 200, 'bearer session admitted');
+  } finally { await s.close(); }
+});
+
+test('20. route answers 429 on the eleventh admitted request in a window', async () => {
+  const { deps, calls, token } = handlerDeps();
+  const s = await startServer(deps);
+  try {
+    for (let i = 0; i < 10; i++) {
+      const r = await post(s.port, '/api/a2a/external', { tokenId: 1804, payload: sendPayload() }, undefined, token);
+      eq(r.status, 200, `admitted ${i + 1}`);
+    }
+    eq(calls.length, 10, 'ten upstream calls admitted');
+    const limited = await post(s.port, '/api/a2a/external', { tokenId: 1804, payload: sendPayload() }, undefined, token);
+    eq(limited.status, 429, 'eleventh is 429');
+    eq(limited.body.error, 'rate_limited', 'names the error');
+    eq(calls.length, 10, 'no eleventh upstream call');
+  } finally { await s.close(); }
 });
 
 // ── runner ──────────────────────────────────────────────────────────────

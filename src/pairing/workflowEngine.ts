@@ -432,7 +432,8 @@ export class WorkflowEngine {
 
   /**
    * Advance every running instance coordinated by this agent. Used by the
-   * runtime process loop; the control plane advances on API reads instead.
+   * runtime process loop; the control plane advances only on an explicit
+   * tick request, never on a read.
    */
   advanceAllFor(agentId: string): number {
     let n = 0;

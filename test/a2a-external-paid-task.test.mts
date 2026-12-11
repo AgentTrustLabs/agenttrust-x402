@@ -79,6 +79,7 @@ import {
 import type { PaymentPayload, PaymentRequirements } from '@x402/core/types';
 import type { PostJsonResult } from '../src/verify/crossAgent.js';
 import { WalletSession } from '../src/pairing/walletSession.js';
+import { SessionManager } from '../src/pairing/sessions.js';
 import { createPairingHandler } from '../src/pairing/server.js';
 import { authorizeSigningSync } from '../src/pairing/signingBoundary.js';
 
@@ -795,10 +796,10 @@ async function startServer(deps: Parameters<typeof createPairingHandler>[0]) {
   return { port, close: () => new Promise<void>((r) => server.close(() => r())) };
 }
 
-async function post(port: number, path: string, body: unknown, raw?: string) {
+async function post(port: number, path: string, body: unknown, raw?: string, token?: string) {
   const res = await fetch(`http://127.0.0.1:${port}${path}`, {
     method: 'POST',
-    headers: { 'content-type': 'application/json' },
+    headers: { 'content-type': 'application/json', ...(token ? { authorization: `Bearer ${token}` } : {}) },
     body: raw ?? JSON.stringify(body),
   });
   return { status: res.status, body: (await res.json()) as Record<string, any> };
@@ -814,9 +815,12 @@ test('14. route: POST /api/a2a/external/pay stops at the mock boundary end to en
       probeFacilitatorMode: async () => mockMode,
       postExternalMessage: challenge402Agent({ facilitator: w.facilitator, payTo: OWNER_1804, calls }),
     });
+    const sessions = new SessionManager();
+    const token = sessions.createSession({ walletAddress: OWNER, agentId: '1004', network: CAIP2, pairingId: 'p-pay' }).token;
     const handlerDeps = {
       store: null as never,
       session: new WalletSession(),
+      sessions,
       config: { network: CAIP2, defaultAgentId: '1004', genesisHash: GENESIS },
       getAccountInfo: async () => null,
       verifyAgentIdentity: async () => ({ ok: false, reason: 'unused' }) as never,
@@ -827,7 +831,7 @@ test('14. route: POST /api/a2a/external/pay stops at the mock boundary end to en
     } as Parameters<typeof createPairingHandler>[0];
     const s = await startServer(handlerDeps);
     try {
-      const { status, body } = await post(s.port, '/api/a2a/external/pay', { tokenId: 1804, text: 'buy milk', skillId: 'shop' });
+      const { status, body } = await post(s.port, '/api/a2a/external/pay', { tokenId: 1804, text: 'buy milk', skillId: 'shop' }, undefined, token);
       eq(status, 200, 'mock stop answers 200 (a flow outcome, not a transport failure)');
       eq(body.ok, true, 'ok');
       eq(body.paid, false, 'not paid');
@@ -837,12 +841,12 @@ test('14. route: POST /api/a2a/external/pay stops at the mock boundary end to en
       eq(body.receipts.length, 0, 'no receipt');
       eq(w.facilitator.settleCalls, 0, 'nothing settled through the route');
       eq(w.nonceCalls.count, 0, 'nothing signed through the route');
-      const badToken = await post(s.port, '/api/a2a/external/pay', { tokenId: 'abc', text: 'buy milk' });
+      const badToken = await post(s.port, '/api/a2a/external/pay', { tokenId: 'abc', text: 'buy milk' }, undefined, token);
       eq(badToken.status, 400, 'bad token id is 400');
       eq(badToken.body.error, 'invalid_token_id', 'names the error');
-      const noText = await post(s.port, '/api/a2a/external/pay', { tokenId: 1804, text: '' });
+      const noText = await post(s.port, '/api/a2a/external/pay', { tokenId: 1804, text: '' }, undefined, token);
       eq(noText.status, 400, 'empty text is 400');
-      const badJson = await post(s.port, '/api/a2a/external/pay', null, '{not json');
+      const badJson = await post(s.port, '/api/a2a/external/pay', null, '{not json', token);
       eq(badJson.status, 400, 'malformed JSON is 400');
     } finally { await s.close(); }
     const noDeps = await startServer({
@@ -919,6 +923,58 @@ test('15. policy authorize refusal never reaches the payment factory', async () 
   } finally {
     w.close();
   }
+});
+
+test('16. route answers 401 without a bearer session', async () => {
+  const sessions = new SessionManager();
+  const token = sessions.createSession({ walletAddress: OWNER, agentId: '1004', network: CAIP2, pairingId: 'p-pay' }).token;
+  const stubRunner = { run: async () => ({ ok: true, paid: false, paymentStatus: 'settlement_unavailable', reason: 'settlement_unavailable: test', receipts: [] }) };
+  const s = await startServer({
+    store: null as never,
+    session: new WalletSession(),
+    sessions,
+    config: { network: CAIP2, defaultAgentId: '1004', genesisHash: GENESIS },
+    getAccountInfo: async () => null,
+    verifyAgentIdentity: async () => ({ ok: false, reason: 'unused' }) as never,
+    externalPaidTask: stubRunner,
+  } as Parameters<typeof createPairingHandler>[0]);
+  try {
+    const noToken = await post(s.port, '/api/a2a/external/pay', { tokenId: 1804, text: 'buy milk' });
+    eq(noToken.status, 401, 'no token is 401');
+    eq(noToken.body.error, 'malformed_token', 'names the error');
+    const badToken = await post(s.port, '/api/a2a/external/pay', { tokenId: 1804, text: 'buy milk' }, undefined, 'bogus');
+    eq(badToken.status, 401, 'unknown token is 401');
+    const authed = await post(s.port, '/api/a2a/external/pay', { tokenId: 1804, text: 'buy milk' }, undefined, token);
+    eq(authed.status, 200, 'bearer session admitted');
+    eq(authed.body.paymentStatus, 'settlement_unavailable', 'stub outcome carried');
+  } finally { await s.close(); }
+});
+
+test('17. route answers 429 on the eleventh admitted request in a window', async () => {
+  const sessions = new SessionManager();
+  const token = sessions.createSession({ walletAddress: OWNER, agentId: '1004', network: CAIP2, pairingId: 'p-pay' }).token;
+  let runs = 0;
+  const stubRunner = { run: async () => { runs++; return { ok: true, paid: false, paymentStatus: 'settlement_unavailable', reason: 'settlement_unavailable: test', receipts: [] }; } };
+  const s = await startServer({
+    store: null as never,
+    session: new WalletSession(),
+    sessions,
+    config: { network: CAIP2, defaultAgentId: '1004', genesisHash: GENESIS },
+    getAccountInfo: async () => null,
+    verifyAgentIdentity: async () => ({ ok: false, reason: 'unused' }) as never,
+    externalPaidTask: stubRunner,
+  } as Parameters<typeof createPairingHandler>[0]);
+  try {
+    for (let i = 0; i < 10; i++) {
+      const r = await post(s.port, '/api/a2a/external/pay', { tokenId: 1804, text: 'buy milk' }, undefined, token);
+      eq(r.status, 200, `admitted ${i + 1}`);
+    }
+    eq(runs, 10, 'ten runner calls admitted');
+    const limited = await post(s.port, '/api/a2a/external/pay', { tokenId: 1804, text: 'buy milk' }, undefined, token);
+    eq(limited.status, 429, 'eleventh is 429');
+    eq(limited.body.error, 'rate_limited', 'names the error');
+    eq(runs, 10, 'no eleventh runner call');
+  } finally { await s.close(); }
 });
 
 let failed = 0;

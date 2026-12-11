@@ -91,3 +91,47 @@ export class CredentialFailureLimiter {
     this.failures.delete(key);
   }
 }
+
+/**
+ * Per-key admitted-request limiter: after `maxRequests` admitted requests
+ * inside `windowMs`, further requests are refused with `rate_limited`
+ * until the window passes. Unlike CredentialFailureLimiter, every
+ * admitted request counts — not just failures — so a caller cannot
+ * hammer a paid endpoint with well-formed requests. In-process state
+ * is fine here: it only throttles volume; authorization never depends
+ * on it. Instantiate once per handler: a per-request instance would
+ * never see a second request and could never trigger.
+ */
+export class WindowedRequestLimiter {
+  private readonly requests = new Map<string, { count: number; firstAt: number }>();
+  constructor(
+    private readonly maxRequests = 10,
+    private readonly windowMs = 60_000,
+    private readonly now: () => number = () => Date.now(),
+  ) {}
+
+  /** True when this key is currently throttled. */
+  isLimited(key: string): boolean {
+    const entry = this.requests.get(key);
+    if (!entry) return false;
+    if (this.now() - entry.firstAt > this.windowMs) {
+      this.requests.delete(key);
+      return false;
+    }
+    return entry.count >= this.maxRequests;
+  }
+
+  record(key: string): void {
+    const entry = this.requests.get(key);
+    const now = this.now();
+    if (!entry || now - entry.firstAt > this.windowMs) {
+      this.requests.set(key, { count: 1, firstAt: now });
+      return;
+    }
+    entry.count += 1;
+  }
+
+  reset(key: string): void {
+    this.requests.delete(key);
+  }
+}

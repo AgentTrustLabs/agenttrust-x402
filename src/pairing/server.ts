@@ -46,7 +46,7 @@ import {
   RUNTIME_PROTOCOL_VERSION, MAX_CAPABILITIES, MAX_CAPABILITY_LENGTH, MAX_DIAGNOSTICS_LENGTH,
   MAX_HEARTBEAT_BODY_BYTES, MAX_REGISTER_BODY_BYTES,
 } from './runtimeRegistry.js';
-import { CredentialFailureLimiter, mintRuntimeCredential, parseRuntimeBearer, runtimeSecretMatches } from './runtimeAuth.js';
+import { CredentialFailureLimiter, WindowedRequestLimiter, mintRuntimeCredential, parseRuntimeBearer, runtimeSecretMatches } from './runtimeAuth.js';
 import { createHash as nodeCreateHash, timingSafeEqual as nodeTimingSafeEqual } from 'node:crypto';
 import { microCcdToCcd } from '../payments/x402.js';
 import { agreedPayToProblem, isSameAccount } from '../core/walletRoles.js';
@@ -611,6 +611,14 @@ function createApiHandler(deps: PairingServerDeps) {
   const ownerChallenges = new Map<string, { action: 'owner_authorize' | 'owner_revoke'; expiresAt: number }>();
 
   /**
+   * Per-session admitted-request limiter for the external-agent write
+   * endpoints. Instantiated once per handler so the window is shared
+   * across requests. Counts every request admitted past the session
+   * check, including ones that later fail body validation.
+   */
+  const externalRequestLimiter = new WindowedRequestLimiter();
+
+  /**
    * Resolve the bearer session for this request, or null when there is
    * no session manager, no bearer token, or no live session. The
    * session record carries the agent the session is bound to, which is
@@ -941,6 +949,13 @@ function createApiHandler(deps: PairingServerDeps) {
     // registry. Transport failures are 502; a bad request is 400;
     // missing deps are 503.
     if (method === 'POST' && url === '/api/a2a/external') {
+      const session = requireBearerSession(req, res);
+      if (!session) return;
+      if (externalRequestLimiter.isLimited(`external-proxy:${session.id}`)) {
+        json(res, 429, { ok: false, error: 'rate_limited' });
+        return;
+      }
+      externalRequestLimiter.record(`external-proxy:${session.id}`);
       const body = await readJson(req);
       if (!body) {
         json(res, 400, { ok: false, error: 'invalid_body' });
@@ -1066,6 +1081,13 @@ function createApiHandler(deps: PairingServerDeps) {
         json(res, 503, { ok: false, error: 'external_payment_unavailable' });
         return;
       }
+      const session = requireBearerSession(req, res);
+      if (!session) return;
+      if (externalRequestLimiter.isLimited(`external-pay:${session.id}`)) {
+        json(res, 429, { ok: false, error: 'rate_limited' });
+        return;
+      }
+      externalRequestLimiter.record(`external-pay:${session.id}`);
       const body = await readJson(req);
       if (!body) {
         json(res, 400, { ok: false, error: 'invalid_body' });
@@ -3566,7 +3588,9 @@ function createApiHandler(deps: PairingServerDeps) {
         const inst = engine.get(instanceId);
         if (!inst || inst.owner !== owner) { runtimeJson(res, 404, { ok: false, error: 'workflow_not_found' }); return; }
         if (method === 'GET' && !action) {
-          const after = engine.advance(instanceId);
+          // A read never advances the instance: dispatch happens only
+          // through the explicit tick endpoint below.
+          const after = engine.get(instanceId);
           runtimeJson(res, 200, {
             ok: true,
             instance: after ? { instanceId: after.instanceId, workflowId: after.workflowId, version: after.version, status: after.status, coordinatorAgentId: after.coordinatorAgentId, network: after.network, createdAt: after.createdAt, updatedAt: after.updatedAt } : null,
