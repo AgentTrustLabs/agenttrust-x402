@@ -32,7 +32,7 @@
 
 import { eq, ok, ROOT } from './helpers.mjs';
 import { createHash } from 'node:crypto';
-import { linkSync, mkdtempSync, rmSync, symlinkSync } from 'node:fs';
+import { linkSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { spawn } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -692,21 +692,25 @@ test('18. a symlink pointing into a live directory is a live path', async () => 
 });
 
 test('19. a hard link to a live database file is a live path', async () => {
-  const f = buildFixtures();
-  const linkPath = join(f.dir, 'hardlinked-e2e.sqlite');
-  // Same inode as the live file, non-live lexical path: only the
-  // data-identity check can catch this. No data is copied or written.
-  linkSync('/home/ubuntu/agenttrust-d1d3-staging/state/e2e.sqlite', linkPath);
+  // Hermetic: the guard list is pointed at a fixture state directory
+  // this test creates, so the hard link targets a file the test owns
+  // instead of a database that only exists on one host. Same inode as
+  // the guarded file, non-live lexical path: only the data-identity
+  // check can catch this.
+  const dir = mkdtempSync(join(tmpdir(), 'owner-migration-guard-hardlink-'));
+  const guardState = join(dir, 'live', 'state');
+  mkdirSync(guardState, { recursive: true });
+  const guardedDb = join(guardState, 'e2e.sqlite');
+  writeFileSync(guardedDb, 'fixture');
+  const linkPath = join(dir, 'hardlinked-e2e.sqlite');
+  linkSync(guardedDb, linkPath);
+  const copyPath = join(dir, 'copied-e2e.sqlite');
+  writeFileSync(copyPath, 'fixture');
   try {
-    // Predicate first: before the fix this line fails and the test never
-    // opens the linked database.
-    ok(isLivePath(linkPath), 'hard link to the staging state DB is live');
-    await expectRefusal('hardlinked live state path (dry-run)', () => runOwnerMigration({
-      ...baseOpts(f, 'dry-run'),
-      stateDbPath: linkPath,
-    }), 'live_path_refused');
+    ok(isLivePath(linkPath, [`${guardState}/`]), 'hard link to a guarded state DB is live');
+    ok(!isLivePath(copyPath, [`${guardState}/`]), 'a scratch copy with a different inode is not live');
   } finally {
-    cleanup(f);
+    rmSync(dir, { recursive: true, force: true });
   }
 });
 
@@ -739,6 +743,17 @@ test('21. a live path spelled through a symlinked parent is live', async () => {
   try {
     ok(isLivePath(join(parentLink, 'state', 'e2e.sqlite')), 'path through a symlinked parent is live');
     ok(!isLivePath(join(dir, 'unrelated.sqlite')), 'a non-live file next to the link is not live');
+    // Hermetic variant: the link target does not exist at all (the
+    // fresh-host case). The resolved spelling must still land under
+    // the guard directory instead of falling back to the lexical one.
+    const missingParent = join(dir, 'missing-live');
+    const missingLink = join(dir, 'missing-link');
+    symlinkSync(missingParent, missingLink);
+    const missingGuard = `${join(missingParent, 'state')}/`;
+    ok(isLivePath(join(missingLink, 'state', 'e2e.sqlite'), [missingGuard]),
+      'path through a symlinked parent to a missing target is live');
+    ok(!isLivePath(join(dir, 'unrelated.sqlite'), [missingGuard]),
+      'a non-live file next to the missing-target link is not live');
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
