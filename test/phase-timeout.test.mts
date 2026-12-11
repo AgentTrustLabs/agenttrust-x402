@@ -124,8 +124,10 @@ test('P3. a late DNS answer cannot open a connection after cancellation', async 
 
 test('P4. a stalled TCP connect is bounded and the socket is destroyed', async () => {
   // 192.0.2.0/24 is TEST-NET-1: routable nowhere, so SYNs go unanswered.
+  // The destination policy refuses that range before connecting, so the
+  // fixture opts out of it to exercise the connect deadline itself.
   const { r, elapsed } = await within(
-    httpGetPinned('http://192.0.2.1/c.json', { lookup: resolver({}), timeoutMs: 300 }),
+    httpGetPinned('http://192.0.2.1/c.json', { lookup: resolver({}), timeoutMs: 300, allowPrivateHosts: true }),
     4000,
   );
   notOk(r?.__timeout === true, `connect must be bounded (elapsed ${elapsed}ms)`);

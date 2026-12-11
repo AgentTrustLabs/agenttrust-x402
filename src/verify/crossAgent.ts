@@ -13,9 +13,10 @@
 import { createHash } from 'node:crypto';
 import * as httpMod from 'node:http';
 import * as httpsMod from 'node:https';
-import { connect as netConnect, type Socket as NetSocket } from 'node:net';
+import { connect as netConnect, isIP, type Socket as NetSocket } from 'node:net';
 import { connect as tlsConnect, type TLSSocket } from 'node:tls';
 import { lookup as dnsLookup } from 'node:dns';
+import { classifyAddress } from '../net/addressPolicy.js';
 
 // ─── Types ────────────────────────────────────────────────────────────────
 
@@ -184,38 +185,11 @@ export const DEFAULT_CARD_TIMEOUT_MS = 10_000;
  * which is the difference between "the URL looks fine" and "the socket goes somewhere safe".
  */
 export function isProhibitedAddress(raw: string): { prohibited: boolean; reason?: string } {
-  // Normalise IPv4-mapped IPv6 (::ffff:127.0.0.1) down to the embedded IPv4 first: the
-  // mapped form is how a loopback connection reaches an IPv4 socket.
-  let ip = raw.trim().toLowerCase();
-  const mapped = /^::ffff:(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})$/.exec(ip);
-  if (mapped) ip = mapped[1]!;
-  if (ip.startsWith('[') && ip.endsWith(']')) ip = ip.slice(1, -1);
-
-  const v4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(ip);
-  if (v4) {
-    const octets = v4.slice(1).map(Number);
-    if (octets.some(o => !Number.isInteger(o) || o > 255)) return { prohibited: true, reason: `invalid IPv4 ${raw}` };
-    const [a, b] = octets as [number, number, number, number];
-    if (a === 0) return { prohibited: true, reason: 'unspecified 0.0.0.0/8' };
-    if (a === 10) return { prohibited: true, reason: 'private 10/8' };
-    if (a === 127) return { prohibited: true, reason: 'loopback 127/8' };
-    if (a === 169 && b === 254) return { prohibited: true, reason: 'link-local 169.254/16 (cloud metadata)' };
-    if (a === 172 && b >= 16 && b <= 31) return { prohibited: true, reason: 'private 172.16/12' };
-    if (a === 192 && b === 168) return { prohibited: true, reason: 'private 192.168/16' };
-    if (a === 100 && b >= 64 && b <= 127) return { prohibited: true, reason: 'CGNAT 100.64/10' };
-    if (a >= 224) return { prohibited: true, reason: 'multicast/reserved 224/4+' };
-    return { prohibited: false };
-  }
-
-  if (ip.includes(':')) {
-    if (ip === '::' || ip === '::1') return { prohibited: true, reason: 'unspecified/loopback IPv6' };
-    if (/^f[cd][0-9a-f]{2}:/.test(ip)) return { prohibited: true, reason: 'unique-local fc00::/7' };
-    if (/^fe[89ab][0-9a-f]:/.test(ip)) return { prohibited: true, reason: 'link-local fe80::/10' };
-    if (/^ff[0-9a-f]{2}:/.test(ip)) return { prohibited: true, reason: 'multicast ff00::/8' };
-    return { prohibited: false };
-  }
-
-  return { prohibited: true, reason: `unrecognised address ${raw}` };
+  // The shared destination-address policy: parsed-form classification,
+  // embedded-IPv4 forms judged by the embedded address, special-purpose
+  // ranges refused, anything unparseable refused. Every outbound path
+  // uses the same classifier so they cannot drift apart.
+  return classifyAddress(raw);
 }
 
 /**
@@ -244,10 +218,10 @@ export async function resolveCardDestination(
   const host = url.hostname.replace(/^\[|\]$/g, '');
 
   // IP literal in the URL: no resolution needed, check it directly.
-  const isLiteral = /^\d{1,3}(\.\d{1,3}){3}$/.test(host) || host.includes(':');
+  const literalFamily = isIP(host);
   let answers: { address: string; family: number }[];
-  if (isLiteral) {
-    answers = [{ address: host, family: host.includes(':') ? 6 : 4 }];
+  if (literalFamily !== 0) {
+    answers = [{ address: host, family: literalFamily }];
   } else {
     try {
       answers = await lookupFn(host);
@@ -260,6 +234,14 @@ export async function resolveCardDestination(
   if (!answers.length) {
     return { ok: false, reason: `DNS returned no addresses for ${host}`, failure: 'transient' };
   }
+
+  // The family is derived from the address itself, never trusted from
+  // the resolver: the pinned lookup hands this pair to the socket layer,
+  // and a mismatched family must not change what gets dialled.
+  answers = answers.map((a) => {
+    const family = isIP(a.address);
+    return { address: a.address, family: family !== 0 ? family : a.family };
+  });
 
   if (!opts.allowPrivateHosts) {
     for (const a of answers) {
@@ -925,47 +907,30 @@ export function checkAgentUri(
     return { ok: false, reason: 'agent_uri hostname is percent-encoded' };
   }
   const host = u.hostname.toLowerCase().replace(/^\[|\]$/g, '');
+  // A trailing dot names the same host (`localhost.` is loopback);
+  // judge the name without it.
+  const name = host.endsWith('.') ? host.slice(0, -1) : host;
 
   // Operator explicitly running a local registry (dev/test): the literal checks below are
   // skipped, but scheme and userinfo checks always apply.
   if (opts.allowPrivateHosts) return { ok: true, url: u.toString() };
 
-  if (host === '' || host === 'localhost' || host.endsWith('.localhost')) {
+  if (name === '' || name === 'localhost' || name.endsWith('.localhost')) {
     return { ok: false, reason: 'agent_uri targets loopback' };
   }
-  if (host.endsWith('.internal') || host.endsWith('.local') || host.endsWith('.home.arpa')) {
+  if (name.endsWith('.internal') || name.endsWith('.local') || name.endsWith('.home.arpa')) {
     return { ok: false, reason: 'agent_uri targets a private/internal name' };
   }
 
-  // IPv4 and IPv6 literals must be publicly routable.
-  const v4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(host);
-  if (v4) {
-    const [a, b] = [Number(v4[1]), Number(v4[2])];
-    const priv =
-      a === 0 || // 0.0.0.0/8
-      a === 10 || // 10/8
-      a === 127 || // loopback
-      (a === 169 && b === 254) || // link-local, cloud metadata
-      (a === 172 && b >= 16 && b <= 31) || // 172.16/12
-      (a === 192 && b === 168) || // 192.168/16
-      (a === 100 && b >= 64 && b <= 127) || // CGNAT
-      a >= 224; // multicast + reserved
-    if (priv) return { ok: false, reason: `agent_uri targets private/reserved address ${host}` };
-  } else if (host.includes(':')) {
-    const v6 = host;
-    if (
-      v6 === '::1' ||
-      v6 === '::' ||
-      /^f[cd][0-9a-f]{2}:/i.test(v6) || // fc00::/7 unique-local
-      /^fe[89ab][0-9a-f]:/i.test(v6) // fe80::/10 link-local
-    ) {
-      return { ok: false, reason: `agent_uri targets private/reserved IPv6 ${host}` };
-    }
-    // IPv4-mapped IPv6 (::ffff:127.0.0.1) — re-check the embedded v4.
-    const mapped = /::ffff:(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})$/i.exec(host);
-    if (mapped) {
-      const inner = checkAgentUri(`http://${mapped[1]}/`);
-      if (!inner.ok) return { ok: false, reason: `agent_uri targets a mapped private address (${mapped[1]})` };
+  // IP literals must be publicly routable, judged in parsed form: the
+  // URL parser normalises `::ffff:127.0.0.1` to `::ffff:7f00:1`, and
+  // embedded-IPv4 forms (mapped, NAT64, 6to4) are judged by the
+  // embedded address. A hostname is judged later, by the addresses it
+  // resolves to, in resolveCardDestination.
+  if (isIP(host) !== 0) {
+    const classification = classifyAddress(host);
+    if (classification.prohibited) {
+      return { ok: false, reason: `agent_uri targets a prohibited address (${host}: ${classification.reason})` };
     }
   }
 
