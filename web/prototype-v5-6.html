@@ -11452,7 +11452,20 @@
     async function loadExternalPairings() {
       const host = document.getElementById('external-pairings');
       if (!host) return;
-      const res = await walletApiJson('/api/external/pairings', undefined, 10000);
+      let res;
+      try {
+        res = await walletApiJson('/api/external/pairings', undefined, 10000);
+      } catch (err) {
+        // No live owner session is the normal state of a fresh page:
+        // the read fails closed before any request, and the panel
+        // says so instead of surfacing an unhandled rejection. Any
+        // other failure stays visible to the caller.
+        if (err && err.message === 'session_unavailable') {
+          host.innerHTML = '<strong>Pairings:</strong> unavailable — No active owner session — connect your Concordium Wallet from the header first.';
+          return;
+        }
+        throw err;
+      }
       if (res.status !== 200 || !res.body || !Array.isArray(res.body.pairings)) { host.innerHTML = '<strong>Pairings:</strong> unavailable (' + escapeHtml(String((res.body && res.body.error) || res.status)) + ')'; return; }
       if (res.body.pairings.length === 0) { host.innerHTML = '<strong>Pairings:</strong> none'; return; }
       host.innerHTML = '<strong>Pairings:</strong><br>' + res.body.pairings.map(p =>
