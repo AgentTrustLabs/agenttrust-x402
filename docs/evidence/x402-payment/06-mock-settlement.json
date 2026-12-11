@@ -14,16 +14,16 @@
       "amount": "1",
       "asset": "CCD",
       "payTo": "4dWn8miA4PB7qE7mQpAPtG71JNWz5BBsNJPuq98znRF5evZg4d",
-      "settledAt": "2026-12-07T03:55:06.197Z",
-      "explorerUrl": "https://ccdexplorer.io/testnet/transaction/ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+      "settledAt": "2026-12-11T12:43:14.717Z",
+      "simulated": true,
       "audit": {
         "agentId": 1004,
         "tokenAddress": "JyP9YLib1wYgFmztkcKJL",
         "purpose": "evidence fixture"
       }
     },
-    "reason": "settled",
-    "simulated": false,
+    "reason": "settled_simulated",
+    "simulated": true,
     "verify": {
       "isValid": true,
       "payer": "4dWn8miA4PB7qE7mQpAPtG71JNWz5BBsNJPuq98znRF5evZg4d"

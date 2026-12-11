@@ -104,6 +104,10 @@ save('05-preflight.json', {
 // ─── 5. mock facilitator verify + settle (no network) ────────────────────
 const calls: string[] = [];
 const mockFacilitator: ConsumerFacilitator = {
+  // No chain transaction exists behind this settle: declaring it
+  // simulated keeps the decision, reason, and receipt from ever
+  // reading as a live settlement (and keeps any explorer URL off).
+  simulated: true,
   async verify() {
     calls.push('verify');
     return { isValid: true, payer: PAY_TO };
