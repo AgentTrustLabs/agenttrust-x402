@@ -12497,9 +12497,8 @@
     }
 
     // POST /api/wallet/control — challenge → owner signs → control.
-    // (The challenge message names action 'provision' for every control
-    // action — a backend wording gap; the server does not check the
-    // action, so the call still works.)
+    // The challenge names the exact control action; the server refuses
+    // a challenge issued for any other action.
     async function walletControl(walletId, action, agentId) {
       const owner = ownerIdentity();
       const statusEl = document.getElementById('agents-status-line');
@@ -12511,7 +12510,7 @@
         const res = await apiJsonTimeout('/api/wallet/challenge', {
           method: 'POST',
           headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({ ownerWalletAddress: owner.account, agentId: agentId || owner.agentId }),
+          body: JSON.stringify({ ownerWalletAddress: owner.account, agentId: agentId || owner.agentId, action }),
         }, 15000);
         if (res.status !== 200 || !res.body || !res.body.ok) throw new Error(res.body && res.body.error ? res.body.error : 'challenge failed (HTTP ' + res.status + ')');
         challenge = res.body;

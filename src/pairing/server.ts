@@ -2749,7 +2749,15 @@ function createApiHandler(deps: PairingServerDeps) {
         return;
       }
       if (url === '/api/wallet/challenge') {
-        const c = createWalletChallenge({ ownerWalletAddress, agentId, network: config.network, action: 'provision' });
+        // The challenge names the one action it can authorize. A
+        // signature over a provisioning challenge must never pause,
+        // resume, or revoke a wallet, and vice versa.
+        const requestedAction = body?.['action'] ?? 'provision';
+        if (!['provision', 'pause', 'resume', 'revoke'].includes(requestedAction as string)) {
+          json(res, 400, { ok: false, error: 'invalid action' });
+          return;
+        }
+        const c = createWalletChallenge({ ownerWalletAddress, agentId, network: config.network, action: requestedAction as string });
         challengeCache.set(c.id, c);
         json(res, 200, { ok: true, challengeId: c.id, message: c.message, network: c.network, expiresAt: c.expiresAt });
         return;
@@ -2762,6 +2770,10 @@ function createApiHandler(deps: PairingServerDeps) {
       const challenge = challengeCache.get(challengeId);
       if (!challenge) {
         json(res, 404, { ok: false, error: 'unknown challenge' });
+        return;
+      }
+      if (challenge.action !== 'provision' || challenge.ownerWalletAddress !== ownerWalletAddress || challenge.agentId !== agentId) {
+        json(res, 403, { ok: false, error: 'challenge_action_mismatch' });
         return;
       }
       const accountInfo = await loadAccount(deps, ownerWalletAddress, res);
@@ -2811,9 +2823,20 @@ function createApiHandler(deps: PairingServerDeps) {
         json(res, 403, { ok: false, error: 'owner_mismatch' });
         return;
       }
+      if (!['pause', 'resume', 'revoke'].includes(action)) {
+        json(res, 400, { ok: false, error: 'unknown action' });
+        return;
+      }
       const challenge = challengeCache.get(challengeId);
       if (!challenge) {
         json(res, 404, { ok: false, error: 'unknown challenge' });
+        return;
+      }
+      // The signed challenge must name this exact action, owner, and
+      // agent. A challenge issued for any other purpose authorizes
+      // nothing here, however valid its signature is.
+      if (challenge.action !== action || challenge.ownerWalletAddress !== ownerWalletAddress || challenge.agentId !== w.agentId || challenge.network !== config.network) {
+        json(res, 403, { ok: false, error: 'challenge_action_mismatch' });
         return;
       }
       const accountInfo = await loadAccount(deps, ownerWalletAddress, res);

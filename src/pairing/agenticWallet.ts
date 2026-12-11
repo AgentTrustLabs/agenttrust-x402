@@ -269,7 +269,7 @@ export interface ProvisionInput {
   network: string;
   genesisHash: string;
   pairingId: string; // active agent pairing that authorizes this provisioning
-  challenge: { id: string; message: string; network: string; expiresAt: number; used: boolean };
+  challenge: { id: string; message: string; network: string; expiresAt: number; used: boolean; ownerWalletAddress: string; agentId: string; action: string };
   signature: unknown;
   accountInfo: Pick<AccountInfo, 'accountThreshold' | 'accountCredentials' | 'accountAddress'> | null;
   /**
@@ -498,6 +498,9 @@ export class AgenticWalletManager {
     const { ownerWalletAddress, agentId, network, genesisHash } = input;
     {
       // verify ownership
+      if (!walletChallengeMatches(input.challenge, ownerWalletAddress, agentId, 'provision')) {
+        return { ok: false, reason: 'challenge_action_mismatch' };
+      }
       if (input.challenge.network !== network) return { ok: false, reason: 'wrong_network' };
       if (input.challenge.used) return { ok: false, reason: 'challenge_used' };
       if (this.nowSec() > input.challenge.expiresAt) return { ok: false, reason: 'challenge_expired' };
