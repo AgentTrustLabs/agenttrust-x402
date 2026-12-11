@@ -320,6 +320,35 @@ test('07. credentials: parsing, hashing and constant-time comparison', () => {
   eq(hashRuntimeSecret(minted.secret), minted.secretHash, 'hash is deterministic');
 });
 
+test('08. credential failures are throttled across requests on one server', async () => {
+  const c = await buildControlPlane({ enrolment: ENROLMENT });
+  try {
+    const reg = await http(c, 'POST', '/api/runtime/register', registration(AGENT_A), { 'X-AgentTrust-Enrolment': ENROLMENT });
+    eq(reg.status, 200, 'registered');
+    const now = Math.floor(Date.now() / 1000);
+    const hb = { runtimeId: reg.body.runtimeId, agentId: AGENT_A, sequence: 1, sentAt: now, health: 'ok' };
+    const bad = { Authorization: 'Bearer ' + reg.body.runtimeId + '.' + 'ab'.repeat(32) };
+    for (let i = 0; i < 10; i++) {
+      const r = await http(c, 'POST', '/api/runtime/heartbeat', hb, bad);
+      eq(r.status, 401, 'failed heartbeat ' + (i + 1) + ' refused');
+    }
+    const limited = await http(c, 'POST', '/api/runtime/heartbeat', hb, bad);
+    eq(limited.status, 429, 'eleventh failed heartbeat throttled');
+    eq(limited.body.error, 'rate_limited', 'throttle names the error');
+  } finally { await c.close(); }
+
+  const c2 = await buildControlPlane({ enrolment: ENROLMENT });
+  try {
+    for (let i = 0; i < 10; i++) {
+      const r = await http(c2, 'POST', '/api/runtime/register', registration(AGENT_A), { 'X-AgentTrust-Enrolment': 'wrong-proof' });
+      eq(r.status, 401, 'failed enrolment ' + (i + 1) + ' refused');
+    }
+    const limited = await http(c2, 'POST', '/api/runtime/register', registration(AGENT_A), { 'X-AgentTrust-Enrolment': 'wrong-proof' });
+    eq(limited.status, 429, 'eleventh failed enrolment throttled');
+    eq(limited.body.error, 'rate_limited', 'enrolment throttle names the error');
+  } finally { await c2.close(); }
+});
+
 let failed = 0;
 for (const [name, fn] of tests) {
   try { await fn(); console.log('ok   ' + name); }

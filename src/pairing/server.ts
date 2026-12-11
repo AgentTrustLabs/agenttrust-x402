@@ -634,6 +634,14 @@ function createApiHandler(deps: PairingServerDeps) {
   const externalRequestLimiter = new WindowedRequestLimiter();
 
   /**
+   * Runtime credential failure limiter (enrolment, heartbeat, signing).
+   * Instantiated once per handler so failures accumulate across
+   * requests; a per-request instance would start empty every time and
+   * could never throttle a guessing loop.
+   */
+  const runtimeLimiter = new CredentialFailureLimiter();
+
+  /**
    * Resolve the bearer session for this request, or null when there is
    * no session manager, no bearer token, or no live session. The
    * session record carries the agent the session is bound to, which is
@@ -3467,7 +3475,6 @@ function createApiHandler(deps: PairingServerDeps) {
     // first registration) — never with an owner browser session, and never
     // with the Agent Wallet sender key. All liveness facts below are derived
     // server-side from persisted evidence.
-    const runtimeLimiter = new CredentialFailureLimiter();
     const enrolmentHash = deps.runtimeEnrolmentToken && deps.runtimeEnrolmentToken.trim() !== ''
       ? nodeCreateHash('sha256').update(deps.runtimeEnrolmentToken.trim()).digest('hex')
       : null;
@@ -3851,11 +3858,17 @@ function createApiHandler(deps: PairingServerDeps) {
         runtimeJson(res, 503, { ok: false, error: 'runtime_unavailable' });
         return;
       }
+      const enrolmentKey = 'enrolment:' + String(req.socket.remoteAddress);
+      if (runtimeLimiter.isLimited(enrolmentKey)) {
+        runtimeJson(res, 429, { ok: false, error: 'rate_limited' });
+        return;
+      }
       if (!checkEnrolment(req)) {
-        runtimeLimiter.recordFailure('enrolment:' + String(req.socket.remoteAddress));
+        runtimeLimiter.recordFailure(enrolmentKey);
         runtimeJson(res, 401, { ok: false, error: 'invalid_enrolment' });
         return;
       }
+      runtimeLimiter.reset(enrolmentKey);
       const raw = await readBody(req).catch(() => null);
       if (raw === null || Buffer.byteLength(raw, 'utf8') > MAX_REGISTER_BODY_BYTES) {
         runtimeJson(res, 413, { ok: false, error: 'payload_too_large' });
