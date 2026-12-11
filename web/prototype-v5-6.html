@@ -7816,8 +7816,6 @@
     // is never reused for another. The resolved identities are handed
     // to the wallet state machine so its account-switch rule can tell
     // a known identity from an unrelated account.
-    let latestAgentIdentities = null;
-    let latestIdentityGates = null;
 
     // Registry owner for one token, from verified sources only —
     // never from an address literal:
@@ -8860,19 +8858,6 @@
        — this matches the detail inspector, which requires stored finalized
        plus live evidence for its LIVE VERIFICATION badge. Otherwise the
        cell reads NOT VERIFIED. */
-    function checkoutLifecycleBadge(stage, reason) {
-      const r = reason ? ' — ' + escapeHtml(String(reason)) : '';
-      if (stage === 'paired') return '<span class="badge-live"><svg class="at-status-ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="m8.5 12.2 2.4 2.4 4.6-4.8"/></svg>PAIRED</span>';
-      if (stage === 'wallet_created') return '<span class="badge-live"><svg class="at-status-ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="m8.5 12.2 2.4 2.4 4.6-4.8"/></svg>WALLET CREATED</span>';
-      if (stage === 'signed') return '<span class="badge-live"><svg class="at-status-ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="m8.5 12.2 2.4 2.4 4.6-4.8"/></svg>SIGNED</span>';
-      if (stage === 'broadcast' || stage === 'submitted') return '<span class="badge-pending"><svg class="at-status-ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 6v6l4 2"/></svg>SUBMITTED — AWAITING FINALIZATION</span>';
-      if (stage === 'failed') return '<span class="badge-failed"><svg class="at-status-ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="m15 9-6 6"/><path d="m9 9 6 6"/></svg>FAILED' + r + '</span>';
-      return '';
-    }
-    function setLifecycleBadge(elId, stage, reason) {
-      const el = document.getElementById(elId);
-      if (el) el.innerHTML = checkoutLifecycleBadge(stage, reason);
-    }
     function liveProofProgress(p) {
       const v = p && p.verification;
       const verified = p && p.state === 'finalized' && p.finalized !== false && !!v && v.available === true && v.finalized === true &&
@@ -10582,52 +10567,6 @@
       return String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
     }
 
-    // Middle-truncate for long identifiers (hashes, token ids, task ids,
-    // payTo addresses): first `head` + '…' + last `tail` characters. The
-    // full value is kept in a title attribute and on the Copy button next
-    // to it, so truncation never destroys information. Short values pass
-    // through unchanged.
-    function middleTruncate(value, head, tail) {
-      if (typeof value !== 'string' || !value) return value || '';
-      const h = head || 8;
-      const t = tail || 8;
-      return value.length > h + t + 1 ? value.slice(0, h) + '…' + value.slice(-t) : value;
-    }
-
-    function isLoopbackEndpoint(endpoint) {
-      if (typeof endpoint !== 'string' || !endpoint) return false;
-      const match = /^[a-z][a-z0-9+.-]*:\/\/(?:[^@\/?#]*@)?(\[[^\]]+\]|[^:\/?#]+)/i.exec(endpoint);
-      if (!match) return false;
-      const host = match[1].toLowerCase();
-      if (host === 'localhost' || host === '::1' || host === '[::1]') return true;
-      if (/^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(host)) return true;
-      if (host === '0.0.0.0') return true;
-      if (/^10\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(host)) return true;
-      if (/^172\.(1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3}$/.test(host)) return true;
-      if (/^192\.168\.\d{1,3}\.\d{1,3}$/.test(host)) return true;
-      return false;
-    }
-
-    function externalAgentToDiscoveryCard(agent) {
-      return {
-        id: 'ext-' + agent.tokenId,
-        name: agent.name,
-        category: 'other',
-        status: 'active',
-        description: agent.description,
-        endpoint: agent.endpoint,
-        pricing: null,
-        available: !isLoopbackEndpoint(agent.endpoint),
-        external: true,
-        tokenId: agent.tokenId,
-        ownerAccount: agent.ownerAccount,
-        agentWallet: agent.agentWallet,
-        x402Support: agent.x402Support,
-        skills: Array.isArray(agent.skills) ? agent.skills.slice() : [],
-        card: agent,
-      };
-    }
-
     /* Strict Backend Schema Validation for GET /api/services */
     const VALID_SERVICE_CATEGORIES = new Set(['data', 'compute', 'content', 'communication', 'utility', 'other']);
     const VALID_VERIFICATION_STATUSES = new Set(['registered', 'verified', 'rejected', 'unverified']);
@@ -11535,7 +11474,7 @@
         host.innerHTML += '<div style="margin-top:6px;"><strong>Credentials of ' + escapeHtml(String(id)) + ':</strong><br>' + (items.length === 0 ? 'none' :
           items.map(c => '• <code>' + escapeHtml(c.credentialId) + '</code> audience ' + escapeHtml(c.audienceId) + ' · ' + escapeHtml((c.actions || []).join(',')) +
             ' · uses ' + escapeHtml(String(c.uses)) + '/' + escapeHtml(String(c.maxUses)) + ' · ' + escapeHtml(c.status) + ' · expires ' + escapeHtml(new Date(Number(c.expiresAt) * 1000).toISOString()) +
-            (c.status === 'active' ? ' <button type="button" class="btn-sm-ghost" data-revoke-credential="' + escapeHtml(c.credentialId) + '">Revoke</button>' : '')).join('<br>') + '</div>';
+            (c.status === 'active' ? ' <button type="button" class="btn-sm-ghost" data-revoke-credential="' + escapeHtml(c.credentialId) + '">Revoke</button>' : '')).join('<br>')) + '</div>';
         host.querySelectorAll('[data-revoke-credential]').forEach(rb => rb.addEventListener('click', async () => {
           await walletApiJson('/api/external/credentials/' + encodeURIComponent(rb.getAttribute('data-revoke-credential')) + '/revoke', { method: 'POST' }, 10000);
           await loadExternalPairings();
@@ -11554,6 +11493,7 @@
         }
         await loadExternalPairings();
       }));
+    }
     async function loadPolicySummary(agentId) {
       const panel = document.getElementById('policy-summary-panel');
       const status = document.getElementById('policy-summary-status');
