@@ -40,7 +40,10 @@ export interface SigningDecisionRequest {
   amountMicroCcd?: string | null;
   recipient?: string | null;
   capabilities?: string[];
+  permissions?: string[];
   domainCheck?: () => { ok: true } | { ok: false; reason: string };
+  approvalId?: string | null;
+  verifyApproval?: (approvalId: string) => boolean;
 }
 
 export type SigningAuthorization =
@@ -139,7 +142,10 @@ function buildRequest(request: SigningDecisionRequest): PolicyEvaluationRequest 
     ...(request.amountMicroCcd !== undefined ? { amountMicroCcd: request.amountMicroCcd } : {}),
     ...(request.recipient !== undefined ? { recipient: request.recipient } : {}),
     ...(request.capabilities !== undefined ? { capabilities: request.capabilities } : {}),
+    ...(request.permissions !== undefined ? { permissions: request.permissions } : {}),
     ...(request.domainCheck !== undefined ? { domainCheck: request.domainCheck } : {}),
+    ...(request.approvalId !== undefined ? { approvalId: request.approvalId } : {}),
+    ...(request.verifyApproval !== undefined ? { verifyApproval: request.verifyApproval } : {}),
   };
 }
 

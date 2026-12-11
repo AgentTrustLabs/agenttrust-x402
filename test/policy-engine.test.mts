@@ -613,6 +613,65 @@ test('37. existing registry/sandbox/workflow regression still passes', async () 
   eq(/\bPR[0-9]+\b/.test(src), false, 'no development-history labels in the policy source');
 });
 
+test('38. a spending policy refuses a decision with no amount', () => {
+  const e = seeded({ spending: { perTxMicroCcd: '10', dailyMicroCcd: null, periodMicroCcd: null, periodSeconds: null } });
+  eq(decide(e).result, 'DENY', 'omitted amount denied');
+  eq(decide(e).reasonCode, 'amount_required', 'omitted amount reason');
+  eq(decide(e, { amountMicroCcd: undefined }).result, 'DENY', 'undefined amount denied');
+  eq(decide(e, { amountMicroCcd: null }).result, 'DENY', 'null amount denied');
+});
+
+test('39. the daily spending limit counts earlier allowed decisions', () => {
+  const e = seeded({ spending: { perTxMicroCcd: null, dailyMicroCcd: '10', periodMicroCcd: null, periodSeconds: null } });
+  eq(decide(e, { amountMicroCcd: '6' }).result, 'ALLOW', 'first spend within the daily limit');
+  const over = decide(e, { amountMicroCcd: '5' });
+  eq(over.result, 'DENY', 'cumulative spend over the daily limit denied');
+  eq(over.reasonCode, 'daily_limit_exceeded', 'daily limit reason');
+  eq(decide(e, { amountMicroCcd: '4' }).result, 'ALLOW', 'spend up to the daily limit allowed');
+});
+
+test('40. the period spending limit counts earlier allowed decisions', () => {
+  const e = seeded({ spending: { perTxMicroCcd: null, dailyMicroCcd: null, periodMicroCcd: '10', periodSeconds: 3600 } });
+  eq(decide(e, { amountMicroCcd: '7' }).result, 'ALLOW', 'first spend within the period limit');
+  const over = decide(e, { amountMicroCcd: '4' });
+  eq(over.result, 'DENY', 'cumulative spend over the period limit denied');
+  eq(over.reasonCode, 'period_limit_exceeded', 'period limit reason');
+  eq(decide(e, { amountMicroCcd: '3' }).result, 'ALLOW', 'spend up to the period limit allowed');
+});
+
+test('41. required permissions must be presented', () => {
+  const e = seeded({ requiredPermissions: ['wallet.sign'] });
+  const missing = decide(e);
+  eq(missing.result, 'DENY', 'missing permission denied');
+  eq(missing.reasonCode, 'permission_missing', 'missing permission reason');
+  eq(decide(e, { permissions: ['wallet.sign'] }).result, 'ALLOW', 'presented permission allowed');
+});
+
+test('42. an approval reference alone never allows', () => {
+  const e = seeded({ effect: 'approval_required' });
+  eq(decide(e, { approvalId: 'apr_forged' }).result, 'REQUIRE_APPROVAL', 'unverified approval reference does not allow');
+  eq(decide(e, { approvalId: 'apr_forged', verifyApproval: () => false }).result, 'REQUIRE_APPROVAL', 'rejected approval does not allow');
+  eq(decide(e, { approvalId: 'apr_forged', verifyApproval: () => { throw new Error('store down'); } }).result, 'REQUIRE_APPROVAL', 'approval check failure does not allow');
+  eq(decide(e, { approvalId: 'apr_real', verifyApproval: (id: string) => id === 'apr_real' }).result, 'ALLOW', 'verified approval allows');
+});
+
+test('43. a verified approval lifts a limit only after other checks pass', () => {
+  const e = seeded({ approval: 'above_limit', spending: { perTxMicroCcd: '10', dailyMicroCcd: null, periodMicroCcd: null, periodSeconds: null } });
+  eq(decide(e, { amountMicroCcd: '11', approvalId: 'apr_forged' }).result, 'REQUIRE_APPROVAL', 'unverified approval cannot lift the cap');
+  eq(decide(e, { amountMicroCcd: '11', approvalId: 'apr_real', verifyApproval: () => true }).result, 'ALLOW', 'verified approval lifts the cap');
+  eq(decide(e, { amountMicroCcd: '11', approvalId: 'apr_real', verifyApproval: () => true, domainCheck: () => ({ ok: false, reason: 'wallet_paused' }) }).result, 'DENY', 'domain refusal still wins over a verified approval');
+});
+
+test('44. an allow that cannot be recorded is refused', () => {
+  const backend = new InMemoryPolicyBackend();
+  backend.putDecision = () => { throw new Error('disk full'); };
+  const e = new PolicyEngine({ backend, now: () => 1_700_000_000_000 });
+  ok(e.define(policyDoc(), { owner: OWNER }).ok, 'policy defined');
+  const d = decide(e);
+  eq(d.result, 'DENY', 'unrecordable allow becomes a deny');
+  eq(d.reasonCode, 'audit_unavailable', 'audit failure reason');
+});
+
 let failed = 0;
 for (const [name, fn] of tests) {
   try { await fn(); console.log('ok   ' + name); }

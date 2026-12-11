@@ -87,6 +87,23 @@ export class SqlitePolicyBackend implements PolicyBackend {
       .run(d.decisionId, owner, d.agentId, d.runtimeId, d.action, d.resource, d.network, d.amountMicroCcd, d.recipient, d.result, d.reasonCode, d.policyId, d.policyVersion, d.approvalId, d.digest, d.decidedAt);
   }
 
+  listDecisionsSince(owner: string, sinceSeconds: number): PolicyDecision[] {
+    const rows = this.db
+      .prepare('SELECT * FROM policy_decisions WHERE owner = ? AND decided_at >= ? ORDER BY decided_at DESC, rowid DESC')
+      .all(owner, sinceSeconds) as Record<string, unknown>[];
+    return rows.map((r) => ({
+      decisionId: String(r['decision_id']), result: r['result'] as PolicyDecision['result'],
+      policyId: r['policy_id'] === null ? null : String(r['policy_id']),
+      policyVersion: r['policy_version'] === null ? null : String(r['policy_version']),
+      agentId: String(r['agent_id']), runtimeId: r['runtime_id'] === null ? null : String(r['runtime_id']),
+      action: String(r['action']) as PolicyDecision['action'], resource: String(r['resource']),
+      network: String(r['network']), amountMicroCcd: r['amount_micro_ccd'] === null ? null : String(r['amount_micro_ccd']),
+      recipient: r['recipient'] === null ? null : String(r['recipient']),
+      reasonCode: String(r['reason_code']), approvalId: r['approval_id'] === null ? null : String(r['approval_id']),
+      decidedAt: Number(r['decided_at']), digest: String(r['digest']),
+    }));
+  }
+
   listDecisions(owner: string, limit: number): PolicyDecision[] {
     const rows = this.db.prepare('SELECT * FROM policy_decisions WHERE owner = ? ORDER BY decided_at DESC, rowid DESC LIMIT ?').all(owner, limit) as Record<string, unknown>[];
     return rows.map((r) => ({

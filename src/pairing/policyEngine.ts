@@ -15,7 +15,8 @@
  *   - agent/owner/network scope mismatch             → DENY  scope_mismatch/wrong_network
  *   - required permission or capability missing     → DENY  permission_missing/capability_missing
  *   - domain check refuses                          → DENY  domain:&lt;reason&gt;
- *   - policy requires approval                       → REQUIRE_APPROVAL
+ *   - policy requires approval (unverified)          → REQUIRE_APPROVAL
+ *   - decision cannot be recorded                    → DENY  audit_unavailable
  *   - evaluation throws                              → DENY  evaluation_error
  *
  * Policies are immutable per (policyId, version): a change writes a new
@@ -116,10 +117,18 @@ export interface PolicyEvaluationRequest {
   amountMicroCcd?: string | null;
   recipient?: string | null;
   capabilities?: string[];
+  /** Permissions the caller has established for this request. */
+  permissions?: string[];
   /** Domain hook: the authoritative check for this action. Returns ok or a reason. */
   domainCheck?: () => { ok: true } | { ok: false; reason: string };
   /** Approval reference resolved by the caller's approval service, if any. */
   approvalId?: string | null;
+  /**
+   * Server-side check that `approvalId` names a real, approved record for
+   * this request. The reference alone never allows: without this check
+   * returning true, an approval-required policy stays REQUIRE_APPROVAL.
+   */
+  verifyApproval?: (approvalId: string) => boolean;
 }
 
 const POLICY_ID = /^[a-z][a-z0-9_.-]{2,63}$/;
@@ -267,6 +276,8 @@ export interface PolicyBackend {
   listPolicies(owner: string): PolicyStoreRow[];
   putDecision(d: PolicyDecision, owner: string): void;
   listDecisions(owner: string, limit: number): PolicyDecision[];
+  /** Decisions for one owner at or after `sinceSeconds`, newest first. */
+  listDecisionsSince?(owner: string, sinceSeconds: number): PolicyDecision[];
 }
 
 export class InMemoryPolicyBackend implements PolicyBackend {
@@ -285,6 +296,12 @@ export class InMemoryPolicyBackend implements PolicyBackend {
   }
   listDecisions(owner: string, limit: number): PolicyDecision[] {
     return this.decisions.filter((x) => x.owner === owner).slice(-limit).reverse().map((x) => x.d);
+  }
+  listDecisionsSince(owner: string, sinceSeconds: number): PolicyDecision[] {
+    return this.decisions
+      .filter((x) => x.owner === owner && x.d.decidedAt >= sinceSeconds)
+      .reverse()
+      .map((x) => x.d);
   }
 }
 
@@ -406,8 +423,16 @@ export class PolicyEngine {
       try {
         this.opts.backend.putDecision(d, req.owner);
       } catch {
-        // A decision that cannot be audited is still returned, but the
-        // failure is visible in the reason code of the caller's log.
+        // A decision that permits or advances a sensitive action must be
+        // recorded before it takes effect. When the record cannot be
+        // written the decision is refused instead of proceeding silently.
+        // A DENY is already fail-closed and keeps its original reason.
+        if (d.result !== 'DENY') {
+          d.result = 'DENY';
+          d.reasonCode = 'audit_unavailable';
+          d.digest = decisionDigest(d);
+          try { this.opts.backend.putDecision(d, req.owner); } catch { /* refusal stands either way */ }
+        }
       }
       for (const listener of this.listeners) {
         try { listener(d, req.owner); } catch { /* listener must not break enforcement */ }
@@ -435,16 +460,48 @@ export class PolicyEngine {
       if (policy.agentId !== req.agentId) return finish('DENY', 'scope_mismatch', policy);
       if (policy.network !== req.network) return finish('DENY', 'wrong_network', policy);
       if (policy.action !== req.action || policy.resource !== req.resource) return finish('DENY', 'scope_mismatch', policy);
-      // A policy that needs limits but got no amount cannot be evaluated safely.
-      if (policy.spending !== null && req.amountMicroCcd === null) return finish('DENY', 'amount_required', policy);
+      // A policy that needs limits but got no amount cannot be evaluated
+      // safely. Callers omit the field entirely (undefined) as often as
+      // they pass null, so both are refused.
+      if (policy.spending !== null && req.amountMicroCcd == null) return finish('DENY', 'amount_required', policy);
+      // Spending limits. A limit breach is recorded here and decided
+      // after the capability, permission, and domain checks below, so a
+      // verified approval can lift a limit but can never skip those.
+      let limitReason: string | null = null;
       if (req.amountMicroCcd != null) {
         const amountStr = req.amountMicroCcd;
-        if (!MICRO.test(amountStr)) return finish('DENY', 'invalid_amount', policy);
+        if (typeof amountStr !== 'string' || !MICRO.test(amountStr)) return finish('DENY', 'invalid_amount', policy);
         const amount = BigInt(amountStr);
-        if (policy.spending?.perTxMicroCcd != null && amount > BigInt(policy.spending.perTxMicroCcd)) {
-          // Over the per-tx cap: approval may lift it only when the policy says so.
-          if (policy.approval === 'never') return finish('DENY', 'per_tx_limit_exceeded', policy);
-          return finish('REQUIRE_APPROVAL', 'per_tx_limit_exceeded', policy, req.approvalId ?? null);
+        const spending = policy.spending;
+        if (spending?.perTxMicroCcd != null && amount > BigInt(spending.perTxMicroCcd)) {
+          limitReason = 'per_tx_limit_exceeded';
+        }
+        // Cumulative limits count earlier ALLOW decisions for the same
+        // (agent, action, resource, network) inside the window: the UTC
+        // calendar day for the daily limit, the aligned period window
+        // for the period limit. Counting allowed decisions is
+        // conservative — a decision whose action later fails still
+        // counts — which errs toward refusing, never toward overspend.
+        const cumulative = (sinceSeconds: number): bigint => {
+          const rows = this.opts.backend.listDecisionsSince
+            ? this.opts.backend.listDecisionsSince(req.owner, sinceSeconds)
+            : this.opts.backend.listDecisions(req.owner, 100_000).filter((d) => d.decidedAt >= sinceSeconds);
+          let total = 0n;
+          for (const d of rows) {
+            if (d.result !== 'ALLOW') continue;
+            if (d.agentId !== req.agentId || d.action !== req.action || d.resource !== req.resource || d.network !== req.network) continue;
+            if (d.amountMicroCcd === null || !MICRO.test(d.amountMicroCcd)) continue;
+            total += BigInt(d.amountMicroCcd);
+          }
+          return total;
+        };
+        if (limitReason === null && spending?.dailyMicroCcd != null) {
+          const dayStart = Math.floor(now / 86_400) * 86_400;
+          if (cumulative(dayStart) + amount > BigInt(spending.dailyMicroCcd)) limitReason = 'daily_limit_exceeded';
+        }
+        if (limitReason === null && spending?.periodMicroCcd != null && spending.periodSeconds !== null) {
+          const periodStart = Math.floor(now / spending.periodSeconds) * spending.periodSeconds;
+          if (cumulative(periodStart) + amount > BigInt(spending.periodMicroCcd)) limitReason = 'period_limit_exceeded';
         }
       }
       // Capabilities: requested action must be within what the policy allows.
@@ -452,13 +509,32 @@ export class PolicyEngine {
       for (const cap of policy.requiredCapabilities) {
         if (!provided.includes(cap)) return finish('DENY', 'capability_missing', policy);
       }
+      const presented = req.permissions ?? [];
+      for (const perm of policy.requiredPermissions) {
+        if (!presented.includes(perm)) return finish('DENY', 'permission_missing', policy);
+      }
       // Domain hook (authoritative existing enforcement): a refusal wins.
       if (req.domainCheck) {
         const domain = req.domainCheck();
         if (!domain.ok) return finish('DENY', 'domain:' + domain.reason, policy);
       }
+      // Approval: only a server-side verified approval record allows.
+      // The mere presence of a reference proves nothing, and a check
+      // that fails or throws leaves the decision at REQUIRE_APPROVAL.
+      const approvalVerified = (): boolean => {
+        if (!req.approvalId || !req.verifyApproval) return false;
+        try { return req.verifyApproval(req.approvalId) === true; } catch { return false; }
+      };
+      if (limitReason !== null) {
+        if (policy.approval === 'never') return finish('DENY', limitReason, policy);
+        return approvalVerified()
+          ? finish('ALLOW', 'approval_verified', policy, req.approvalId ?? null)
+          : finish('REQUIRE_APPROVAL', limitReason, policy, req.approvalId ?? null);
+      }
       if (policy.approval === 'always' || policy.effect === 'approval_required') {
-        return finish(req.approvalId ? 'ALLOW' : 'REQUIRE_APPROVAL', req.approvalId ? 'approval_consumed' : 'approval_required', policy, req.approvalId ?? null);
+        return approvalVerified()
+          ? finish('ALLOW', 'approval_verified', policy, req.approvalId ?? null)
+          : finish('REQUIRE_APPROVAL', 'approval_required', policy, req.approvalId ?? null);
       }
       return finish('ALLOW', 'allowed', policy);
     } catch (e) {
