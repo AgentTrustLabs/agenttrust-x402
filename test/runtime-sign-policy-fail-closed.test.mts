@@ -1,5 +1,5 @@
 /**
- * Fail-closed signing boundary (R-01/R-04/R-05): the runtime/sign path
+ * Fail-closed signing boundary: the runtime/sign path
  * refuses without a valid policy decision, and the startup check refuses
  * a signer wired without a policy engine or permission store.
  *
@@ -212,9 +212,9 @@ function signReq(cred: string) {
   return { Authorization: `Bearer ${cred}` };
 }
 
-// ── R-01.1–R-01.4: startup ───────────────────────────────────────────────
+// ── startup ───────────────────────────────────────────────
 
-test('R-01.1 startup rejects signing without a policy engine', async () => {
+test('startup rejects signing without a policy engine', async () => {
   let threw: unknown = null;
   try {
     await buildStack({ policy: undefined });
@@ -223,10 +223,10 @@ test('R-01.1 startup rejects signing without a policy engine', async () => {
   }
   // buildStack passes policy: undefined explicitly; the handler must throw.
   ok(threw !== null, 'construction threw');
-  ok(/refusing to start: signing is wired without a valid policy engine/.test(String((threw as Error)?.message ?? threw)), 'R-01 message');
+  ok(/refusing to start: signing is wired without a valid policy engine/.test(String((threw as Error)?.message ?? threw)), 'startup error message');
 });
 
-test('R-01.2 startup rejects signing without a permission store', async () => {
+test('startup rejects signing without a permission store', async () => {
   // Build a handler directly with policy present but permissions omitted.
   const policy = new PolicyDouble();
   let threw: unknown = null;
@@ -243,10 +243,10 @@ test('R-01.2 startup rejects signing without a permission store', async () => {
     threw = e;
   }
   ok(threw !== null, 'construction threw');
-  ok(/without a permission store/.test(String((threw as Error)?.message ?? threw)), 'R-04 message');
+  ok(/without a permission store/.test(String((threw as Error)?.message ?? threw)), 'startup error message');
 });
 
-test('R-01.3 startup rejects a policy object with no decide function', async () => {
+test('startup rejects a policy object with no decide function', async () => {
   let threw: unknown = null;
   try {
     await buildStack({ policy: {} });
@@ -254,10 +254,10 @@ test('R-01.3 startup rejects a policy object with no decide function', async () 
     threw = e;
   }
   ok(threw !== null, 'construction threw');
-  ok(/without a valid policy engine/.test(String((threw as Error)?.message ?? threw)), 'R-01 message');
+  ok(/without a valid policy engine/.test(String((threw as Error)?.message ?? threw)), 'startup error message');
 });
 
-test('R-01.4 startup rejects an unavailable policy engine', async () => {
+test('startup rejects an unavailable policy engine', async () => {
   const policy = new PolicyDouble();
   policy.setAvailable(false);
   let threw: unknown = null;
@@ -267,12 +267,12 @@ test('R-01.4 startup rejects an unavailable policy engine', async () => {
     threw = e;
   }
   ok(threw !== null, 'construction threw');
-  ok(/without a valid policy engine/.test(String((threw as Error)?.message ?? threw)), 'R-01 message');
+  ok(/without a valid policy engine/.test(String((threw as Error)?.message ?? threw)), 'startup error message');
 });
 
-// ── R-01.5: unit — no policy ─────────────────────────────────────────────
+// ── unit — no policy ─────────────────────────────────────────────
 
-test('R-01.5 authorizeSigning with no policy returns policy_unavailable and never signs', async () => {
+test('authorizeSigning with no policy returns policy_unavailable and never signs', async () => {
   const { authorizeSigning } = await import('../src/pairing/signingBoundary.js');
   const out = await authorizeSigning({
     policy: undefined,
@@ -283,9 +283,9 @@ test('R-01.5 authorizeSigning with no policy returns policy_unavailable and neve
   eq((out as { error: string }).error, 'policy_unavailable', 'policy_unavailable');
 });
 
-// ── R-01.6–R-01.10: negative HTTP ────────────────────────────────────────
+// ── negative HTTP ────────────────────────────────────────
 
-test('R-01.6 decide throwing returns 503 policy_unavailable and never signs', async () => {
+test('decide throwing returns 503 policy_unavailable and never signs', async () => {
   const s = await buildStack();
   try {
     const reg = await s.register(AGENT_A);
@@ -300,7 +300,7 @@ test('R-01.6 decide throwing returns 503 policy_unavailable and never signs', as
   } finally { await s.close(); }
 });
 
-test('R-01.7 decide timing out returns 503 policy_unavailable and a late ALLOW never signs', async () => {
+test('decide timing out returns 503 policy_unavailable and a late ALLOW never signs', async () => {
   const { authorizeSigning } = await import('../src/pairing/signingBoundary.js');
   const policy = new PolicyDouble();
   policy.scriptDecisions('NEVER');
@@ -319,7 +319,7 @@ test('R-01.7 decide timing out returns 503 policy_unavailable and a late ALLOW n
   eq(policy.decideCalls.length, 1, 'no second decide');
 });
 
-test('R-01.8 invalid policy decisions return 503 policy_unavailable and never sign', async () => {
+test('invalid policy decisions return 503 policy_unavailable and never sign', async () => {
   const cases: Array<{ name: string; decision: unknown }> = [
     { name: 'empty object', decision: {} },
     { name: 'MAYBE result', decision: { result: 'MAYBE' } },
@@ -345,7 +345,7 @@ test('R-01.8 invalid policy decisions return 503 policy_unavailable and never si
   }
 });
 
-test('R-01.9 decide DENY returns 403 policy_denied and never signs', async () => {
+test('decide DENY returns 403 policy_denied and never signs', async () => {
   const s = await buildStack();
   try {
     const reg = await s.register(AGENT_A);
@@ -364,7 +364,7 @@ test('R-01.9 decide DENY returns 403 policy_denied and never signs', async () =>
   } finally { await s.close(); }
 });
 
-test('R-01.10 decide DENY policy_unavailable returns 503, not 403', async () => {
+test('decide DENY policy_unavailable returns 503, not 403', async () => {
   const s = await buildStack();
   try {
     const reg = await s.register(AGENT_A);
@@ -382,9 +382,9 @@ test('R-01.10 decide DENY policy_unavailable returns 503, not 403', async () => 
   } finally { await s.close(); }
 });
 
-// ── R-01.11–R-01.12: positive + approval ─────────────────────────────────
+// ── positive + approval ─────────────────────────────────
 
-test('R-01.11 ALLOW signs exactly once and decide was called exactly once', async () => {
+test('ALLOW signs exactly once and decide was called exactly once', async () => {
   const s = await buildStack();
   try {
     const reg = await s.register(AGENT_A);
@@ -408,7 +408,7 @@ test('R-01.11 ALLOW signs exactly once and decide was called exactly once', asyn
   } finally { await s.close(); }
 });
 
-test('R-01.12a REQUIRE_APPROVAL without a token returns 409 approval_required and never signs', async () => {
+test('REQUIRE_APPROVAL without a token returns 409 approval_required and never signs', async () => {
   const s = await buildStack();
   try {
     const reg = await s.register(AGENT_A);
@@ -425,7 +425,7 @@ test('R-01.12a REQUIRE_APPROVAL without a token returns 409 approval_required an
   } finally { await s.close(); }
 });
 
-test('R-01.12b REQUIRE_APPROVAL with a consumed/invalid token returns 403 approval_invalid and never signs', async () => {
+test('REQUIRE_APPROVAL with a consumed/invalid token returns 403 approval_invalid and never signs', async () => {
   const s = await buildStack();
   try {
     const reg = await s.register(AGENT_A);
@@ -442,9 +442,9 @@ test('R-01.12b REQUIRE_APPROVAL with a consumed/invalid token returns 403 approv
   } finally { await s.close(); }
 });
 
-// ── R-01.13: static — no direct signDigest in server.ts ──────────────────
+// ── static — no direct signDigest in server.ts ──────────────────
 
-test('R-01.13 server.ts has no direct signDigest call site', async () => {
+test('server.ts has no direct signDigest call site', async () => {
   const { readFileSync } = await import('node:fs');
   const src = readFileSync(new URL('../src/pairing/server.ts', import.meta.url), 'utf8');
   // Call sites are `.signDigest(` or `signing.signDigest(`; the type
@@ -463,9 +463,9 @@ test('R-01.13 server.ts has no direct signDigest call site', async () => {
   ok(!src.includes('if (deps.policy)'), 'no fail-open if (deps.policy) block');
 });
 
-// ── R-01.14b: static — checkout never calls a signer ─────────────────────
+// ── static — checkout never calls a signer ─────────────────────
 
-test('R-01.14b checkout never calls a signer', async () => {
+test('checkout never calls a signer', async () => {
   const { readFileSync } = await import('node:fs');
   const src = readFileSync(new URL('../src/pairing/checkout.ts', import.meta.url), 'utf8');
   const signerCalls = src.split('\n').filter((l) =>
@@ -474,9 +474,9 @@ test('R-01.14b checkout never calls a signer', async () => {
   eq(signerCalls.length, 0, 'no signer call sites in checkout: ' + signerCalls.join(' | '));
 });
 
-// ── R-01.15: static — server.ts never imports operator CLI scripts ───────
+// ── static — server.ts never imports operator CLI scripts ───────
 
-test('R-01.15 server.ts never imports operator CLI signing scripts', async () => {
+test('server.ts never imports operator CLI signing scripts', async () => {
   const { readFileSync } = await import('node:fs');
   const src = readFileSync(new URL('../src/pairing/server.ts', import.meta.url), 'utf8');
   for (const script of ['deploy-agent-credential', 'migrate-plaintext-vault', 'rotate-vault-passphrase']) {
@@ -484,9 +484,9 @@ test('R-01.15 server.ts never imports operator CLI signing scripts', async () =>
   }
 });
 
-// ── R-01.20: manager constructor ─────────────────────────────────────────
+// ── manager constructor ─────────────────────────────────────────
 
-test('R-01.20 startup rejects a signing-capable manager without permissions', async () => {
+test('startup rejects a signing-capable manager without permissions', async () => {
   const { AgenticWalletManager } = await import('../src/pairing/agenticWallet.js');
   const { InMemoryWalletKeyStore } = await import('../src/pairing/walletSigner.js');
   let threw: unknown = null;
@@ -499,7 +499,7 @@ test('R-01.20 startup rejects a signing-capable manager without permissions', as
     threw = e;
   }
   ok(threw !== null, 'constructor threw');
-  ok(/permissions is required/.test(String((threw as Error)?.message ?? threw)), 'R-04 message');
+  ok(/permissions is required/.test(String((threw as Error)?.message ?? threw)), 'startup error message');
 });
 
 // ── runner ────────────────────────────────────────────────────────────────

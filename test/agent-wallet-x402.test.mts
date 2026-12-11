@@ -720,7 +720,7 @@ test('32. full-envelope factory fails at mock verify (pre-fix wiring)', async ()
 });
 
 // ── runner ───────────────────────────────────────────────────────────────────
-// ── R-01.16: skills-executor policy gate ─────────────────────────────────
+// ── skills-executor policy gate ─────────────────────────────────
 
 test('33. skills executor authorize refusal never reaches the factory and reserves nothing', async () => {
   const s = await buildStack({ perTx: BigInt(AMOUNT) });

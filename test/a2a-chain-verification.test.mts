@@ -687,7 +687,7 @@ test('policy pre-settlement: each paid task settles exactly once (distinct tasks
   } finally { await w.close(); }
 });
 
-test('R-01.17 A2A server without a policy refuses paid tasks', async () => {
+test('A2A server without a policy refuses paid tasks', async () => {
   // Note: the caller-side executor settles before submitting (its
   // authorize hook is the client-side control and is unwired here), so
   // the server-side guard is what this test proves: the server refuses

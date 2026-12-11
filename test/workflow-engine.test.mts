@@ -683,7 +683,7 @@ test('34. regression: skills registry and sandbox still behave (registry/sandbox
   if (out.ok) eq((out.output as { text: string }).text, 'regression', 'sandbox output intact');
 });
 
-test('R-01.18a workflow advance without a policy dispatches nothing', () => {
+test('workflow advance without a policy dispatches nothing', () => {
   const backend = new InMemoryWorkflowBackend();
   const tasks = new A2ATaskStore({ path: ':memory:' });
   const e = new WorkflowEngine({ backend, tasks, skills: seededSkills(), agentOwner });
@@ -699,7 +699,7 @@ test('R-01.18a workflow advance without a policy dispatches nothing', () => {
   tasks.close();
 });
 
-test('R-01.18b workflow advance with a DENY policy dispatches nothing', () => {
+test('workflow advance with a DENY policy dispatches nothing', () => {
   const backend = new InMemoryWorkflowBackend();
   const tasks = new A2ATaskStore({ path: ':memory:' });
   const denyPolicy = {
