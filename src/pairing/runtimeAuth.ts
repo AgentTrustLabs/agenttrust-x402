@@ -101,19 +101,49 @@ export class CredentialFailureLimiter {
  * is fine here: it only throttles volume; authorization never depends
  * on it. Instantiate once per handler: a per-request instance would
  * never see a second request and could never trigger.
+ *
+ * The key store itself is bounded (`maxKeys`): a caller rotating keys
+ * must not turn the limiter into unbounded memory. When the store is
+ * full of unexpired windows, expired entries are swept (at most once
+ * per second, so a key-rotation flood cannot force a full scan per
+ * request) and a still-full store refuses new keys — fail closed for
+ * volume, never evicting a live window to admit a new key.
  */
 export class WindowedRequestLimiter {
   private readonly requests = new Map<string, { count: number; firstAt: number }>();
+  private lastSweepAt = Number.NEGATIVE_INFINITY;
   constructor(
     private readonly maxRequests = 10,
     private readonly windowMs = 60_000,
     private readonly now: () => number = () => Date.now(),
+    private readonly maxKeys = 4096,
   ) {}
+
+  /** Number of keys currently tracked. Never exceeds `maxKeys`. */
+  get size(): number {
+    return this.requests.size;
+  }
+
+  /** Drop expired windows, throttled so floods cannot force rescans. */
+  private sweepExpired(): void {
+    const now = this.now();
+    if (now - this.lastSweepAt < 1000) return;
+    this.lastSweepAt = now;
+    for (const [key, entry] of this.requests) {
+      if (now - entry.firstAt > this.windowMs) this.requests.delete(key);
+    }
+  }
 
   /** True when this key is currently throttled. */
   isLimited(key: string): boolean {
     const entry = this.requests.get(key);
-    if (!entry) return false;
+    if (!entry) {
+      if (this.requests.size < this.maxKeys) return false;
+      this.sweepExpired();
+      // Store still full of live windows: refuse the new key rather
+      // than grow past the cap or evict someone else's window.
+      return this.requests.size >= this.maxKeys;
+    }
     if (this.now() - entry.firstAt > this.windowMs) {
       this.requests.delete(key);
       return false;
@@ -125,10 +155,23 @@ export class WindowedRequestLimiter {
     const entry = this.requests.get(key);
     const now = this.now();
     if (!entry || now - entry.firstAt > this.windowMs) {
+      if (!entry && this.requests.size >= this.maxKeys) {
+        this.sweepExpired();
+        if (this.requests.size >= this.maxKeys) return;
+      }
       this.requests.set(key, { count: 1, firstAt: now });
       return;
     }
     entry.count += 1;
+  }
+
+  /** Milliseconds until this key's window resets; 0 when not limited. */
+  retryAfterMs(key: string): number {
+    const entry = this.requests.get(key);
+    if (!entry) return 0;
+    const remaining = entry.firstAt + this.windowMs + 1 - this.now();
+    if (remaining <= 0 || entry.count < this.maxRequests) return 0;
+    return remaining;
   }
 
   reset(key: string): void {

@@ -634,6 +634,18 @@ function createApiHandler(deps: PairingServerDeps) {
   const externalRequestLimiter = new WindowedRequestLimiter();
 
   /**
+   * Approval-mint volume limiters for POST /api/agent-wallet/request.
+   * Minting is unauthenticated, so attempts are counted in two buckets
+   * (see the route for the key design): per socket peer + pairing, and
+   * per pairing across all peers. Ten attempts a minute from one peer
+   * is far above a human approval pace; thirty a minute into one
+   * pairing bounds total validation work per context even when sources
+   * rotate. Instantiated once per handler so windows are shared.
+   */
+  const approvalMintPeerLimiter = new WindowedRequestLimiter(10, 60_000);
+  const approvalMintPairingLimiter = new WindowedRequestLimiter(30, 60_000);
+
+  /**
    * Runtime credential failure limiter (enrolment, heartbeat, signing).
    * Instantiated once per handler so failures accumulate across
    * requests; a per-request instance would start empty every time and
@@ -2165,6 +2177,26 @@ function createApiHandler(deps: PairingServerDeps) {
     // - The pending request is immutable, each nonce is accepted once,
     //   the token is claimed atomically and consumed before signing,
     //   and the signer runs its own permission gates.
+    // - Mint volume is bounded because minting is unauthenticated.
+    //   Attempts count in two buckets keyed only on server-side facts:
+    //   the socket peer address (never a forwarded-for header, which a
+    //   caller can forge and no trusted-proxy configuration vouches
+    //   for) combined with the pairing the resolved context is bound
+    //   to, and that pairing alone across all peers. The body session
+    //   id only selects which context to resolve; the bucket identity
+    //   is the context's own binding, and a session id that resolves
+    //   to no paired context creates no limiter state at all. There is
+    //   deliberately no peer-only bucket: behind a loopback reverse
+    //   proxy every caller shares one peer address, so a peer-only cap
+    //   would let one flooder lock minting for every pairing, while
+    //   the per-pairing buckets confine the damage to the targeted
+    //   pairing and bound the work each context can be made to do.
+    //   The context additionally hard-caps its pending requests and
+    //   retained nonces. A targeted flood can still spend one
+    //   pairing's mint budget for a window — unauthenticated minting
+    //   cannot distinguish the flooder from the legitimate requester —
+    //   but already-pending requests stay decidable and no other
+    //   pairing is affected.
     if (method === 'POST' && url === '/api/agent-wallet/request') {
       const body = await readJson(req);
       const origin = body?.['origin'];
@@ -2188,8 +2220,36 @@ function createApiHandler(deps: PairingServerDeps) {
         json(res, 503, { ok: false, error: 'agent_wallet_unavailable' });
         return;
       }
+      // Volume accounting before validation, so refused attempts (bad
+      // origin, invalid transaction) count too: they cost the same
+      // validation work a flood would spend. Keys are the socket peer
+      // and the context's server-bound pairing, never body claims.
+      const peer = String(req.socket.remoteAddress ?? 'unknown')
+        .toLowerCase()
+        .replace(/^::ffff:/, '');
+      const peerPairingKey = `approval-mint:${peer}:${context.sessionId}`;
+      const pairingKey = `approval-mint-pairing:${context.sessionId}`;
+      if (
+        approvalMintPeerLimiter.isLimited(peerPairingKey) ||
+        approvalMintPairingLimiter.isLimited(pairingKey)
+      ) {
+        const retryAfterMs = Math.max(
+          1000,
+          approvalMintPeerLimiter.retryAfterMs(peerPairingKey),
+          approvalMintPairingLimiter.retryAfterMs(pairingKey),
+        );
+        res.setHeader('retry-after', String(Math.max(1, Math.ceil(retryAfterMs / 1000))));
+        json(res, 429, { ok: false, error: 'rate_limited', retryAfterMs });
+        return;
+      }
+      approvalMintPeerLimiter.record(peerPairingKey);
+      approvalMintPairingLimiter.record(pairingKey);
       const result = context.handleRequest({ origin, requestId, sessionId, nonce, txJson });
       if (!result.ok) {
+        if (result.reason === 'approval_capacity_exceeded') {
+          json(res, 429, { ok: false, error: 'approval_capacity_exceeded' });
+          return;
+        }
         json(res, 422, { ok: false, error: result.reason });
         return;
       }

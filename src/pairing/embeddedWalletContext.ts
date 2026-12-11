@@ -42,6 +42,14 @@
  *   - session isolation: the context is bound to one session id and one
  *     wallet at creation; a request or decision for another session or
  *     wallet is refused.
+ *   - bounded mint state: pending requests, retained replay nonces, and
+ *     the in-memory decision trail are each hard-capped, because minting
+ *     is unauthenticated and caller volume must never translate into
+ *     unbounded memory. Capacity exhaustion refuses the mint explicitly
+ *     (`approval_capacity_exceeded`) and stores nothing; a decision or
+ *     expiry frees the slot. Expired entries are reclaimed from
+ *     expiry-ordered queues, so pruning is amortized constant time per
+ *     entry instead of a full scan per request.
  */
 
 import { AccountTransactionV1, Transaction } from '@concordium/web-sdk';
@@ -141,6 +149,33 @@ export interface EmbeddedWalletContextOptions {
    * signer is called without one and the full capacity check applies.
    */
   resolveReservationId?: (digestHex: string) => string | undefined;
+  /**
+   * Hard cap on pending (undecided, unexpired) requests in this context.
+   * Minting is unauthenticated, so pending state must be bounded by the
+   * context itself, not by caller behaviour. Sixteen is far above a human
+   * approval pace (one page, occasional retries or parallel checkouts)
+   * while keeping worst-case stored state per pairing small. A mint over
+   * the cap refuses with `approval_capacity_exceeded` and stores nothing.
+   * Defaults to 16.
+   */
+  maxPendingRequests?: number;
+  /**
+   * Hard cap on replay nonces retained for minted requests. A nonce is
+   * recorded only when a request actually mints, and expires with the
+   * request timeout, so the store holds at most one entry per mint inside
+   * one timeout window. 256 covers sustained mint-and-decide cycles far
+   * beyond a human pace inside 120 seconds; over the cap, minting refuses
+   * with `approval_capacity_exceeded` rather than evicting a live nonce
+   * (eviction would reopen replay). Defaults to 256.
+   */
+  maxTrackedNonces?: number;
+  /**
+   * Cap on the in-memory decision trail (`auditTrail()`), oldest records
+   * dropped first. The durable decision record is the session event log
+   * written by the HTTP layer; this trail is a recent-decisions view and
+   * must not grow for the lifetime of the process. Defaults to 256.
+   */
+  maxAuditRecords?: number;
 }
 
 export interface SigningRequestSummary {
@@ -311,6 +346,16 @@ function computeDigest(txJson: Record<string, unknown>): string | null {
 }
 
 export interface EmbeddedWalletContext {
+  /**
+   * Session (pairing) id this context is bound to, fixed at creation.
+   * Server-side identity for volume accounting: it comes from the wiring
+   * layer's pairing record, never from a request body.
+   */
+  readonly sessionId: string;
+  /** Wallet this context may sign for, fixed at creation. */
+  readonly walletId: string;
+  /** Agent id of the wallet, when wired. */
+  readonly agentId?: string;
   /** Validate an incoming signing request and mint its approval token. */
   handleRequest(req: {
     origin: string;
@@ -335,29 +380,87 @@ export interface EmbeddedWalletContext {
   }): Promise<DecideApprovalResult>;
   /** Pending (undecided, unexpired) request count. */
   pendingCount(): number;
-  /** Consumed-decision audit records, oldest first. Secret-free. */
+  /**
+   * Most recent consumed-decision audit records, oldest first, bounded
+   * by `maxAuditRecords`. Secret-free.
+   */
   auditTrail(): ApprovalAuditRecord[];
+}
+
+function positiveCap(value: number | undefined, fallback: number, name: string): number {
+  if (value === undefined) return fallback;
+  if (!Number.isSafeInteger(value) || value < 1) {
+    throw new TypeError(`${name} must be a positive integer`);
+  }
+  return value;
 }
 
 export function createEmbeddedWalletContext(opts: EmbeddedWalletContextOptions): EmbeddedWalletContext {
   const now = opts.now ?? Date.now;
   const requestTimeoutMs = opts.requestTimeoutMs ?? DEFAULT_SIGNING_REQUEST_TIMEOUT_MS;
   const maxTotalEnergy = opts.maxTotalEnergy ?? DEFAULT_MAX_TOTAL_ENERGY;
+  const maxPendingRequests = positiveCap(opts.maxPendingRequests, 16, 'maxPendingRequests');
+  const maxTrackedNonces = positiveCap(opts.maxTrackedNonces, 256, 'maxTrackedNonces');
+  const maxAuditRecords = positiveCap(opts.maxAuditRecords, 256, 'maxAuditRecords');
   const pending = new Map<string, PendingRequest>();
   const byToken = new Map<string, string>();
   const seenNonces = new Map<string, number>();
   const audit: ApprovalAuditRecord[] = [];
+  // Expiry-ordered reclamation queues. Every entry expires a fixed
+  // timeout after minting, so under a non-decreasing clock insertion
+  // order is expiry order and pruning only ever pops from the front:
+  // each entry is pushed and popped once, amortized O(1) per mint,
+  // instead of rescanning every live entry on every request. Entries
+  // already removed by a decision are stale queue references and are
+  // skipped by identity check. A clock that moves backwards can only
+  // delay reclamation (capacity and replay checks then refuse earlier,
+  // never later); a token's own expiry is always checked directly at
+  // decision time, so delayed pruning never extends a request.
+  const pendingExpiry: Array<{ requestId: string; expiresAt: number }> = [];
+  let pendingExpiryHead = 0;
+  const nonceExpiry: Array<{ nonce: string; expiresAt: number }> = [];
+  let nonceExpiryHead = 0;
 
   function prune(): void {
     const t = now();
-    for (const [nonce, expiresAt] of seenNonces) {
-      if (expiresAt <= t) seenNonces.delete(nonce);
+    while (nonceExpiryHead < nonceExpiry.length) {
+      const front = nonceExpiry[nonceExpiryHead] as { nonce: string; expiresAt: number };
+      if (front.expiresAt > t) break;
+      nonceExpiryHead += 1;
+      if (seenNonces.get(front.nonce) === front.expiresAt) {
+        seenNonces.delete(front.nonce);
+      }
     }
-    for (const [requestId, req] of pending) {
-      if (req.expiresAt <= t) {
-        pending.delete(requestId);
+    if (nonceExpiryHead === nonceExpiry.length) {
+      nonceExpiry.length = 0;
+      nonceExpiryHead = 0;
+    } else if (nonceExpiryHead >= 1024 && nonceExpiryHead * 2 >= nonceExpiry.length) {
+      nonceExpiry.splice(0, nonceExpiryHead);
+      nonceExpiryHead = 0;
+    }
+    while (pendingExpiryHead < pendingExpiry.length) {
+      const front = pendingExpiry[pendingExpiryHead] as { requestId: string; expiresAt: number };
+      if (front.expiresAt > t) break;
+      pendingExpiryHead += 1;
+      const req = pending.get(front.requestId);
+      if (req && req.expiresAt === front.expiresAt) {
+        pending.delete(front.requestId);
         byToken.delete(req.approvalToken);
       }
+    }
+    if (pendingExpiryHead === pendingExpiry.length) {
+      pendingExpiry.length = 0;
+      pendingExpiryHead = 0;
+    } else if (pendingExpiryHead >= 1024 && pendingExpiryHead * 2 >= pendingExpiry.length) {
+      pendingExpiry.splice(0, pendingExpiryHead);
+      pendingExpiryHead = 0;
+    }
+  }
+
+  function recordAudit(record: ApprovalAuditRecord): void {
+    audit.push(record);
+    if (audit.length > maxAuditRecords) {
+      audit.splice(0, audit.length - maxAuditRecords);
     }
   }
 
@@ -388,19 +491,30 @@ export function createEmbeddedWalletContext(opts: EmbeddedWalletContextOptions):
     if (req.sessionId !== opts.sessionId) {
       return { ok: false, reason: 'session_mismatch' };
     }
-    if (typeof req.requestId !== 'string' || req.requestId.length === 0) {
+    // Identifier length is bounded so one stored entry has a bounded
+    // size; the parent client mints 32-hex-character ids and nonces.
+    if (typeof req.requestId !== 'string' || req.requestId.length === 0 || req.requestId.length > 128) {
       return { ok: false, reason: 'invalid_request' };
     }
-    if (typeof req.nonce !== 'string' || req.nonce.length === 0) {
+    if (typeof req.nonce !== 'string' || req.nonce.length === 0 || req.nonce.length > 128) {
       return { ok: false, reason: 'invalid_request' };
     }
-    // Replay protection: a nonce is accepted once.
+    // Replay protection: a minted request's nonce is accepted once.
+    // The nonce is recorded at mint time below, not here: a refused
+    // request minted nothing, so there is nothing to replay, and
+    // recording refused nonces would let an unauthenticated flood fill
+    // the nonce store with entries that protect nothing.
     if (seenNonces.has(req.nonce)) {
       return { ok: false, reason: 'nonce_replayed' };
     }
-    seenNonces.set(req.nonce, now() + requestTimeoutMs);
     if (pending.has(req.requestId)) {
       return { ok: false, reason: 'request_already_pending' };
+    }
+    // Capacity is checked before transaction validation: under a flood
+    // the refusal is cheap, stores nothing, and reveals nothing beyond
+    // the fact that this context is full.
+    if (pending.size >= maxPendingRequests || seenNonces.size >= maxTrackedNonces) {
+      return { ok: false, reason: 'approval_capacity_exceeded' };
     }
     // Transaction validation BEFORE anything is stored or signed: same
     // checks, same order as the local sender signer.
@@ -460,6 +574,9 @@ export function createEmbeddedWalletContext(opts: EmbeddedWalletContextOptions):
     };
     pending.set(req.requestId, entry);
     byToken.set(approvalToken, req.requestId);
+    pendingExpiry.push({ requestId: req.requestId, expiresAt });
+    seenNonces.set(req.nonce, expiresAt);
+    nonceExpiry.push({ nonce: req.nonce, expiresAt });
     return {
       ok: true,
       approvalRequired: true,
@@ -586,7 +703,7 @@ export function createEmbeddedWalletContext(opts: EmbeddedWalletContextOptions):
     });
     if (args.decision === 'reject') {
       const approval = record(false);
-      audit.push(approval);
+      recordAudit(approval);
       return {
         ok: true,
         response: refuse(entry.requestId, entry.sessionId, entry.nonce, 'user_rejected'),
@@ -601,7 +718,7 @@ export function createEmbeddedWalletContext(opts: EmbeddedWalletContextOptions):
     });
     if (invalid !== null) {
       const approval = record(false);
-      audit.push(approval);
+      recordAudit(approval);
       return {
         ok: true,
         response: refuse(entry.requestId, entry.sessionId, entry.nonce, `invalid_transaction: ${invalid}`),
@@ -612,7 +729,7 @@ export function createEmbeddedWalletContext(opts: EmbeddedWalletContextOptions):
     const energy = computeEnergy(entry.txJson);
     if (digestHex === null || energy === null) {
       const approval = record(false);
-      audit.push(approval);
+      recordAudit(approval);
       return {
         ok: true,
         response: refuse(entry.requestId, entry.sessionId, entry.nonce, 'invalid_transaction: cannot compute signing digest'),
@@ -621,7 +738,7 @@ export function createEmbeddedWalletContext(opts: EmbeddedWalletContextOptions):
     }
     if (energy <= 0n || energy > maxTotalEnergy) {
       const approval = record(false);
-      audit.push(approval);
+      recordAudit(approval);
       return {
         ok: true,
         response: refuse(entry.requestId, entry.sessionId, entry.nonce, 'invalid_transaction: recomputed energy out of range'),
@@ -651,7 +768,7 @@ export function createEmbeddedWalletContext(opts: EmbeddedWalletContextOptions):
       });
     } catch (e) {
       const approval = record(false);
-      audit.push(approval);
+      recordAudit(approval);
       return {
         ok: true,
         response: refuse(entry.requestId, entry.sessionId, entry.nonce, `signing_failed: ${(e as Error)?.message ?? e}`),
@@ -660,7 +777,7 @@ export function createEmbeddedWalletContext(opts: EmbeddedWalletContextOptions):
     }
     if (!signed.ok) {
       const approval = record(false);
-      audit.push(approval);
+      recordAudit(approval);
       return {
         ok: true,
         response: refuse(entry.requestId, entry.sessionId, entry.nonce, signed.reason),
@@ -672,7 +789,7 @@ export function createEmbeddedWalletContext(opts: EmbeddedWalletContextOptions):
       signatures: { sender: signed.signature, sponsor: {} },
     };
     const approval = record(true);
-    audit.push(approval);
+    recordAudit(approval);
     return {
       ok: true,
       response: {
@@ -690,6 +807,9 @@ export function createEmbeddedWalletContext(opts: EmbeddedWalletContextOptions):
   }
 
   return {
+    sessionId: opts.sessionId,
+    walletId: opts.walletId,
+    ...(opts.agentId !== undefined ? { agentId: opts.agentId } : {}),
     handleRequest,
     decideApproval,
     pendingCount: () => {
