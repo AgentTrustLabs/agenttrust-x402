@@ -358,6 +358,20 @@ console.log('\n── cross-process exactly-once (two OS processes, one DB) ─�
   const d = D('a');
   drive(db, d, 'created');
 
+  // Create the Owner database (schema + WAL) in this process before
+  // spawning the workers. In production a single Owner process owns
+  // that file and creates it before serving; the workers below model
+  // concurrent authorization against an existing database, not two
+  // processes racing first creation. Racing first creation is not a
+  // supported topology: converting a brand-new file to WAL needs an
+  // exclusive lock that busy_timeout does not wait for, so one worker
+  // can fail with SQLITE_BUSY before it ever authorizes.
+  {
+    const seedRepo = new SqliteSettlementRepository(db);
+    ownerRepoFor(db, seedRepo, () => NOW_MS).close();
+    seedRepo.close();
+  }
+
   const workerPath = join(mkdtempSync(join(tmpdir(), 't344-w-')), 'worker.mts');
   writeFileSync(
     workerPath,
