@@ -314,30 +314,43 @@ export const LIVE_PATH_GUARDS = Object.freeze([
  * for a missing path: it falls back to the lexical form.
  */
 function canonicalPath(p: string): string {
-  let abs = resolve(p);
-  for (let depth = 0; depth < 16; depth++) {
+  let current = resolve(p);
+  // Resolve one symlink at a time, wherever it sits in the path. The
+  // longest prefix that exists (by lstat, so a dangling link counts)
+  // decides: if it is a symlink, substitute its target and retry with
+  // the remaining tail. realpathSync alone cannot do this — it throws
+  // on a dangling link, so a symlinked parent whose target does not
+  // exist yet would fall back to the lexical spelling and slip past
+  // the guard. A prefix that exists and is not a symlink is resolved
+  // with realpathSync (covering symlinks above it); a fully missing
+  // tail stays lexical under that resolved ancestor.
+  for (let depth = 0; depth < 40; depth++) {
+    let prefix = current;
+    const tail: string[] = [];
     let st;
-    try {
-      st = lstatSync(abs);
-    } catch {
-      break;
+    for (;;) {
+      try {
+        st = lstatSync(prefix);
+        break;
+      } catch {
+        const parent = dirname(prefix);
+        if (parent === prefix) return current;
+        tail.unshift(basename(prefix));
+        prefix = parent;
+      }
     }
-    if (!st.isSymbolicLink()) break;
-    abs = resolve(dirname(abs), readlinkSync(abs));
-  }
-  let ancestor = abs;
-  const tail: string[] = [];
-  for (;;) {
+    if (st.isSymbolicLink()) {
+      current = resolve(dirname(prefix), readlinkSync(prefix), ...tail);
+      continue;
+    }
     try {
-      const real = realpathSync(ancestor);
-      return tail.length === 0 ? real : join(real, ...tail.reverse());
+      const real = realpathSync(prefix);
+      return tail.length === 0 ? real : join(real, ...tail);
     } catch {
-      const parent = dirname(ancestor);
-      if (parent === ancestor) return abs;
-      tail.push(basename(ancestor));
-      ancestor = parent;
+      return tail.length === 0 ? prefix : join(prefix, ...tail);
     }
   }
+  return current;
 }
 
 /**
@@ -346,11 +359,14 @@ function canonicalPath(p: string): string {
  * or the file is the same file — same device + inode — as a file
  * directly under a guard directory (a hard link to a live database).
  * A missing path is decided by the prefix check alone; unreadable
- * guard directories are skipped, never fatal.
+ * guard directories are skipped, never fatal. The guard list is a
+ * parameter only so tests can point the predicate at fixture
+ * directories they create and remove themselves; production callers
+ * always use the default live directories.
  */
-export function isLivePath(p: string): boolean {
+export function isLivePath(p: string, guards: readonly string[] = LIVE_PATH_GUARDS): boolean {
   const abs = canonicalPath(p);
-  for (const g of LIVE_PATH_GUARDS) {
+  for (const g of guards) {
     const guard = `${canonicalPath(g)}/`;
     if (abs === guard.slice(0, -1) || abs.startsWith(guard)) return true;
   }
@@ -358,7 +374,7 @@ export function isLivePath(p: string): boolean {
     const st = statSync(abs);
     if (!st.isFile()) return false;
     const identity = `${st.dev}:${st.ino}`;
-    for (const g of LIVE_PATH_GUARDS) {
+    for (const g of guards) {
       let entries: string[];
       try {
         entries = readdirSync(g);
