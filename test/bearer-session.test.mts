@@ -16,7 +16,7 @@
  *     one pair response that issues it.
  *   - Session failure (none / expired / revoked) never bypasses the
  *     payment gates: checkout prepare and skills invoke still enforce
- *     pairing + owner_mismatch.
+ *     pairing + owner_mismatch, and skills invoke is session-gated too.
  *   - AGENTTRUST_SESSION_TTL wiring through `createPersistentStores`.
  *
  * No network beyond loopback, no chain, no broadcast. Keys are generated
@@ -547,17 +547,17 @@ test('11. session failure does not bypass payment: prepare + skills invoke still
     // GRANTOR (never the wallet owner, never the session owner).
     const prepareBody = { agentId: '1004', ownerWalletAddress: GRANTOR, network: CAIP2 };
     const skillBody = { agentId: '1004', ownerWalletAddress: GRANTOR, network: CAIP2, skill: 'wallet_get_status', args: {} };
-    // Prepare is owner-scoped. Without a usable session it is 401 and
-    // never reaches the presenter check; with a live session for the pairing
-    // signer, the wrong presenter is still 422 owner_mismatch. Skills keep
-    // the presenter gate without a bearer.
+    // Prepare and skills invoke are owner-scoped. Without a usable
+    // session both are 401 and never reach the presenter check; with a
+    // live session for the pairing signer, the wrong presenter is
+    // still refused with owner_mismatch.
     const checkMismatch = async (label: string, headers: Record<string, string> | undefined, expectedPrepare: number) => {
       const prep = await api(stack.port, '/api/x402/prepare', { body: prepareBody, ...(headers ? { headers } : {}) });
       eq(prep.status, expectedPrepare, `${label}: prepare status`);
       if (expectedPrepare !== 401) eq(prep.json.error, 'owner_mismatch', `${label}: prepare still enforces owner_mismatch`);
       const skill = await api(stack.port, '/api/skills/invoke', { body: skillBody, ...(headers ? { headers } : {}) });
-      eq(skill.status, 422, `${label}: skills status`);
-      ok(JSON.stringify(skill.json).includes('owner_mismatch'), `${label}: skills still enforces owner_mismatch`);
+      eq(skill.status, expectedPrepare === 401 ? 401 : 403, `${label}: skills status`);
+      if (expectedPrepare !== 401) ok(JSON.stringify(skill.json).includes('owner_mismatch'), `${label}: skills still enforces owner_mismatch`);
     };
     // No session at all: prepare refuses the unauthenticated call.
     await checkMismatch('no session', undefined, 401);
@@ -590,6 +590,7 @@ test('11. session failure does not bypass payment: prepare + skills invoke still
     ok(prepOk.json.checkout, 'authorizer prepare returns a checkout');
     const skillOk = await api(stack.port, '/api/skills/invoke', {
       body: { agentId: '1004', ownerWalletAddress: AUTHORIZER, network: CAIP2, skill: 'wallet_get_status', args: {} },
+      headers: bearer(authorizerSession.token),
     });
     eq(skillOk.status, 200, 'authorizer skills status');
     eq(skillOk.json.ok, true, 'authorizer skills ok');

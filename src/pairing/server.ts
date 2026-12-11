@@ -349,6 +349,9 @@ export interface PairingServerDeps {
     decideApproval?: (args: {
       approvalToken: string;
       decision: 'approve' | 'reject';
+      requestHash: string;
+      approver: import('./embeddedWalletContext.js').ApprovalApprover;
+      origin?: string;
     }) => Promise<import('./embeddedWalletContext.js').DecideApprovalResult>;
     onSessionWalletReady?: (sessionId: string) => void;
   };
@@ -693,6 +696,24 @@ function createApiHandler(deps: PairingServerDeps) {
   function isConfiguredOperatorSession(session: SessionRecord): boolean {
     const owner = deps.config.ownerPrimaryAccount;
     return !owner || session.walletAddress === owner;
+  }
+
+  /**
+   * A checkout belongs to one agent on one network. Only a live session
+   * bound to that agent and network, held by the wallet owner or by the
+   * pairing signer for that agent, may read or mutate it — knowledge of
+   * the checkout id alone is never authority.
+   */
+  function checkoutSessionAllowed(
+    session: SessionRecord,
+    view: { agentId: string; ownerWalletAddress: string; network: string },
+  ): boolean {
+    if (session.agentId !== view.agentId || session.network !== view.network) return false;
+    if (session.walletAddress === view.ownerWalletAddress) return true;
+    const pairing = store.findPaired(view.agentId, view.network);
+    return pairing !== undefined
+      && pairing.id === session.pairingId
+      && pairing.walletAddress === session.walletAddress;
   }
 
   return async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
@@ -2115,22 +2136,19 @@ function createApiHandler(deps: PairingServerDeps) {
     //   credential, and must never be treated as one.
     // - `origin` arrives in the request body and is checked against the
     //   context's allow-list. It is a caller-supplied string, not a
-    //   verified HTTP Origin header.
-    // - What the server does enforce: the pairing server binds
-    //   loopback-only (a non-loopback bind refuses startup, and
-    //   requests that did not arrive on a loopback socket are refused);
-    //   the request is validated against the pairing's own live session
-    //   context and wallet; each nonce is accepted once; the approval
-    //   token is single-use, expires, and is consumed before any
-    //   signing; the transaction is re-validated before signing and the
-    //   signer runs its own permission gates.
-    // - Residual risk: a caller that already reaches this loopback
-    //   server can mint a request and approve it with the returned
-    //   token without a human in the loop. The approval page is the
-    //   human step; the server cannot tell it apart from a direct
-    //   loopback caller. The exposure is bounded by the loopback bind
-    //   plus the signer's permission gates (caps, recipient allow-list)
-    //   and transaction validation.
+    //   verified HTTP Origin header, and it grants nothing by itself.
+    // - Minting a request is unauthenticated, but deciding one is not:
+    //   the decision route requires a live owner session (the pairing
+    //   bearer credential) bound to the same agent, network, and
+    //   pairing, plus the single-use token and the canonical request
+    //   hash minted with the request. A loopback caller that mints its
+    //   own request holds the token and hash but no owner session, so
+    //   it cannot approve its own request; loopback reachability is
+    //   not identity. The approver identity recorded in the audit
+    //   trail comes only from the verified session record.
+    // - The pending request is immutable, each nonce is accepted once,
+    //   the token is claimed atomically and consumed before signing,
+    //   and the signer runs its own permission gates.
     if (method === 'POST' && url === '/api/agent-wallet/request') {
       const body = await readJson(req);
       const origin = body?.['origin'];
@@ -2175,27 +2193,57 @@ function createApiHandler(deps: PairingServerDeps) {
     }
 
     if (method === 'POST' && url === '/api/agent-wallet/decision') {
+      // Authenticated human approval: a live owner session is required
+      // before the body is even read. The approver identity is taken
+      // only from the verified session record — never from the origin,
+      // the deterministic pairing id, or any body claim.
+      const approverSession = requireBearerSession(req, res);
+      if (!approverSession) return;
       const body = await readJson(req);
       const approvalToken = body?.['approvalToken'];
+      const requestHash = body?.['requestHash'];
       const decision = body?.['decision'];
-      if (typeof approvalToken !== 'string' || (decision !== 'approve' && decision !== 'reject')) {
-        json(res, 400, { ok: false, error: 'invalid approvalToken or decision' });
+      const origin = body?.['origin'];
+      if (
+        typeof approvalToken !== 'string' || typeof requestHash !== 'string' ||
+        (decision !== 'approve' && decision !== 'reject') ||
+        (origin !== undefined && typeof origin !== 'string')
+      ) {
+        json(res, 400, { ok: false, error: 'invalid approvalToken, requestHash, decision, or origin' });
         return;
       }
+      const approver = {
+        walletAddress: approverSession.walletAddress,
+        agentId: approverSession.agentId,
+        network: approverSession.network,
+        pairingId: approverSession.pairingId,
+        sessionId: approverSession.id,
+      };
       // The token names its own context: a per-session registry searches
       // its cached contexts; a single pre-built context decides directly.
       // No context at all fails closed.
       const aw = deps.agentWallet;
+      const decideArgs = {
+        approvalToken,
+        decision: decision as 'approve' | 'reject',
+        requestHash,
+        approver,
+        ...(typeof origin === 'string' ? { origin } : {}),
+      };
       const result = aw?.decideApproval
-        ? await aw.decideApproval({ approvalToken, decision })
+        ? await aw.decideApproval(decideArgs)
         : aw?.context
-          ? await aw.context.decideApproval({ approvalToken, decision })
+          ? await aw.context.decideApproval(decideArgs)
           : null;
       if (!result) {
         json(res, 503, { ok: false, error: 'agent_wallet_unavailable' });
         return;
       }
       if (!result.ok) {
+        if (result.reason === 'approver_mismatch' || result.reason === 'origin_mismatch') {
+          json(res, 403, { ok: false, error: result.reason, reason: result.reason });
+          return;
+        }
         // Policy refusals from the embedded-wallet context carry the
         // signing error taxonomy, not the route's generic 422.
         if (result.reason === 'policy_denied') {
@@ -2209,7 +2257,14 @@ function createApiHandler(deps: PairingServerDeps) {
         json(res, 422, { ok: false, error: result.reason });
         return;
       }
-      json(res, 200, { ok: true, response: result.response });
+      // Durable, secret-free audit: verified approver, request hash,
+      // decision, and target. No token, no session secret.
+      deps.sessions?.recordEvent(
+        approverSession,
+        'agent_wallet_decision',
+        `decision=${result.approval.decision} approved=${result.approval.approved} requestHash=${result.approval.requestHash} recipient=${result.approval.recipient} amountMicroCcd=${result.approval.amountMicroCcd}`,
+      );
+      json(res, 200, { ok: true, response: result.response, approval: result.approval });
       return;
     }
 
@@ -2788,12 +2843,21 @@ function createApiHandler(deps: PairingServerDeps) {
         json(res, 503, { ok: false, error: 'x402_unavailable' });
         return;
       }
+      // Running the agent payment pipeline is an owner-scoped action:
+      // a live session bound to the exact (owner, agent, network) tuple
+      // is required. Naming the tuple in the body is not authority.
+      const accessSession = requireBearerSession(req, res);
+      if (!accessSession) return;
       const body = await readJson(req);
       const agentId = body?.['agentId'];
       const ownerWalletAddress = body?.['ownerWalletAddress'];
       const network = body?.['network'];
       if (typeof agentId !== 'string' || !validAddress(ownerWalletAddress) || typeof network !== 'string') {
         json(res, 400, { ok: false, error: 'invalid agentId, ownerWalletAddress, or network' });
+        return;
+      }
+      if (ownerWalletAddress !== accessSession.walletAddress || agentId !== accessSession.agentId || network !== accessSession.network) {
+        json(res, 403, { ok: false, error: 'owner_mismatch' });
         return;
       }
       // Pairing gate is existence-only: an ACTIVE pairing for (agent,
@@ -3260,11 +3324,18 @@ function createApiHandler(deps: PairingServerDeps) {
         json(res, 503, { ok: false, error: 'checkout_unavailable' });
         return;
       }
+      const confirmSession = requireBearerSession(req, res);
+      if (!confirmSession) return;
       const body = await readJson(req);
       const checkoutId = body?.['checkoutId'];
       const signedTransaction = body?.['signedTransaction'];
       if (typeof checkoutId !== 'string' || signedTransaction === undefined || signedTransaction === null || typeof signedTransaction !== 'object' || Array.isArray(signedTransaction)) {
         json(res, 400, { ok: false, error: 'invalid checkoutId or signedTransaction' });
+        return;
+      }
+      const confirmView = checkout.get(checkoutId);
+      if (confirmView !== null && !checkoutSessionAllowed(confirmSession, confirmView)) {
+        json(res, 403, { ok: false, error: 'owner_mismatch' });
         return;
       }
       const result = await checkout.confirm({ checkoutId, signedTransaction });
@@ -3292,10 +3363,17 @@ function createApiHandler(deps: PairingServerDeps) {
         json(res, 503, { ok: false, error: 'checkout_unavailable' });
         return;
       }
+      const cancelSession = requireBearerSession(req, res);
+      if (!cancelSession) return;
       const body = await readJson(req);
       const checkoutId = body?.['checkoutId'];
       if (typeof checkoutId !== 'string') {
         json(res, 400, { ok: false, error: 'invalid checkoutId' });
+        return;
+      }
+      const cancelView = checkout.get(checkoutId);
+      if (cancelView !== null && !checkoutSessionAllowed(cancelSession, cancelView)) {
+        json(res, 403, { ok: false, error: 'owner_mismatch' });
         return;
       }
       const result = checkout.cancel({ checkoutId });
@@ -3313,6 +3391,8 @@ function createApiHandler(deps: PairingServerDeps) {
         json(res, 503, { ok: false, error: 'checkout_unavailable' });
         return;
       }
+      const checkoutSession = requireBearerSession(req, res);
+      if (!checkoutSession) return;
       const checkoutId = new URL(req.url ?? '/', 'http://x').searchParams.get('checkoutId');
       if (!checkoutId) {
         json(res, 400, { ok: false, error: 'checkoutId query param required' });
@@ -3321,6 +3401,10 @@ function createApiHandler(deps: PairingServerDeps) {
       const view = checkout.get(checkoutId);
       if (!view) {
         json(res, 404, { ok: false, error: 'unknown_checkout' });
+        return;
+      }
+      if (!checkoutSessionAllowed(checkoutSession, view)) {
+        json(res, 403, { ok: false, error: 'owner_mismatch' });
         return;
       }
       json(res, 200, { ok: true, checkout: view });
@@ -4325,11 +4409,18 @@ function createApiHandler(deps: PairingServerDeps) {
         json(res, 503, { ok: false, error: 'checkout_unavailable' });
         return;
       }
+      const confirmSession = requireBearerSession(req, res);
+      if (!confirmSession) return;
       const body = await readJson(req);
       const checkoutId = body?.['checkoutId'];
       const signedTransaction = body?.['signedTransaction'];
       if (typeof checkoutId !== 'string' || signedTransaction === undefined || signedTransaction === null || typeof signedTransaction !== 'object' || Array.isArray(signedTransaction)) {
         json(res, 400, { ok: false, error: 'invalid checkoutId or signedTransaction' });
+        return;
+      }
+      const confirmView = checkout.get(checkoutId);
+      if (confirmView !== null && !checkoutSessionAllowed(confirmSession, confirmView)) {
+        json(res, 403, { ok: false, error: 'owner_mismatch' });
         return;
       }
       const result = await checkout.confirm({ checkoutId, signedTransaction });
@@ -4357,10 +4448,17 @@ function createApiHandler(deps: PairingServerDeps) {
         json(res, 503, { ok: false, error: 'checkout_unavailable' });
         return;
       }
+      const cancelSession = requireBearerSession(req, res);
+      if (!cancelSession) return;
       const body = await readJson(req);
       const checkoutId = body?.['checkoutId'];
       if (typeof checkoutId !== 'string') {
         json(res, 400, { ok: false, error: 'invalid checkoutId' });
+        return;
+      }
+      const cancelView = checkout.get(checkoutId);
+      if (cancelView !== null && !checkoutSessionAllowed(cancelSession, cancelView)) {
+        json(res, 403, { ok: false, error: 'owner_mismatch' });
         return;
       }
       const result = checkout.cancel({ checkoutId });
@@ -4378,6 +4476,8 @@ function createApiHandler(deps: PairingServerDeps) {
         json(res, 503, { ok: false, error: 'checkout_unavailable' });
         return;
       }
+      const checkoutSession = requireBearerSession(req, res);
+      if (!checkoutSession) return;
       const checkoutId = new URL(req.url ?? '/', 'http://x').searchParams.get('checkoutId');
       if (!checkoutId) {
         json(res, 400, { ok: false, error: 'checkoutId query param required' });
@@ -4386,6 +4486,10 @@ function createApiHandler(deps: PairingServerDeps) {
       const view = checkout.get(checkoutId);
       if (!view) {
         json(res, 404, { ok: false, error: 'unknown_checkout' });
+        return;
+      }
+      if (!checkoutSessionAllowed(checkoutSession, view)) {
+        json(res, 403, { ok: false, error: 'owner_mismatch' });
         return;
       }
       json(res, 200, { ok: true, checkout: view });
@@ -4459,6 +4563,11 @@ function createApiHandler(deps: PairingServerDeps) {
         json(res, 503, { ok: false, error: 'skills_unavailable' });
         return;
       }
+      // Skill invocation can request a payment, so the HTTP surface
+      // requires a live session bound to the exact tuple it names.
+      // The in-process skill layer keeps its own trusted-context checks.
+      const skillSession = requireBearerSession(req, res);
+      if (!skillSession) return;
       const body = await readJson(req);
       const agentId = body?.['agentId'];
       const ownerWalletAddress = body?.['ownerWalletAddress'];
@@ -4467,6 +4576,10 @@ function createApiHandler(deps: PairingServerDeps) {
       const args = body?.['args'];
       if (typeof agentId !== 'string' || !validAddress(ownerWalletAddress) || typeof network !== 'string' || typeof skillName !== 'string') {
         json(res, 400, { ok: false, error: 'invalid agentId, ownerWalletAddress, network, or skill' });
+        return;
+      }
+      if (ownerWalletAddress !== skillSession.walletAddress || agentId !== skillSession.agentId || network !== skillSession.network) {
+        json(res, 403, { ok: false, error: 'owner_mismatch' });
         return;
       }
       // The trusted context is resolved server-side from the wallet

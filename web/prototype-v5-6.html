@@ -10405,7 +10405,7 @@
       openModalHtml('Pay with x402 — ' + svc.name, '<p><span class="badge-inconclusive">PAYING</span> Agent wallet is signing the sponsored transaction and the facilitator is settling it on Concordium Testnet. The outcome below is shown only after the provider verifies the settlement on-chain. Do not retry — a duplicate redemption is rejected by the provider.</p>', 'PENDING');
       let access;
       try {
-        access = await apiJsonTimeout('/api/x402/access', {
+        access = await walletApiJson('/api/x402/access', {
           method: 'POST',
           headers: { 'content-type': 'application/json' },
           body: JSON.stringify({ agentId: owner.agentId, ownerWalletAddress: owner.account, network: owner.network }),
@@ -11766,9 +11766,56 @@
           resolve(result);
         };
         const timer = setTimeout(() => finish({ ok: false, reason: 'signing_request_expired' }), 120000);
-        const onMessage = (event) => {
+        const onMessage = async (event) => {
           if (event.origin !== pairingOrigin) return;
           const data = event.data;
+          // Human decision intent from the approval frame: it carries
+          // the single-use token and request hash, revealed only after
+          // the click. This page submits the decision with the live
+          // owner session credential (walletApiJson attaches it inside
+          // the wallet connection; the credential never reaches the
+          // frame or this code). The server verifies session, token,
+          // and hash before signing.
+          if (data && data.type === 'embedded-wallet/sign-transaction/decision') {
+            if (data.requestId !== requestId) return;
+            if (data.sessionId !== sessionId) { finish({ ok: false, reason: 'session_mismatch' }); return; }
+            if (data.nonce !== nonce) { finish({ ok: false, reason: 'nonce_mismatch' }); return; }
+            if (data.decision !== 'approve' && data.decision !== 'reject') { finish({ ok: false, reason: 'decision_unavailable' }); return; }
+            try {
+              const dec = await walletApiJson('/api/agent-wallet/decision', {
+                method: 'POST',
+                headers: { 'content-type': 'application/json' },
+                body: JSON.stringify({
+                  approvalToken: data.approvalToken,
+                  requestHash: data.requestHash,
+                  decision: data.decision,
+                  origin: window.location.origin,
+                }),
+              }, 30000);
+              const body = dec.body || {};
+              if (dec.status !== 200 || body.ok !== true || !body.response) {
+                finish({ ok: false, reason: typeof body.error === 'string' && body.error ? body.error : 'decision_failed' });
+                return;
+              }
+              const response = body.response;
+              if (response.requestId !== requestId || response.sessionId !== sessionId || response.nonce !== nonce) {
+                finish({ ok: false, reason: 'session_mismatch' });
+                return;
+              }
+              if (response.approved !== true) {
+                finish({ ok: false, reason: typeof response.reason === 'string' && response.reason ? response.reason : 'user_rejected' });
+                return;
+              }
+              if (!response.signedTransaction || typeof response.signedTransaction !== 'object') {
+                finish({ ok: false, reason: 'malformed_response' });
+                return;
+              }
+              finish({ ok: true, signedTransaction: response.signedTransaction, digest: response.digest, energy: response.energy });
+            } catch (err) {
+              finish({ ok: false, reason: errText(err) });
+            }
+            return;
+          }
           if (!data || data.type !== 'embedded-wallet/sign-transaction/response') return;
           if (data.requestId !== requestId) return;
           if (data.sessionId !== sessionId) { finish({ ok: false, reason: 'session_mismatch' }); return; }
@@ -11821,7 +11868,7 @@
         say('Preparing the checkout…');
         let prepared;
         try {
-          prepared = await apiJsonTimeout('/api/x402/prepare', {
+          prepared = await walletApiJson('/api/x402/prepare', {
             method: 'POST',
             headers: { 'content-type': 'application/json' },
             body: JSON.stringify({
@@ -11854,7 +11901,7 @@
         }
         if (!signed.ok) {
           try {
-            await apiJsonTimeout('/api/x402/cancel', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ checkoutId: checkout.checkoutId }) }, 10000);
+            await walletApiJson('/api/x402/cancel', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ checkoutId: checkout.checkoutId }) }, 10000);
           } catch { /* the checkout expires on its own; the cancel is best-effort */ }
           setLifecycleBadge('agent-send-lifecycle', 'failed', String(signed.reason || 'rejected'));
           say('Checkout not signed (' + escapeHtml(String(signed.reason || 'rejected')) + '). Nothing was sent; the prepared checkout was cancelled.');
@@ -11864,7 +11911,7 @@
         say('Signed — confirming the checkout…');
         let confirmed;
         try {
-          confirmed = await apiJsonTimeout('/api/x402/confirm', {
+          confirmed = await walletApiJson('/api/x402/confirm', {
             method: 'POST',
             headers: { 'content-type': 'application/json' },
             body: JSON.stringify({ checkoutId: checkout.checkoutId, signedTransaction: signed.signedTransaction }),

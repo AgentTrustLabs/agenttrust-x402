@@ -98,6 +98,14 @@ test('04. page labels the network and states the estimate bounds', () => {
   ok(!contextSrc.includes("document.getElementById('f-expiry').textContent = String(summary.expiry)"), 'showSummary no longer renders raw unix expiry');
 });
 
+test('05. decision is an intent to the parent; the page never calls the decision endpoint', () => {
+  ok(contextSrc.includes("'embedded-wallet/sign-transaction/decision'"), 'click posts a decision intent');
+  ok(contextSrc.includes('requestHash: current.requestHash'), 'intent carries the request hash');
+  ok(contextSrc.includes('approvalToken: current.approvalToken'), 'intent carries the token only after the click');
+  notOk(contextSrc.includes("fetch('/api/agent-wallet/decision'"), 'page holds no session credential and never decides directly');
+  ok(contextSrc.includes('requestHash: body.requestHash'), 'page stores the minted request hash');
+});
+
 // ── runner ──────────────────────────────────────────────────────────────
 
 let failed = 0;

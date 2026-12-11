@@ -69,6 +69,12 @@ const SESSION = 'session-1';
 const SENDER = '3whdieGHx43KKRwQYbC5pAUdmWZ61B7yreNRU9i36MtdCvajR8';
 const FEE_PAYER = '3xRV448QMiTDyeAdiS9FfzZLWFUnKqTJZ2bx2aNd44zksrSxUK';
 const PAY_TO = '4EfgogKPXiP1PZpEE4YVZkU4KYFMyvtRKCQ8JEJLdhtaPdQuT5';
+const OWNER = '4dWn8miA4PB7qE7mQpAPtG71JNWz5BBsNJPuq98znRF5evZg4d';
+const APPROVER = {
+  walletAddress: OWNER, agentId: '1004',
+  network: 'ccd:4221332d34e1694168c2a0c0b3fd0f27',
+  pairingId: SESSION, sessionId: 'session-record-1',
+};
 const NOW_MS = 1_000_000_000_000;
 
 function validTx() {
@@ -111,10 +117,22 @@ function makeContext(opts: { now?: () => number; requestTimeoutMs?: number; sess
     requestTimeoutMs: opts.requestTimeoutMs ?? 120_000,
     policy: policy as never,
     agentId: '1004',
-    ownerWalletAddress: SENDER,
+    ownerWalletAddress: OWNER,
     network: 'ccd:4221332d34e1694168c2a0c0b3fd0f27',
   });
   return { ctx, signer, policy };
+}
+
+function decide(
+  ctx: ReturnType<typeof createEmbeddedWalletContext>,
+  handled: { approvalToken: string; requestHash: string; sessionId?: string },
+  decision: 'approve' | 'reject',
+  approver: typeof APPROVER = APPROVER,
+) {
+  return ctx.decideApproval({
+    approvalToken: handled.approvalToken, requestHash: handled.requestHash,
+    decision, approver: { ...approver, pairingId: handled.sessionId ?? approver.pairingId },
+  } as never);
 }
 
 function request(ctx: ReturnType<typeof createEmbeddedWalletContext>, overrides: Record<string, unknown> = {}) {
@@ -143,7 +161,7 @@ test('01. happy path: request mints a token, approval signs, signature verifies'
   // The token is NOT part of any parent-facing message shape: the approval
   // response carries no token field.
   eq(ctx.pendingCount(), 1, 'one pending');
-  const decided = await ctx.decideApproval({ approvalToken: handled.approvalToken, decision: 'approve' });
+  const decided = await decide(ctx, handled, 'approve');
   eq(decided.ok, true, 'decision accepted');
   if (!decided.ok) return;
   const response = decided.response;
@@ -173,7 +191,7 @@ test('02. no approval, no signature: an undecided request never signs', async ()
   eq(handled.ok, true, 'request accepted');
   eq(signer.calls(), 0, 'signer never called');
   eq(ctx.pendingCount(), 1, 'still pending');
-  const unknown = await ctx.decideApproval({ approvalToken: '00'.repeat(32), decision: 'approve' });
+  const unknown = await ctx.decideApproval({ approvalToken: '00'.repeat(32), requestHash: '00'.repeat(32), decision: 'approve', approver: APPROVER });
   eq(unknown.ok, false, 'unknown token refused');
   eq((unknown as { reason: string }).reason, 'unknown_approval_token', 'reason');
   eq(signer.calls(), 0, 'still never signed');
@@ -184,7 +202,7 @@ test('03. rejection ends the request with no signature', async () => {
   const handled = request(ctx);
   eq(handled.ok, true, 'request accepted');
   if (!handled.ok) return;
-  const decided = await ctx.decideApproval({ approvalToken: handled.approvalToken, decision: 'reject' });
+  const decided = await decide(ctx, handled, 'reject');
   eq(decided.ok, true, 'decision accepted');
   if (!decided.ok) return;
   eq(decided.response.approved, false, 'not approved');
@@ -198,9 +216,9 @@ test('04. approval token is single-use', async () => {
   const handled = request(ctx);
   eq(handled.ok, true, 'request accepted');
   if (!handled.ok) return;
-  const first = await ctx.decideApproval({ approvalToken: handled.approvalToken, decision: 'reject' });
+  const first = await decide(ctx, handled, 'reject');
   eq(first.ok, true, 'first decision accepted');
-  const second = await ctx.decideApproval({ approvalToken: handled.approvalToken, decision: 'approve' });
+  const second = await decide(ctx, handled, 'approve');
   eq(second.ok, false, 'second decision refused');
   eq((second as { reason: string }).reason, 'unknown_approval_token', 'reason');
 });
@@ -249,7 +267,7 @@ test('09. an expired request cannot be approved', async () => {
   eq(handled.ok, true, 'request accepted');
   if (!handled.ok) return;
   nowMs += 61_000;
-  const decided = await ctx.decideApproval({ approvalToken: handled.approvalToken, decision: 'approve' });
+  const decided = await decide(ctx, handled, 'approve');
   eq(decided.ok, false, 'late decision refused');
   eq((decided as { reason: string }).reason, 'signing_request_expired', 'reason');
   eq(signer.calls(), 0, 'nothing signed');
@@ -261,7 +279,7 @@ test('10. session isolation: one context cannot decide another context\'s token'
   const handled = request(first.ctx);
   eq(handled.ok, true, 'request accepted on the first context');
   if (!handled.ok) return;
-  const decided = await second.ctx.decideApproval({ approvalToken: handled.approvalToken, decision: 'approve' });
+  const decided = await decide(second.ctx, handled, 'approve');
   eq(decided.ok, false, 'other context refuses the token');
   eq((decided as { reason: string }).reason, 'unknown_approval_token', 'reason');
   eq(first.signer.calls(), 0, 'nothing signed');
@@ -279,7 +297,7 @@ test('11. a signer-port refusal is returned, not a signature', async () => {
     sessionId: SESSION,
     policy: policy as never,
     agentId: '1004',
-    ownerWalletAddress: SENDER,
+    ownerWalletAddress: OWNER,
     network: 'ccd:4221332d34e1694168c2a0c0b3fd0f27',
     walletId: 'w_test',
     expectedSender: SENDER,
@@ -289,7 +307,7 @@ test('11. a signer-port refusal is returned, not a signature', async () => {
   const handled = request(ctx);
   eq(handled.ok, true, 'request accepted');
   if (!handled.ok) return;
-  const decided = await ctx.decideApproval({ approvalToken: handled.approvalToken, decision: 'approve' });
+  const decided = await decide(ctx, handled, 'approve');
   eq(decided.ok, true, 'decision accepted');
   if (!decided.ok) return;
   eq(decided.response.approved, false, 'not approved');
@@ -303,7 +321,7 @@ test('12. the approval response carries no key material', async () => {
   const handled = request(ctx);
   eq(handled.ok, true, 'request accepted');
   if (!handled.ok) return;
-  const decided = await ctx.decideApproval({ approvalToken: handled.approvalToken, decision: 'approve' });
+  const decided = await decide(ctx, handled, 'approve');
   if (!decided.ok) return;
   const raw = JSON.stringify(decided.response);
   notOk(/privateKey|seed|mnemonic|passphrase/i.test(raw), 'no key material in the response');
@@ -315,14 +333,14 @@ test('13. policy DENY refuses approval before signing and the token survives', a
   const handled = request(ctx);
   ok(handled.ok, 'request minted');
   policy.scriptDeny('policy_not_found');
-  const denied = await ctx.decideApproval({ approvalToken: handled.approvalToken, decision: 'approve' });
+  const denied = await decide(ctx, handled, 'approve');
   eq(denied.ok, false, 'denied');
   eq((denied as { reason: string }).reason, 'policy_denied', 'policy_denied');
   eq(signer.calls(), 0, 'signer never reached');
   eq(policy.decideCalls.length, 1, 'decide called once');
   // The token stays live: after the policy is fixed, the same token signs.
   policy.scriptAllow();
-  const approved = await ctx.decideApproval({ approvalToken: handled.approvalToken, decision: 'approve' });
+  const approved = await decide(ctx, handled, 'approve');
   eq(approved.ok, true, 'retry after policy fix signs');
   eq(signer.calls(), 1, 'signer called once');
 });
@@ -337,10 +355,13 @@ test('14. no policy wired refuses approval with policy_unavailable and never sig
     signer: signer.port,
     now: () => NOW_MS,
     requestTimeoutMs: 120_000,
+    agentId: '1004',
+    ownerWalletAddress: OWNER,
+    network: 'ccd:4221332d34e1694168c2a0c0b3fd0f27',
   });
   const handled = request(ctx);
   ok(handled.ok, 'request minted');
-  const refused = await ctx.decideApproval({ approvalToken: handled.approvalToken, decision: 'approve' });
+  const refused = await decide(ctx, handled, 'approve');
   eq(refused.ok, false, 'refused');
   eq((refused as { reason: string }).reason, 'policy_unavailable', 'policy_unavailable');
   eq(signer.calls(), 0, 'signer never reached');

@@ -342,6 +342,7 @@ async function buildStack(opts: StackOptions = {}) {
     server,
     readiness,
     ownerToken,
+    sessions,
   };
 }
 
@@ -365,7 +366,12 @@ async function buildSignedPayload(stack: Stack, checkout: { txJson: unknown }) {
   assert.equal((requested as { approvalRequired?: boolean }).approvalRequired, true);
   const decided = await ctx.decideApproval({
     approvalToken: (requested as { approvalToken: string }).approvalToken,
+    requestHash: (requested as { requestHash: string }).requestHash,
     decision: 'approve',
+    approver: {
+      walletAddress: OWNER, agentId: 'agent-1', network: CAIP2,
+      pairingId: stack.pairingId, sessionId: 'session-record-1',
+    },
   });
   assert.equal(decided.ok, true, JSON.stringify(decided));
   assert.equal((decided as { response: { approved: boolean } }).response.approved, true);
@@ -387,6 +393,7 @@ async function approveViaHttp(stack: Stack, checkout: { txJson: unknown }) {
   assert.equal(requested.json.approvalRequired, true);
   const decided = await api(stack.server.port, '/api/agent-wallet/decision', {
     approvalToken: requested.json.approvalToken,
+    requestHash: requested.json.requestHash,
     decision: 'approve',
   });
   assert.equal(decided.status, 200, JSON.stringify(decided.json));
@@ -1336,10 +1343,23 @@ test('unlink cancels a prepared checkout and invalidates the permission; a later
     assert.equal(stack.pairing.getPairing(stack.pairingId)?.state, 'revoked', 'pairing must be revoked');
     assert.equal(stack.permissions.getPermission(OWNER, 'agent-1', CAIP2)?.revoked, true, 'permission must be invalidated');
     assert.equal(pendingReservations(stack), 0, 'unlink must release the prepared checkout reservation');
-    const refused = await api(stack.server.port, '/api/x402/confirm', {
+    // The unlink revoked the pairing session, so the stale bearer is
+    // refused before the checkout is even read.
+    const stale = await api(stack.server.port, '/api/x402/confirm', {
       checkoutId: checkout.checkoutId,
       signedTransaction: signed,
     });
+    assert.equal(stale.status, 401, JSON.stringify(stale.json));
+    assert.equal(stale.json.error, 'session_revoked');
+    // A fresh bound session reaches the checkout itself: already
+    // cancelled by the unlink, so confirm is 409 and settles nothing.
+    const freshToken = stack.sessions.createSession({
+      walletAddress: OWNER, agentId: 'agent-1', network: CAIP2, pairingId: stack.pairingId,
+    }).token;
+    const refused = await api(stack.server.port, '/api/x402/confirm', {
+      checkoutId: checkout.checkoutId,
+      signedTransaction: signed,
+    }, freshToken);
     assert.equal(refused.status, 409, JSON.stringify(refused.json));
     assert.equal(refused.json.ok, false);
     assert.match(String(refused.json.error), /checkout_already_confirmed/);

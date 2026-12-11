@@ -480,10 +480,13 @@ async function makeTestKey(address: string) {
   return { signer, accountInfo: makeFakeAccountInfo({ address, verifyKey: rawPub }) };
 }
 
-async function api(port: number, path: string, body?: unknown): Promise<{ status: number; json: any }> {
+async function api(port: number, path: string, body?: unknown, token?: string): Promise<{ status: number; json: any }> {
   const res = await fetch(`http://127.0.0.1:${port}${path}`, {
     method: body === undefined ? 'GET' : 'POST',
-    headers: body === undefined ? undefined : { 'content-type': 'application/json' },
+    headers: {
+      ...(body === undefined ? {} : { 'content-type': 'application/json' }),
+      ...(token ? { authorization: `Bearer ${token}` } : {}),
+    },
     body: body === undefined ? undefined : JSON.stringify(body),
   });
   const text = await res.text();
@@ -632,11 +635,14 @@ test('05. real pairing server on a migrated scratch copy at an ephemeral port an
       eq(readControl.json.authorized, true, 'control agent still authorized');
       eq(readControl.json.state, 'active', 'control agent grant still active');
 
-      // x402 access as both presenters.
-      const accessOld = await api(port, '/api/x402/access', { agentId: '1004', ownerWalletAddress: OLD_OWNER, network: NETWORK });
+      // x402 access as both presenters, each with a live session bound
+      // to the tuple it presents.
+      const sessionFor = (walletAddress: string, agentId: string) =>
+        stores.sessions.createSession({ walletAddress, agentId, network: NETWORK, pairingId: 'migration-test' }).token;
+      const accessOld = await api(port, '/api/x402/access', { agentId: '1004', ownerWalletAddress: OLD_OWNER, network: NETWORK }, sessionFor(OLD_OWNER, '1004'));
       eq(accessOld.status, 402, 'old presenter gets 402');
       eq(accessOld.json.outcome.body.error, 'owner_mismatch', 'old presenter refused with owner_mismatch');
-      const accessNew = await api(port, '/api/x402/access', { agentId: '1004', ownerWalletAddress: NEW_OWNER, network: NETWORK });
+      const accessNew = await api(port, '/api/x402/access', { agentId: '1004', ownerWalletAddress: NEW_OWNER, network: NETWORK }, sessionFor(NEW_OWNER, '1004'));
       eq(accessNew.status, 200, 'new presenter reaches the gate and the resource is returned');
       eq(accessNew.json.ok, true, 'new presenter access ok');
       eq(accessNew.json.outcome.body.resource.body, 'PROTECTED-CONTENT', 'new presenter receives the protected resource');
@@ -644,10 +650,10 @@ test('05. real pairing server on a migrated scratch copy at an ephemeral port an
       // owner check and reaches the permission gate, which refuses
       // on the fixture permission's expiry (it expired before the
       // run by design) — not on the presenter.
-      const accessControl = await api(port, '/api/x402/access', { agentId: '1500', ownerWalletAddress: OLD_OWNER, network: NETWORK });
+      const accessControl = await api(port, '/api/x402/access', { agentId: '1500', ownerWalletAddress: OLD_OWNER, network: NETWORK }, sessionFor(OLD_OWNER, '1500'));
       eq(accessControl.status, 402, 'control agent owner gets 402 from its expired permission');
       eq(accessControl.json.outcome.body.error, 'permission_expired', 'control agent owner reaches the permission gate, not an owner refusal');
-      const accessControlWrong = await api(port, '/api/x402/access', { agentId: '1500', ownerWalletAddress: NEW_OWNER, network: NETWORK });
+      const accessControlWrong = await api(port, '/api/x402/access', { agentId: '1500', ownerWalletAddress: NEW_OWNER, network: NETWORK }, sessionFor(NEW_OWNER, '1500'));
       eq(accessControlWrong.status, 402, 'wrong presenter for the control agent gets 402');
       eq(accessControlWrong.json.outcome.body.error, 'owner_mismatch', 'wrong presenter for the control agent refused with owner_mismatch');
 

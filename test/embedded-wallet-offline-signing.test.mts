@@ -300,6 +300,22 @@ test('05. parentClient → context approval → manager boundary → verifier ac
       expectedOrigin: ORIGIN,
       sessionId: SESSION,
       now: () => NOW_MS,
+      // The parent submits the human decision with its verified owner
+      // approver identity; the frame only reveals token + hash on click.
+      submitDecision: async (intent) => {
+        const decided = await ctx.decideApproval({
+          approvalToken: intent.approvalToken,
+          requestHash: intent.requestHash,
+          decision: intent.decision,
+          origin: intent.origin,
+          approver: {
+            walletAddress: OWNER, agentId: 'agent-1', network: CAIP2,
+            pairingId: SESSION, sessionId: 'session-record-1',
+          },
+        });
+        if (!decided.ok) throw new Error(`decision refused: ${decided.reason}`);
+        return decided.response;
+      },
       postMessage: (message) => {
         const handled = ctx.handleRequest({
           origin: ORIGIN,
@@ -309,9 +325,19 @@ test('05. parentClient → context approval → manager boundary → verifier ac
           txJson: message.txJson,
         });
         if (!handled.ok) throw new Error(`context refused: ${handled.reason}`);
-        void ctx.decideApproval({ approvalToken: handled.approvalToken, decision: 'approve' }).then((decided) => {
-          if (!decided.ok) throw new Error(`decision refused: ${decided.reason}`);
-          clientRef!.handleMessage({ origin: ORIGIN, data: decided.response });
+        // Simulate the human click in the approval frame.
+        clientRef!.handleMessage({
+          origin: ORIGIN,
+          data: {
+            type: 'embedded-wallet/sign-transaction/decision',
+            requestId: message.requestId,
+            sessionId: message.sessionId,
+            nonce: message.nonce,
+            decision: 'approve',
+            approvalToken: handled.approvalToken,
+            requestHash: handled.requestHash,
+            origin: ORIGIN,
+          },
         });
       },
     });

@@ -12,11 +12,16 @@
  *      allow-list, session binding, single-use nonce, expiry, transaction
  *      validation in the same order as the local sender signer). A valid
  *      request becomes a pending approval and mints a single-use
- *      approval token. The token is returned to the CALLER (the
- *      same-origin approval page) — it is never sent to the parent
- *      window, so the parent cannot approve its own request.
+ *      approval token bound to a canonical hash of the exact request.
+ *      The token is returned to the CALLER (the same-origin approval
+ *      page) and is revealed to the parent only after the human clicks
+ *      a decision there, so the parent cannot approve its own request
+ *      before that click.
  *   2. `decideApproval` — consumes the token for an explicit user
- *      decision. `reject` ends the request with no signature.
+ *      decision presented with the request hash and a verified owner
+ *      approver (resolved server-side from a live session by the HTTP
+ *      layer; body claims never reach this context as identity).
+ *      `reject` ends the request with no signature.
  *      `approve` re-validates the transaction, recomputes the digest and
  *      total energy with the same SDK calls the local sender signer uses,
  *      and signs the digest through the injected signer port (the agent
@@ -40,6 +45,7 @@
  */
 
 import { AccountTransactionV1, Transaction } from '@concordium/web-sdk';
+import { createHash, timingSafeEqual } from 'node:crypto';
 import { randomHex } from './hdDerivation.js';
 import {
   validateSenderTransaction,
@@ -109,6 +115,13 @@ export interface EmbeddedWalletContextOptions {
   agentId?: string;
   /** Owner account of the wallet (for the policy decision — never the request body). */
   ownerWalletAddress?: string;
+  /**
+   * Pairing signer account for this context's pairing. The verified
+   * approver may be the wallet owner or this signer (the account whose
+   * ownership signature created the pairing); the two roles are kept
+   * distinct and neither is ever taken from a request body.
+   */
+  pairingSignerAddress?: string;
   /** Network the wallet lives on (for the policy decision). */
   network?: string;
   /** Digest signer (the manager boundary). */
@@ -147,14 +160,50 @@ export type HandleRequestResult =
       requestId: string;
       sessionId: string;
       nonce: string;
-      /** Single-use approval token. Same-origin page only — never post to the parent. */
+      /** Single-use approval token. Same-origin page only until the human decision click. */
       approvalToken: string;
+      /** Canonical hash binding action, requester, target, expiry, and nonce. */
+      requestHash: string;
+      /** Unix-milliseconds expiry of the pending request and its token. */
+      expiresAt: number;
       summary: SigningRequestSummary;
     }
   | { ok: false; reason: string };
 
+/** Verified approver identity, resolved from a live session server-side. */
+export interface ApprovalApprover {
+  walletAddress: string;
+  agentId: string;
+  network: string;
+  pairingId: string;
+  /** Public session id (never the session secret). */
+  sessionId: string;
+}
+
+/** Secret-free record of one consumed decision. */
+export interface ApprovalAuditRecord {
+  requestId: string;
+  requestHash: string;
+  action: 'wallet.sign';
+  decision: 'approve' | 'reject';
+  approved: boolean;
+  approverWalletAddress: string;
+  approverSessionId: string;
+  agentId: string;
+  network: string;
+  pairingId: string;
+  walletId: string;
+  sender: string;
+  recipient: string;
+  amountMicroCcd: string;
+  nonce: string;
+  origin: string;
+  expiresAt: number;
+  decidedAt: number;
+}
+
 export type DecideApprovalResult =
-  | { ok: true; response: EmbeddedWalletSignResponse }
+  | { ok: true; response: EmbeddedWalletSignResponse; approval: ApprovalAuditRecord }
   | { ok: false; reason: string };
 
 interface PendingRequest {
@@ -164,8 +213,33 @@ interface PendingRequest {
   origin: string;
   txJson: Record<string, unknown>;
   approvalToken: string;
+  requestHash: string;
   expiresAt: number;
   summary: SigningRequestSummary;
+  /** Claimed synchronously by the first decision; released only on a policy refusal. */
+  state: 'pending' | 'deciding';
+}
+
+function stableStringify(value: unknown): string {
+  if (value === null || typeof value !== 'object') return JSON.stringify(value) ?? 'null';
+  if (Array.isArray(value)) return `[${value.map(stableStringify).join(',')}]`;
+  const entries = Object.entries(value as Record<string, unknown>)
+    .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+    .map(([k, v]) => `${JSON.stringify(k)}:${stableStringify(v)}`);
+  return `{${entries.join(',')}}`;
+}
+
+function deepFreeze<T>(value: T): T {
+  if (value && typeof value === 'object') {
+    for (const child of Object.values(value as Record<string, unknown>)) deepFreeze(child);
+    Object.freeze(value);
+  }
+  return value;
+}
+
+function hashEquals(a: string, b: string): boolean {
+  if (!/^[0-9a-f]{64}$/i.test(a) || !/^[0-9a-f]{64}$/i.test(b)) return false;
+  return timingSafeEqual(Buffer.from(a, 'hex'), Buffer.from(b, 'hex'));
 }
 
 function isPlainObject(v: unknown): v is Record<string, unknown> {
@@ -245,10 +319,24 @@ export interface EmbeddedWalletContext {
     nonce: string;
     txJson: unknown;
   }): HandleRequestResult;
-  /** Consume an approval token with an explicit user decision. */
-  decideApproval(args: { approvalToken: string; decision: 'approve' | 'reject' }): Promise<DecideApprovalResult>;
+  /**
+   * Consume an approval token with an explicit user decision. The
+   * approver must be a verified session identity bound to this
+   * context's agent, network, and pairing, and the presented hash must
+   * equal the minted request hash; anything else fails closed without
+   * consuming the token.
+   */
+  decideApproval(args: {
+    approvalToken: string;
+    decision: 'approve' | 'reject';
+    requestHash: string;
+    approver: ApprovalApprover;
+    origin?: string;
+  }): Promise<DecideApprovalResult>;
   /** Pending (undecided, unexpired) request count. */
   pendingCount(): number;
+  /** Consumed-decision audit records, oldest first. Secret-free. */
+  auditTrail(): ApprovalAuditRecord[];
 }
 
 export function createEmbeddedWalletContext(opts: EmbeddedWalletContextOptions): EmbeddedWalletContext {
@@ -258,6 +346,7 @@ export function createEmbeddedWalletContext(opts: EmbeddedWalletContextOptions):
   const pending = new Map<string, PendingRequest>();
   const byToken = new Map<string, string>();
   const seenNonces = new Map<string, number>();
+  const audit: ApprovalAuditRecord[] = [];
 
   function prune(): void {
     const t = now();
@@ -323,11 +412,39 @@ export function createEmbeddedWalletContext(opts: EmbeddedWalletContextOptions):
     if (invalid !== null) {
       return { ok: false, reason: `invalid_transaction: ${invalid}` };
     }
-    const txJson = req.txJson as Record<string, unknown>;
+    // The pending request is immutable from minting: a deep copy is
+    // frozen so later mutation of the caller's object cannot change
+    // what the human approves or what gets signed.
+    const txJson = deepFreeze(
+      JSON.parse(JSON.stringify(req.txJson)) as Record<string, unknown>,
+    );
     const summary = txSummary(txJson);
     if (summary === null) {
       return { ok: false, reason: 'invalid_transaction: cannot summarize transaction' };
     }
+    const digestHex = computeDigest(txJson);
+    if (digestHex === null) {
+      return { ok: false, reason: 'invalid_transaction: cannot compute signing digest' };
+    }
+    const expiresAt = now() + requestTimeoutMs;
+    const requestHash = createHash('sha256').update(stableStringify({
+      action: 'wallet.sign',
+      agentId: opts.agentId ?? '',
+      amountMicroCcd: summary.amountMicroCcd,
+      digest: digestHex,
+      expiry: summary.expiry,
+      expiresAt,
+      network: opts.network ?? '',
+      nonce: req.nonce,
+      origin: req.origin,
+      ownerWalletAddress: opts.ownerWalletAddress ?? '',
+      pairingId: req.sessionId,
+      recipient: summary.recipient,
+      requestId: req.requestId,
+      sender: summary.sender,
+      sponsor: summary.sponsor,
+      walletId: opts.walletId,
+    })).digest('hex');
     const approvalToken = randomHex(32);
     const entry: PendingRequest = {
       requestId: req.requestId,
@@ -336,8 +453,10 @@ export function createEmbeddedWalletContext(opts: EmbeddedWalletContextOptions):
       origin: req.origin,
       txJson,
       approvalToken,
-      expiresAt: now() + requestTimeoutMs,
+      requestHash,
+      expiresAt,
       summary,
+      state: 'pending',
     };
     pending.set(req.requestId, entry);
     byToken.set(approvalToken, req.requestId);
@@ -348,13 +467,32 @@ export function createEmbeddedWalletContext(opts: EmbeddedWalletContextOptions):
       sessionId: req.sessionId,
       nonce: req.nonce,
       approvalToken,
+      requestHash,
+      expiresAt,
       summary,
     };
+  }
+
+  function approverMatches(approver: ApprovalApprover | undefined): boolean {
+    if (!approver) return false;
+    if (!opts.ownerWalletAddress || !opts.agentId || !opts.network) return false;
+    if (approver.agentId !== opts.agentId) return false;
+    if (approver.network !== opts.network) return false;
+    if (approver.pairingId !== opts.sessionId) return false;
+    // Requester and approver stay separated: the agent wallet account
+    // that will sign can never be its own approver.
+    if (approver.walletAddress === opts.expectedSender) return false;
+    return approver.walletAddress === opts.ownerWalletAddress
+      || (opts.pairingSignerAddress !== undefined
+        && approver.walletAddress === opts.pairingSignerAddress);
   }
 
   async function decideApproval(args: {
     approvalToken: string;
     decision: 'approve' | 'reject';
+    requestHash: string;
+    approver: ApprovalApprover;
+    origin?: string;
   }): Promise<DecideApprovalResult> {
     // Look the token up BEFORE pruning: an expired-but-still-present
     // request must report `signing_request_expired`, not "unknown token".
@@ -368,9 +506,32 @@ export function createEmbeddedWalletContext(opts: EmbeddedWalletContextOptions):
       prune();
       return { ok: false, reason: 'unknown_approval_token' };
     }
+    if (entry.state !== 'pending') {
+      return { ok: false, reason: 'approval_in_progress' };
+    }
+    // Identity, binding, and origin checks run before the claim and do
+    // not consume the token: a refused attempt leaves the legitimate
+    // approver able to decide the same request.
+    if (!approverMatches(args.approver)) {
+      return { ok: false, reason: 'approver_mismatch' };
+    }
+    if (typeof args.requestHash !== 'string' || !hashEquals(args.requestHash, entry.requestHash)) {
+      return { ok: false, reason: 'request_hash_mismatch' };
+    }
+    if (args.origin !== undefined && args.origin !== entry.origin) {
+      return { ok: false, reason: 'origin_mismatch' };
+    }
+    if (now() > entry.expiresAt) {
+      pending.delete(requestId);
+      byToken.delete(args.approvalToken);
+      return { ok: false, reason: 'signing_request_expired' };
+    }
+    // Atomic claim: synchronous, before any await, so a concurrent
+    // decision on the same token can never also sign. The claim is
+    // released only when the policy gate refuses, preserving the
+    // retry-after-policy-fix behaviour; every other outcome consumes.
+    entry.state = 'deciding';
     if (args.decision === 'approve') {
-      // Policy gate before the token is consumed: a refusal leaves the
-      // token live so the human can retry after the policy is fixed.
       const auth = await authorizeSigning({
         policy: opts.policy,
         request: {
@@ -384,6 +545,7 @@ export function createEmbeddedWalletContext(opts: EmbeddedWalletContextOptions):
         },
       });
       if (!auth.ok) {
+        entry.state = 'pending';
         if (auth.decisionId !== null && auth.error === 'policy_denied') {
           return { ok: false, reason: 'policy_denied' };
         }
@@ -392,19 +554,43 @@ export function createEmbeddedWalletContext(opts: EmbeddedWalletContextOptions):
       if (auth.decision.result === 'REQUIRE_APPROVAL') {
         // This path has no approval-token mechanism; a policy demanding
         // owner approval cannot be satisfied here, so it fails closed.
+        entry.state = 'pending';
         return { ok: false, reason: 'approval_required' };
       }
     }
-    // Single-use: consume the token before doing anything else.
+    // Single-use + expiry, decided together at consumption.
     pending.delete(requestId);
     byToken.delete(args.approvalToken);
     if (now() > entry.expiresAt) {
       return { ok: false, reason: 'signing_request_expired' };
     }
+    const record = (approved: boolean): ApprovalAuditRecord => ({
+      requestId: entry.requestId,
+      requestHash: entry.requestHash,
+      action: 'wallet.sign',
+      decision: args.decision,
+      approved,
+      approverWalletAddress: args.approver.walletAddress,
+      approverSessionId: args.approver.sessionId,
+      agentId: opts.agentId ?? '',
+      network: opts.network ?? '',
+      pairingId: entry.sessionId,
+      walletId: opts.walletId,
+      sender: entry.summary.sender,
+      recipient: entry.summary.recipient,
+      amountMicroCcd: entry.summary.amountMicroCcd,
+      nonce: entry.nonce,
+      origin: entry.origin,
+      expiresAt: entry.expiresAt,
+      decidedAt: now(),
+    });
     if (args.decision === 'reject') {
+      const approval = record(false);
+      audit.push(approval);
       return {
         ok: true,
         response: refuse(entry.requestId, entry.sessionId, entry.nonce, 'user_rejected'),
+        approval,
       };
     }
     // Re-validate at decision time: the transaction must still be valid.
@@ -414,23 +600,32 @@ export function createEmbeddedWalletContext(opts: EmbeddedWalletContextOptions):
       now,
     });
     if (invalid !== null) {
+      const approval = record(false);
+      audit.push(approval);
       return {
         ok: true,
         response: refuse(entry.requestId, entry.sessionId, entry.nonce, `invalid_transaction: ${invalid}`),
+        approval,
       };
     }
     const digestHex = computeDigest(entry.txJson);
     const energy = computeEnergy(entry.txJson);
     if (digestHex === null || energy === null) {
+      const approval = record(false);
+      audit.push(approval);
       return {
         ok: true,
         response: refuse(entry.requestId, entry.sessionId, entry.nonce, 'invalid_transaction: cannot compute signing digest'),
+        approval,
       };
     }
     if (energy <= 0n || energy > maxTotalEnergy) {
+      const approval = record(false);
+      audit.push(approval);
       return {
         ok: true,
         response: refuse(entry.requestId, entry.sessionId, entry.nonce, 'invalid_transaction: recomputed energy out of range'),
+        approval,
       };
     }
     // Sign the digest through the manager boundary (binding, permission,
@@ -455,21 +650,29 @@ export function createEmbeddedWalletContext(opts: EmbeddedWalletContextOptions):
         ...(reservationId ? { reservationId } : {}),
       });
     } catch (e) {
+      const approval = record(false);
+      audit.push(approval);
       return {
         ok: true,
         response: refuse(entry.requestId, entry.sessionId, entry.nonce, `signing_failed: ${(e as Error)?.message ?? e}`),
+        approval,
       };
     }
     if (!signed.ok) {
+      const approval = record(false);
+      audit.push(approval);
       return {
         ok: true,
         response: refuse(entry.requestId, entry.sessionId, entry.nonce, signed.reason),
+        approval,
       };
     }
     const signedTransaction: Record<string, unknown> = {
       ...entry.txJson,
       signatures: { sender: signed.signature, sponsor: {} },
     };
+    const approval = record(true);
+    audit.push(approval);
     return {
       ok: true,
       response: {
@@ -482,6 +685,7 @@ export function createEmbeddedWalletContext(opts: EmbeddedWalletContextOptions):
         digest: digestHex,
         energy: Number(energy),
       },
+      approval,
     };
   }
 
@@ -492,6 +696,7 @@ export function createEmbeddedWalletContext(opts: EmbeddedWalletContextOptions):
       prune();
       return pending.size;
     },
+    auditTrail: () => audit.map((r) => ({ ...r })),
   };
 }
 

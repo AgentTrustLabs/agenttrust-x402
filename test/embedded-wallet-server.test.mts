@@ -148,7 +148,7 @@ async function api(port: number, path: string, body?: unknown, extraHeaders?: Re
 
 function makeVaultSession() {
   const sessions = new SessionManager();
-  const { token } = sessions.createSession({ walletAddress: OWNER, agentId: '1004', network: CAIP2, pairingId: 'vault-test' });
+  const { token } = sessions.createSession({ walletAddress: OWNER, agentId: 'agent-1', network: CAIP2, pairingId: SESSION });
   return { sessions, token, vaultAuth: { authorization: `Bearer ${token}` } };
 }
 
@@ -206,15 +206,19 @@ async function buildServer() {
   });
   const session = new WalletSession();
   const store = new PairingStore({ now: () => NOW_MS });
+  const sessions = new SessionManager();
+  const owner = sessions.createSession({ walletAddress: OWNER, agentId: 'agent-1', network: CAIP2, pairingId: SESSION });
+  const ownerAuth = { authorization: `Bearer ${owner.token}` };
   const h = await startServer({
     store,
     session,
+    sessions,
     config: { network: CAIP2, defaultAgentId: '1004' },
     getAccountInfo: async () => null,
     verifyAgentIdentity: async () => ({ trusted: true, verdict: 'TRUSTED' }),
     agentWallet: { context: ctx },
   });
-  return { h, mgr, wallet, signingPublicKeyHex, policy };
+  return { h, mgr, wallet, signingPublicKeyHex, policy, ownerAuth };
 }
 
 // Test-only seed (BIP39 test-vector bytes) and vault builder: same wallet
@@ -300,7 +304,7 @@ async function buildVaultServer(extraDeps: Record<string, unknown> = {}) {
 }
 
 test('01. request → approve → signed transaction, verified against the wallet key', async () => {
-  const { h, mgr, wallet, signingPublicKeyHex, policy } = await buildServer();
+  const { h, mgr, wallet, signingPublicKeyHex, policy, ownerAuth } = await buildServer();
   policy.scriptAllow();
   try {
     const req = await api(h.port, '/api/agent-wallet/request', {
@@ -314,8 +318,8 @@ test('01. request → approve → signed transaction, verified against the walle
     eq(req.json.summary.feeEstimateSource, 'unavailable', 'fee source unavailable');
     ok(typeof req.json.approvalToken === 'string', 'token minted');
     const dec = await api(h.port, '/api/agent-wallet/decision', {
-      approvalToken: req.json.approvalToken, decision: 'approve',
-    });
+      approvalToken: req.json.approvalToken, requestHash: req.json.requestHash, decision: 'approve',
+    }, ownerAuth);
     eq(dec.status, 200, 'decision status');
     eq(dec.json.ok, true, 'decision ok');
     eq(dec.json.response.approved, true, 'approved');
@@ -339,22 +343,22 @@ test('01. request → approve → signed transaction, verified against the walle
 });
 
 test('02. rejection signs nothing; the token cannot be reused', async () => {
-  const { h, mgr, wallet } = await buildServer();
+  const { h, mgr, wallet, ownerAuth } = await buildServer();
   try {
     const req = await api(h.port, '/api/agent-wallet/request', {
       origin: ORIGIN, requestId: 'req-1', sessionId: SESSION, nonce: 'nonce-1', txJson: validTx(),
     });
     eq(req.status, 200, 'request ok');
     const dec = await api(h.port, '/api/agent-wallet/decision', {
-      approvalToken: req.json.approvalToken, decision: 'reject',
-    });
+      approvalToken: req.json.approvalToken, requestHash: req.json.requestHash, decision: 'reject',
+    }, ownerAuth);
     eq(dec.status, 200, 'decision status');
     eq(dec.json.response.approved, false, 'rejected');
     eq(dec.json.response.reason, 'user_rejected', 'reason');
     eq(mgr.events(wallet.walletId).filter((e) => e.event === 'wallet_signed').length, 0, 'nothing signed');
     const replay = await api(h.port, '/api/agent-wallet/decision', {
-      approvalToken: req.json.approvalToken, decision: 'approve',
-    });
+      approvalToken: req.json.approvalToken, requestHash: req.json.requestHash, decision: 'approve',
+    }, ownerAuth);
     eq(replay.status, 422, 'replayed token refused');
     eq(replay.json.error, 'unknown_approval_token', 'reason');
   } finally {
@@ -391,9 +395,12 @@ test('03. wrong origin, wrong session, and replayed nonce are refused', async ()
 test('04. routes fail closed when no signing context is wired', async () => {
   const session = new WalletSession();
   const store = new PairingStore({ now: () => NOW_MS });
+  const sessions = new SessionManager();
+  const owner = sessions.createSession({ walletAddress: OWNER, agentId: 'agent-1', network: CAIP2, pairingId: SESSION });
   const h = await startServer({
     store,
     session,
+    sessions,
     config: { network: CAIP2, defaultAgentId: '1004' },
     getAccountInfo: async () => null,
     verifyAgentIdentity: async () => ({ trusted: true, verdict: 'TRUSTED' }),
@@ -405,8 +412,8 @@ test('04. routes fail closed when no signing context is wired', async () => {
     eq(req.status, 503, 'request fails closed');
     eq(req.json.error, 'agent_wallet_unavailable', 'reason');
     const dec = await api(h.port, '/api/agent-wallet/decision', {
-      approvalToken: '00'.repeat(32), decision: 'approve',
-    });
+      approvalToken: '00'.repeat(32), requestHash: '00'.repeat(32), decision: 'approve',
+    }, { authorization: `Bearer ${owner.token}` });
     eq(dec.status, 503, 'decision fails closed');
   } finally {
     await h.close();
@@ -626,8 +633,8 @@ test('10. vault-backed signing: unlock signs, lock refuses, unlock restores', as
     });
     eq(req.status, 200, 'request ok');
     const dec = await api(h.port, '/api/agent-wallet/decision', {
-      approvalToken: req.json.approvalToken, decision: 'approve',
-    });
+      approvalToken: req.json.approvalToken, requestHash: req.json.requestHash, decision: 'approve',
+    }, vaultAuth);
     eq(dec.json.response.approved, true, 'approved while unlocked');
     const tx = dec.json.response.signedTransaction as Record<string, unknown>;
     const signable = Transaction.signableFromJSON(tx as never);
@@ -662,8 +669,8 @@ test('10. vault-backed signing: unlock signs, lock refuses, unlock restores', as
     });
     eq(req2.status, 200, 'request still mints while locked');
     const dec2 = await api(h.port, '/api/agent-wallet/decision', {
-      approvalToken: req2.json.approvalToken, decision: 'approve',
-    });
+      approvalToken: req2.json.approvalToken, requestHash: req2.json.requestHash, decision: 'approve',
+    }, vaultAuth);
     eq(dec2.status, 200, 'decision answers');
     eq(dec2.json.response.approved, false, 'not approved while locked');
     eq(dec2.json.response.reason, 'vault_locked', 'decision reason');
@@ -679,8 +686,8 @@ test('10. vault-backed signing: unlock signs, lock refuses, unlock restores', as
       origin: ORIGIN, requestId: 'req-3', sessionId: SESSION, nonce: 'nonce-3', txJson: validTx(),
     });
     const dec3 = await api(h.port, '/api/agent-wallet/decision', {
-      approvalToken: req3.json.approvalToken, decision: 'approve',
-    });
+      approvalToken: req3.json.approvalToken, requestHash: req3.json.requestHash, decision: 'approve',
+    }, vaultAuth);
     eq(dec3.json.response.approved, true, 'approved again after unlock');
   } finally {
     await h.close();
@@ -697,16 +704,17 @@ test('11. an approval token minted before the lock cannot sign after it', async 
     });
     eq(req.status, 200, 'request ok');
     const token = req.json.approvalToken as string;
+    const requestHash = req.json.requestHash as string;
     ok(typeof token === 'string' && token.length > 0, 'token minted while unlocked');
     const locked = await api(h.port, '/api/vault/lock', {}, vaultAuth);
     eq(locked.json.locked, true, 'locked');
-    const dec = await api(h.port, '/api/agent-wallet/decision', { approvalToken: token, decision: 'approve' });
+    const dec = await api(h.port, '/api/agent-wallet/decision', { approvalToken: token, requestHash, decision: 'approve' }, vaultAuth);
     eq(dec.status, 200, 'decision answers');
     eq(dec.json.response.approved, false, 'old token cannot sign after lock');
     eq(dec.json.response.reason, 'vault_locked', 'reason');
     eq(mgr.events(wallet.walletId).filter((e) => e.event === 'wallet_signed').length, 0, 'nothing signed');
     // The token was consumed by the attempt: replay is unknown, not a second signing.
-    const replay = await api(h.port, '/api/agent-wallet/decision', { approvalToken: token, decision: 'approve' });
+    const replay = await api(h.port, '/api/agent-wallet/decision', { approvalToken: token, requestHash, decision: 'approve' }, vaultAuth);
     eq(replay.status, 422, 'replayed token refused');
     eq(replay.json.error, 'unknown_approval_token', 'reason');
     const status = await api(h.port, '/api/vault/status');
@@ -867,21 +875,22 @@ test('15. wallet serialisation carries the six-stage lifecycle from record + vau
 });
 
 test('16. policy DENY refuses the decision before signing and the token survives', async () => {
-  const { h, policy } = await buildServer();
+  const { h, policy, ownerAuth } = await buildServer();
   try {
     const req = await api(h.port, '/api/agent-wallet/request', {
       origin: ORIGIN, requestId: 'req-1', sessionId: SESSION, nonce: 'nonce-1', txJson: validTx(),
     });
     eq(req.status, 200, 'request minted');
     const token = req.json.approvalToken as string;
+    const requestHash = req.json.requestHash as string;
     policy.scriptDeny('policy_not_found');
-    const denied = await api(h.port, '/api/agent-wallet/decision', { approvalToken: token, decision: 'approve' });
+    const denied = await api(h.port, '/api/agent-wallet/decision', { approvalToken: token, requestHash, decision: 'approve' }, ownerAuth);
     eq(denied.status, 403, 'denied: ' + JSON.stringify(denied.json));
     eq(denied.json.error, 'policy_denied', 'policy_denied');
     eq(policy.decideCalls.length, 1, 'decide called once');
     // The token stays live: after the policy is fixed, the same token signs.
     policy.scriptAllow();
-    const approved = await api(h.port, '/api/agent-wallet/decision', { approvalToken: token, decision: 'approve' });
+    const approved = await api(h.port, '/api/agent-wallet/decision', { approvalToken: token, requestHash, decision: 'approve' }, ownerAuth);
     eq(approved.status, 200, 'retry after policy fix signs: ' + JSON.stringify(approved.json));
   } finally { await h.close(); }
 });
