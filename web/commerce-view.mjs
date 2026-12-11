@@ -6,12 +6,17 @@
  * is a PLAN (unsigned): it shows blockers, never a "sent" state.
  */
 
-export function receiptRow(r: {
-  taskId: string; skillId: string; providerAgentId: string; callerAgentId: string;
-  paymentStatus: string; settled: boolean; chainVerified: boolean;
-  txHash: string | null; amountMicroCcd: string | null; payTo: string | null;
-  sender: string | null; network: string | null; taskState: string;
-}): string {
+/**
+ * @param {{
+ *   taskId: string, skillId: string, providerAgentId: string,
+ *   callerAgentId: string, paymentStatus: string, settled: boolean,
+ *   chainVerified: boolean, txHash: string | null,
+ *   amountMicroCcd: string | null, payTo: string | null,
+ *   sender: string | null, network: string | null, taskState: string,
+ * }} r
+ * @returns {string}
+ */
+export function receiptRow(r) {
   const state = r.settled
     ? '<span class="badge badge-ok">SETTLED · CHAIN VERIFIED</span>'
     : r.chainVerified
@@ -34,11 +39,19 @@ export function receiptRow(r: {
   </tr>`;
 }
 
-export function preflightPanel(plan: {
-  verdict: string; blockers: string[]; notes: string[];
-  amountMicroCcd: string; estimatedFeeMicroCcd: string; totalDebitMicroCcd: string;
-  balanceAfterMicroCcd: string | null; sender: string | null; recipient: string;
-} | null, extra: { unsigned: boolean; signed: boolean; broadcast: boolean; settled: boolean } | null): string {
+/**
+ * @param {{
+ *   verdict: string, blockers: string[], notes: string[],
+ *   amountMicroCcd: string, estimatedFeeMicroCcd: string,
+ *   totalDebitMicroCcd: string, balanceAfterMicroCcd: string | null,
+ *   sender: string | null, recipient: string,
+ * } | null} plan
+ * @param {{
+ *   unsigned: boolean, signed: boolean, broadcast: boolean, settled: boolean,
+ * } | null} extra
+ * @returns {string}
+ */
+export function preflightPanel(plan, extra) {
   if (!plan) return '<p style="color:var(--text-secondary)">No preflight yet.</p>';
   const badge = plan.verdict === 'READY'
     ? '<span class="badge badge-ok">READY</span>'
@@ -60,10 +73,12 @@ export function preflightPanel(plan: {
     </div>${gate}${blockers}${notes}`;
 }
 
-function shorten(v: string): string {
+/** @param {string} v @returns {string} */
+function shorten(v) {
   return v.length > 18 ? `${v.slice(0, 8)}…${v.slice(-6)}` : v;
 }
 
-function escapeHtml(v: string): string {
+/** @param {string} v @returns {string} */
+function escapeHtml(v) {
   return v.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 }
