@@ -153,7 +153,7 @@ import { classifyCompatibility } from '../src/payments/facilitator.js';
 import { createAgentWalletContextRegistry } from '../src/pairing/agentWalletContextRegistry.js';
 import { createCheckoutService } from '../src/pairing/checkout.js';
 import { buildPaymentRequirements, buildPaymentRequired, preflightPaymentPayload } from '../src/payments/x402.js';
-import { createX402Provider } from '../src/x402/provider.js';
+import { createX402Provider, ReplayStore } from '../src/x402/provider.js';
 import type { ChainVerifier } from '../src/x402/provider.js';
 import { ConcordiumChainVerifier } from '../src/x402/concordiumChainVerifier.js';
 import { AgentWalletX402Client } from '../src/pairing/walletX402Client.js';
@@ -500,7 +500,13 @@ async function main(): Promise<void> {
       facilitator,
       chain: x402Chain,
     },
-    { preflight: preflightPaymentPayload, buildRequired: buildPaymentRequired },
+    {
+      preflight: preflightPaymentPayload,
+      buildRequired: buildPaymentRequired,
+      // Consumed-payment claims are durable beside the state database,
+      // so a restart cannot forget a redeemed payment.
+      replayStore: new ReplayStore(join(dirname(stateDbPath), 'x402-replay.db')),
+    },
   );
   const { WorkflowEngine } = await import('../src/pairing/workflowEngine.js');
   const workflowBackend = new SqliteWorkflowBackend(stateDbPath);
