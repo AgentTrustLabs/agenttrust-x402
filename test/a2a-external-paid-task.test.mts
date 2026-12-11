@@ -977,6 +977,32 @@ test('17. route answers 429 on the eleventh admitted request in a window', async
   } finally { await s.close(); }
 });
 
+test('18. route refuses a session bound to another agent than the paying agent', async () => {
+  const sessions = new SessionManager();
+  const otherToken = sessions.createSession({ walletAddress: OWNER, agentId: '1500', network: CAIP2, pairingId: 'p-other' }).token;
+  const ownToken = sessions.createSession({ walletAddress: OWNER, agentId: '1004', network: CAIP2, pairingId: 'p-own' }).token;
+  let runs = 0;
+  const stubRunner = { run: async () => { runs++; return { ok: true, paid: false, paymentStatus: 'settlement_unavailable', reason: 'settlement_unavailable: test', receipts: [] }; } };
+  const s = await startServer({
+    store: null as never,
+    session: new WalletSession(),
+    sessions,
+    config: { network: CAIP2, defaultAgentId: '1004', genesisHash: GENESIS },
+    getAccountInfo: async () => null,
+    verifyAgentIdentity: async () => ({ ok: false, reason: 'unused' }) as never,
+    externalPaidTask: stubRunner,
+  } as Parameters<typeof createPairingHandler>[0]);
+  try {
+    const foreign = await post(s.port, '/api/a2a/external/pay', { tokenId: 1804, text: 'buy milk' }, undefined, otherToken);
+    eq(foreign.status, 403, 'foreign-agent session refused');
+    eq(foreign.body.error, 'agent_mismatch', 'names the mismatch');
+    eq(runs, 0, 'runner never called for a foreign-agent session');
+    const own = await post(s.port, '/api/a2a/external/pay', { tokenId: 1804, text: 'buy milk' }, undefined, ownToken);
+    eq(own.status, 200, 'paying-agent session admitted');
+    eq(runs, 1, 'runner called once for the paying agent');
+  } finally { await s.close(); }
+});
+
 let failed = 0;
 let n = 0;
 for (const [name, fn] of tests) {

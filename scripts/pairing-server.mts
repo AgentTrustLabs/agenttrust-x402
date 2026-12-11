@@ -145,7 +145,7 @@ import { WalletSkills } from '../src/pairing/walletSkills.js';
 import { createWalletPaymentExecutor } from '../src/pairing/walletPaymentPipeline.js';
 import { mockFacilitator, structuralPayload } from '../src/commerce/simulation.js';
 import { agentWalletsPort, createAgentPaymentPayloadFactory, createGrpcNonceProvider } from '../src/x402/agentSenderSigning.js';
-import { createPairingFacilitator } from '../src/pairing/facilitatorWiring.js';
+import { createPairingFacilitator, createFacilitatorModeProbe } from '../src/pairing/facilitatorWiring.js';
 import { verifySettleTokenAccepted } from '../src/x402/settleToken.js';
 import { createExternalPaidTaskRunner } from '../src/a2a/externalPayment.js';
 import { createAgentTrustPaymentExecutor } from '../src/a2a/payment.js';
@@ -670,16 +670,11 @@ async function main(): Promise<void> {
     },
     postExternalMessage: (endpoint, payloadText) => postJsonPinned(endpoint, payloadText, {}),
     payment: externalPaymentExecutor,
-    probeFacilitatorMode: async () => {
-      // The facilitator here is unconditionally the in-process mock,
-      // so the mode is always mock and the flow stops before signing.
-      return {
-        mode: 'mock' as const,
-        canSign: false,
-        settleAuthConfigured: false,
-        reason: 'in-process mock facilitator — it never settles a real transaction',
-      };
-    },
+    // The probe reflects the facilitator selected above: the explicit
+    // mock stops the flow before signing, a configured HTTP facilitator
+    // is probed at its own /healthz, and an unestablished mode fails
+    // closed as unknown.
+    probeFacilitatorMode: createFacilitatorModeProbe(facilitatorSelection),
     resolveFeePayer: async () => {
       try {
         const supported = await facilitator.getSupported();

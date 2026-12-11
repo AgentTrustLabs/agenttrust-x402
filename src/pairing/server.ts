@@ -1124,6 +1124,14 @@ function createApiHandler(deps: PairingServerDeps) {
       }
       const session = requireBearerSession(req, res);
       if (!session) return;
+      // The runner pays from the configured default agent's Agent
+      // Wallet, so only a session bound to that agent may trigger it.
+      // A live session for another agent is refused before any
+      // external contact or signing.
+      if (session.agentId !== config.defaultAgentId) {
+        json(res, 403, { ok: false, error: 'agent_mismatch' });
+        return;
+      }
       if (externalRequestLimiter.isLimited(`external-pay:${session.id}`)) {
         json(res, 429, { ok: false, error: 'rate_limited' });
         return;

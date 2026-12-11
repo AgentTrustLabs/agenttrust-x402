@@ -178,6 +178,33 @@ test('08. a facilitator that rejects the token fails the payment, not silently s
   }
 });
 
+test('09. the mode probe reflects the configured facilitator', async () => {
+  const { createFacilitatorModeProbe } = await import('../src/pairing/facilitatorWiring.js') as Record<string, any>;
+  eq(typeof createFacilitatorModeProbe, 'function', 'probe factory exists');
+
+  const mockProbe = createFacilitatorModeProbe({ kind: 'mock' });
+  eq((await mockProbe()).mode, 'mock', 'explicit mock selection probes as mock');
+
+  const seen: string[] = [];
+  const realFetch = async (url: string) => {
+    seen.push(String(url));
+    return { status: 200, json: async () => ({ mode: 'real', canSign: true, settleAuthConfigured: true }) };
+  };
+  const realProbe = createFacilitatorModeProbe({ kind: 'http', url: 'http://127.0.0.1:8788' }, realFetch);
+  const real = await realProbe();
+  eq(real.mode, 'real', 'configured HTTP facilitator is not reported as mock');
+  eq(real.canSign, true, 'health fields carried');
+  eq(seen[0], 'http://127.0.0.1:8788/healthz', 'probe reads the configured facilitator health endpoint');
+
+  const mockHealth = async () => ({ status: 200, json: async () => ({ mode: 'mock', canSign: false, settleAuthConfigured: false }) });
+  const mockHttpProbe = createFacilitatorModeProbe({ kind: 'http', url: 'http://127.0.0.1:8788' }, mockHealth);
+  eq((await mockHttpProbe()).mode, 'mock', 'an HTTP facilitator reporting mock stays mock');
+
+  const downFetch = async () => { throw new Error('connection refused'); };
+  const downProbe = createFacilitatorModeProbe({ kind: 'http', url: 'http://127.0.0.1:8788' }, downFetch);
+  eq((await downProbe()).mode, 'unknown', 'unreachable facilitator probes as unknown, never as real or mock');
+});
+
 let failed = 0;
 for (const [name, fn] of tests) {
   try {

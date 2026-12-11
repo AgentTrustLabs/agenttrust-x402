@@ -37,6 +37,7 @@ import type { ConsumerFacilitator } from '../payments/x402.js';
 import { mockFacilitator } from '../commerce/simulation.js';
 import { resolveFacilitatorConfig } from '../x402/facilitatorConfig.js';
 import { resolveSettleToken } from '../x402/settleToken.js';
+import { probeFacilitatorHealth, type FacilitatorModeInfo } from '../a2a/externalPayment.js';
 
 export type PairingFacilitatorSelection = { kind: 'http'; url: string } | { kind: 'mock' };
 
@@ -105,4 +106,30 @@ export function createPairingFacilitator(env: NodeJS.ProcessEnv): {
         })
       : mockFacilitator('ok');
   return { facilitator, selection, settleToken };
+}
+
+/**
+ * Mode probe for the external paid-task flow, bound to the facilitator
+ * this process actually settles through. The explicit mock selection
+ * probes as mock without any network contact. An HTTP selection probes
+ * that facilitator's own `/healthz`: a real facilitator is reported as
+ * real, one reporting mock stays mock, and an unreachable or
+ * unrecognisable answer is `unknown` — the caller fails closed on
+ * anything that is not `real`, so a misconfigured facilitator surfaces
+ * as itself instead of being masked as a mock.
+ */
+export function createFacilitatorModeProbe(
+  selection: PairingFacilitatorSelection,
+  fetchImpl: typeof fetch = fetch,
+): () => Promise<FacilitatorModeInfo> {
+  if (selection.kind === 'mock') {
+    return async () => ({
+      mode: 'mock',
+      canSign: false,
+      settleAuthConfigured: false,
+      reason: 'explicit in-process mock facilitator — it never settles a real transaction',
+    });
+  }
+  const url = selection.url;
+  return () => probeFacilitatorHealth(url, fetchImpl);
 }
