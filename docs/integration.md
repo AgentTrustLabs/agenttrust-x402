@@ -175,9 +175,9 @@ the node genesis before serving. This process never signs and holds no keys.
 
 ### Verification status
 
-- Provider gate: 21 tests (`test/http-x402-provider.test.mts`, mocks only)
+- Provider gate: `test/http-x402-provider.test.mts` (mocks only)
   + read-only validation against live Testnet (`scripts/verify-testnet-chain.mts`).
-- HTTP loop: 19 tests (`test/http-x402-resource-server.test.mts`, real HTTP on
+- HTTP loop: `test/http-x402-resource-server.test.mts` (real HTTP on
   loopback, fake facilitator + fake chain): unpaid 402, valid 200 + settlement
   headers, malformed header, invalid verify, expired, replay 409, settle
   throw → 503, settle without hash → 402, pending → 402, chain mismatch →
@@ -225,7 +225,7 @@ the node genesis before serving. This process never signs and holds no keys.
 
 ### Wire conversion
 
-- SDK V1 wire shape → x402 V2 wire shape (`src/payments/wireConverter.ts`).
+- SDK V1 wire shape → x402 V2 wire shape (`services/facilitator/src/wireConverter.ts`).
 - Transaction type: numeric enum.
 - `receiveName` / `maxContractExecutionEnergy`: `{ value }` objects.
 - Schema: `{ type: 'module', value: <base64 module schema> }`.
@@ -245,7 +245,7 @@ verification. The evidence-backed finalized settlement total is one payment of
 total. The provider gate was validated read-only against live Testnet
 (`scripts/verify-testnet-chain.mts`); the HTTP transport + client were
 verified locally against fake facilitator + fake chain
-(`test/http-x402-resource-server.test.mts`, 19/19).
+(`test/http-x402-resource-server.test.mts`).
 
 Staging verification (loopback only): S1 app load PASS (6/6, zero page errors),
 S2 agents page Partial (owner-gated; without an owner session it honestly

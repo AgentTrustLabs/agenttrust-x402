@@ -1,17 +1,32 @@
 # Recovery Execution — Testnet Acceptance
 
-Status: **procedure only — no broadcast has been performed**. This document
-specifies how to verify the chain-backed recovery execution layer
-(`src/pairing/recoveryExecution.ts`, PR #29) against a live Concordium
-Testnet node. Every step below requires its own explicit operator
-authorization naming exactly one invocation; a broadcast attempted here
-without that authorization is out of scope. Nothing in this procedure
-touches Mainnet, a production wallet, a production database, or any
-deployed service.
+Status: **procedure only — no broadcast has been performed, and acceptance
+remains pending**: no dedicated acceptance account is available yet. This
+document specifies how to verify the chain-backed recovery execution layer
+(`src/pairing/recoveryExecution.ts`) against a live Concordium Testnet node.
+Every step below requires its own explicit operator authorization naming
+exactly one invocation; a broadcast attempted here without that authorization
+is out of scope. Nothing in this procedure touches Mainnet, a production
+wallet, a production database, or any deployed service.
+
+**Recovery limitation (read first).** The selected model is threshold 1 with
+two credentials (agent index 0, owner recovery index 1), and its guarantee
+is `race_based_best_effort` — never guaranteed owner recovery. Concordium
+accounts have a single account-wide credential threshold with no
+per-credential privilege, so at threshold 1 a compromised agent key can
+authorize a Transfer or an UpdateCredentials transaction alone, including
+removing the recovery credential or draining the balance, before the owner
+contains the account. The off-chain pause stops AgentTrust-mediated signing;
+it does not lock the key out on chain. Acceptance below therefore proves the
+containment mechanics when the owner wins the race — it must never be
+presented as proof that recovery always succeeds. Keeping agent wallet
+balances small, detecting compromise quickly, pausing off-chain immediately,
+and executing owner-authorized recovery as fast as possible are part of the
+model, not optional extras.
 
 ## What is being accepted
 
-The execution layer connects the recovery state machine (PR #27) to real
+The execution layer connects the recovery state machine to real
 Concordium operations. It is accepted when, on Testnet, each of these
 holds by an independent chain read — not by the executor's own report:
 
@@ -29,9 +44,12 @@ holds by an independent chain read — not by the executor's own report:
    from the chain before any fresh transaction is built, and an identical
    resubmission does not create a duplicate.
 
-Mock results (`test/recovery-execution.test.mts`, 53/53) prove the logic
+Mock results (`test/recovery-execution.test.mts`) prove the logic
 against a deterministic fake node. They are **not** chain-acceptance
-evidence and must never be presented as such.
+evidence and must never be presented as such. A passing acceptance run also
+does not remove the race-based limitation above: drain and containment are
+accepted only as best-effort containment executed before a compromised key
+removes the recovery credential or drains first.
 
 ## 1. Prerequisites
 
@@ -50,7 +68,7 @@ evidence and must never be presented as such.
 - The owner-controlled safe address that receives the drain.
 - Access to a Testnet node (gRPC) and to CCDExplorer Testnet for
   independent confirmation of every hash.
-- The worktree at the PR #29 head, with dependencies installed.
+- A checkout of the current main build, with dependencies installed.
 
 ## 2. Procedure
 
@@ -193,7 +211,9 @@ executor mis-reports it.
 
 ## 7. What was NOT done
 
-- No Testnet broadcast was performed by PR #29. No transaction hash in
-  this repo is a live acceptance hash.
+- No Testnet broadcast has been performed for this acceptance. No
+  transaction hash in this repo is a live acceptance hash, and acceptance
+  stays pending until a dedicated acceptance account is provisioned and each
+  step is separately authorized.
 - No production deployment, restart, wallet mutation, or credential change.
 - No Mainnet anything.

@@ -26,11 +26,22 @@ takes one argument (a file descriptor number), calls
 - no file I/O besides stdout/stderr,
 - no `exec`, no dynamic allocation, no secret handling.
 
-The facilitator and the Authorization Owner execute it via
-`execFileSync(bin, ['0'], …)` to verify the UID of the peer on the
-signing-service / Owner Unix socket. That UID check is a load-bearing
-security gate: it is what stops the facilitator from impersonating the
-Owner and vice versa.
+Every trust-boundary caller executes it via `execFileSync(bin, ['0'], …)`
+to verify the UID of the peer on a Unix socket:
+
+- the Authorization Owner (`scripts/authz-owner.mts`), checking the
+  facilitator peer on the Owner socket;
+- the sponsor signing service (`services/facilitator/src/signingService.ts`),
+  checking the facilitator peer on the signing socket;
+- the Owner consume client (`services/facilitator/src/ownerAuthorization.ts`),
+  checking the Owner peer client-side on the connected Owner socket;
+- the agent signing service (`src/pairing/agentSigningService.ts`), checking
+  the runtime peer on the agent-signing socket.
+
+That UID check is a load-bearing security gate: it is what stops the
+facilitator from impersonating the Owner or the signing service, and vice
+versa. A test-only crash harness (`scripts/sqlite-crash-owner.mts`) invokes
+the same helper the same way.
 
 ## What it does NOT do
 
@@ -50,7 +61,11 @@ deliberate, accepted trade-off, not an accident:
    toolchain (`cc`/`gcc`/`clang` in `/usr/bin`, `/bin`,
    `/usr/local/bin`, `/opt/homebrew/bin`). An arbitrary `$CC` from the
    install environment is refused — see the trust-decision comment at
-   the top of that script.
+   the top of that script. The build also pins `PATH` to the system
+   directories, unsets compiler- and loader-relevant environment variables
+   before any lookup, and resolves every helper it calls to an absolute
+   path, so the install environment cannot redirect the build through a
+   planted helper or header either.
 2. The alternative — shipping a prebuilt binary — was rejected: a
    committed binary cannot be audited by reading the repo, is tied to
    one architecture, and would itself be a supply-chain artifact.
