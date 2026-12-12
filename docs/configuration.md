@@ -1,6 +1,10 @@
 # AgentTrust x402 — Configuration
 
 This document covers configuration and environment variables for AgentTrust.
+The system is Concordium Testnet only; production deployment has not been
+authorized. Defaults below are read from the loaders and launchers named in
+each section — where a variable is required, startup refuses without it
+rather than substituting a silent default.
 
 ## Environment variables
 
@@ -11,12 +15,19 @@ This document covers configuration and environment variables for AgentTrust.
 | `AGENTTRUST_REGISTRY_MCP` | `https://agent-registry-mcp.concordium.com` | Base URL of the Concordium Agent Registry MCP service. |
 | `AGENTTRUST_AUDIT_ROOT` | `/tmp/agenttrust-audit` | Directory for the hash-chained audit trail. Shared by all runs on the host. |
 | `AGENTTRUST_ALLOW_PRIVATE_CARD_HOSTS` | unset | Set to `1` to allow agent card fetches from loopback/cloud-metadata hosts (testing only). |
+| `AGENTTRUST_DISCOVERY_DB` | unset | SQLite file for the discovery registry read by the discovery tools. When unset, `/home/hatch/agenttrust-state/discovery.db` is used only if its directory already exists; otherwise the registry is unconfigured and the discovery tools answer `STORE_UNAVAILABLE` instead of serving an empty registry. |
 
 ### Registration CLI (`src/cli/index.ts`)
 
 | Variable | Default | Description |
 |---|---|---|
 | `AGENTTRUST_OWNER` | (required) | Base58 owner account address for registration. |
+
+### Discovery CLI (`src/cli/discovery.ts`)
+
+| Variable | Default | Description |
+|---|---|---|
+| `AGENTTRUST_DISCOVERY_DB` | `/home/hatch/agenttrust-state/discovery.db` | Persistent Discovery registry SQLite file. The `--db` flag wins over this variable. The default path is specific to the reference deployment environment, not a universal path — on other hosts, set a path whose directory exists and is writable. |
 
 ### Pairing server (`scripts/pairing-server.mts`)
 
@@ -25,11 +36,25 @@ This document covers configuration and environment variables for AgentTrust.
 | `AGENTTRUST_PAIRING_HOST` | `127.0.0.1` | Bind host. Never expose publicly. |
 | `AGENTTRUST_PAIRING_PORT` | `4518` | Bind port. |
 | `AGENTTRUST_PAIRING_NETWORK` | `ccd:4221332d34e1694168c2a0c0b3fd0f27` | Concordium Testnet CAIP-2. |
-| `AGENTTRUST_PAIRING_AGENT_ID` | `1004` | Agent token ID to pair with. |
+| `AGENTTRUST_PAIRING_AGENT_ID` | required — no default | Agent token ID to pair with. Startup refuses when unset or blank; there is no built-in default agent. |
 | `AGENTTRUST_NODE_HOST` | `grpc.testnet.concordium.com` | Concordium gRPC host. |
 | `AGENTTRUST_NODE_PORT` | `20000` | Concordium gRPC port. |
 | `AGENTTRUST_REGISTRY_URL` | `https://agent-registry-mcp.concordium.com/mcp` | Registry MCP URL. |
-| `AGENTTRUST_WALLET_DB` | `wallets.db` (next to static root) | SQLite path for the agentic wallet store. |
+| `AGENTTRUST_WALLET_DB` | `<repo>/wallets.db` | SQLite path for the agentic wallet store. |
+| `AGENTTRUST_FACILITATOR_URL` | unset | Real HTTP facilitator this server settles through. Exactly one facilitator selection must be configured: this URL, or the explicit mock below. Neither set, or both set, refuses startup. A facilitator URL on port `8787` additionally requires `AGENTTRUST_ENV=local` or `AGENTTRUST_ENV=production`; staging must use its own facilitator port. |
+| `AGENTTRUST_X402_MOCK_FACILITATOR` | unset | Set to exactly `1` for the explicit mock facilitator (staging rehearsal only; settlements are simulated and never touch a chain). Any other value does not enable the mock. |
+| `AGENTTRUST_ENV` | unset | Declared deployment environment: `local`, `staging`, or `production` (case-insensitive). It is parsed only when `AGENTTRUST_FACILITATOR_URL` is selected; in that mode any other value refuses startup, and it gates access to a facilitator URL on port `8787` (see `AGENTTRUST_FACILITATOR_URL` above). With the explicit mock facilitator (`AGENTTRUST_X402_MOCK_FACILITATOR=1`, no URL) it is not parsed, so an invalid value does not refuse startup. |
+| `AGENTTRUST_FACILITATOR_SETTLE_TOKEN` | unset | Bearer credential for the facilitator's gated POST `/verify` and POST `/settle`, attached when the HTTP facilitator is selected. A malformed value refuses startup; the value is never logged and is verified against the facilitator at startup. Ignored with the mock facilitator. |
+| `AGENTTRUST_X402_FEE_PAYER` | unset | Facilitator sponsor address announced as `extra.feePayer` in the 402 requirement. Without it, checkout preparation fails closed (`missing_fee_payer`). |
+| `AGENTTRUST_RUNTIME_ENROLMENT` | unset | Optional operator-issued enrolment proof for first runtime registration (`POST /api/runtime/register`), presented by the runtime in the `X-AgentTrust-Enrolment` header and compared by hash in constant time. Env-only: never logged and never passed in argv. When unset or blank, first runtime registration cannot succeed (fail closed); heartbeats use per-runtime credentials, never this token. |
+| `AGENTTRUST_MAX_SINGLE_PAYMENT_MICRO_CCD` | `1` | Single-payment ceiling in microCCD: no single payment above this amount is authorized, and no per-transaction grant cap above it is accepted. Must be a positive integer string; a malformed value refuses startup. The default challenge amount (`AGENTTRUST_X402_AMOUNT`, `500`) exceeds the default ceiling, so that challenge is refused until one of the two is set deliberately. |
+| `AGENTTRUST_AGENT_WALLET_ALLOWED_ORIGINS` | loopback origins for the pairing port | Comma-separated origins allowed to ask the embedded-wallet contexts to sign. When unset, `http://127.0.0.1:<port>` and `http://localhost:<port>` are allowed. |
+| `AGENTTRUST_OWNER_PRIMARY_ACCOUNT` | unset | Owner primary account shown by the page and used as the expected operator grantor. Display/role value only — authorization always uses the pairing record's wallet address. When unset, `/api/config` reports no owner (null, fail closed) instead of a static default. |
+| `AGENTTRUST_VAULT_DIR` | `<repo>/agent-vault` | Encrypted Operator Vault root (mode 0700). Never a shared or world-readable directory. |
+| `AGENTTRUST_VAULT_IDLE_TTL_SECONDS` | `900` | Lock the vault after this many seconds without unlock, staging, sealing, or signing use. `0` or negative disables the idle lock; shutdown still locks. A non-numeric value falls back to `900`. |
+| `AGENTTRUST_VAULT_PASSPHRASE` | not read | The pairing launcher never reads this variable: a value present in its environment is deleted unseen at startup and never unlocks anything. The vault always starts locked; the operator unlocks after startup from the hidden terminal prompt or `POST /api/vault/unlock`, which requires a live owner-paired bearer session matching the configured operator (when no operator is configured, any live paired session is the gate). Loopback reachability alone is not access control. |
+| `AGENTTRUST_STATE_DB` | `<repo>/pairing-permissions.db` | Durable pairing / permission / session / authorization state (SQLite, no in-memory fallback). A relative override resolves against the current working directory; a path naming an existing directory refuses startup. Challenges, approval tokens, and prepared checkouts stay in-memory by design and do not survive a restart. |
+| `AGENTTRUST_SESSION_TTL` | `3600` | Bearer-session lifetime in seconds (integer, 60–604800). An invalid value fails startup. |
 | `AGENTTRUST_X402_PAY_TO` | required — no default | Agreed provider recipient for x402 payment. Startup refuses without this set to the agreed recipient (`4dWn8miA4PB7qE7mQpAPtG71JNWz5BBsNJPuq98znRF5evZg4d`); there is no silent default. |
 | `AGENTTRUST_X402_AMOUNT` | `500` | Payment amount in microCCD (pairing-server default). Note: the payment path enforces a 1 microCCD single-payment ceiling, so a challenge at the 500 default is refused until the ceiling is raised or the amount lowered (operator decision). |
 | `AGENTTRUST_X402_RESOURCE` | `https://example.com/protected` | Protected resource URL. |
@@ -66,14 +91,63 @@ This document covers configuration and environment variables for AgentTrust.
 | `AGENTTRUST_NODE_HOST` | `grpc.testnet.concordium.com` | Concordium gRPC host. |
 | `AGENTTRUST_NODE_PORT` | `20000` | Concordium gRPC port. |
 | `AGENTTRUST_DISCOVERY_DB` | `/home/hatch/agenttrust-state/discovery.db` | Persistent Discovery registry SQLite file (the same file the `agenttrust-discovery` CLI writes to). This default is specific to the reference deployment environment, not a universal path — on other hosts, set a path that fits your environment and ensure the directory exists and is writable. |
+| `AGENTTRUST_X402_REPLAY_DB` | `x402-replay.db` beside the discovery database | Durable consumed-payment claims (SQLite), so a restart cannot forget a redeemed payment. |
+| `AGENTTRUST_CORS_ORIGINS` | unset | Comma-separated exact origins allowed to call the API cross-origin. No `*` and no wildcard subdomain: a wildcard or malformed entry fails startup. Unset disables CORS. |
+| `AGENTTRUST_AGENT_CARD_FILE` | `signing-site/.well-known/agent-card.json` in the checkout | Agent Card JSON served at `/.well-known/agent-card.json`. An empty value is treated as unset. |
+| `AGENTTRUST_STATIC_DIR` | unset | Optional directory of static website files served at `/`. When unset, no static site is served. |
 
-### Facilitator (`services/facilitator/src/server.ts`)
+### Facilitator (`services/facilitator/src/config.ts`)
+
+Configuration is fail-closed: the mode must be explicit, real mode requires
+its sponsor, signing-service, Authorization Owner, and sender-verification
+settings, and any network other than Concordium Testnet is refused.
 
 | Variable | Default | Description |
 |---|---|---|
+| `FACILITATOR_MODE` | required — no default | `real` (real Testnet mode) or `mock` (testing only; never signs). Any other value, including unset, refuses startup. |
+| `FACILITATOR_NETWORK` | `ccd:4221332d34e1694168c2a0c0b3fd0f27` | CAIP-2 network. Only the Concordium Testnet value is accepted; Mainnet and every other network are refused. |
+| `FACILITATOR_HOST` | `127.0.0.1` | Bind host. Must be loopback (`127.0.0.1`, `::1`, or `localhost`) in every mode; a non-loopback bind refuses startup. |
+| `FACILITATOR_PORT` | `8787` | Bind port (`0` lets the OS assign an ephemeral port, as tests use). |
+| `FACILITATOR_SPONSOR_ADDRESS` | required in real mode | Sponsor (fee payer) account. Mock mode must not be given a real sponsor address. |
+| `FACILITATOR_MOCK_SPONSOR_ADDRESS` | unset | Mock-mode-only placeholder sponsor the mock signer reports. Real mode must not be given this variable. |
+| `FACILITATOR_DB_PATH` | `:memory:` | Settlement database file. Real mode requires a durable path; `:memory:` refuses startup in real mode. In the split-storage deployment this is the settlement DB the Authorization Owner opens read-only, never the Owner-private database. |
+| `FACILITATOR_DB_FILE_MODE` | unset | Octal file mode for the settlement database (for example `0644`). A mode granting group or world write is refused. |
+| `FACILITATOR_AUTHZ_SOCKET` | required in real mode | Absolute path of the Authorization Owner Unix socket. In the reference deployment this is under `/var/lib/agenttrust/sockets/`. |
+| `FACILITATOR_SIGNING_SERVICE_SOCKET` | required in real mode | Absolute path of the sponsor signing-service Unix socket. Mock mode must not configure the signing service. |
+| `FACILITATOR_SIGNING_SERVICE_UID` | required in real mode | Expected signing-service UID for the peer-credential check (integer 1–65533; root is refused). Mock mode must not configure it. |
+| `FACILITATOR_SIGNING_TIMEOUT_MS` | `10000` | Signing-service IPC timeout in milliseconds. |
+| `FACILITATOR_SENDER_VERIFICATION` | `passthrough` in mock mode; required `sdk` in real mode | Sender signature verification. Real mode refuses `passthrough` or unset; `sdk` requires the node host and port below. |
+| `FACILITATOR_SENDER_VERIFY_TIMEOUT_MS` | `10000` | Sender-verification timeout in milliseconds. |
+| `FACILITATOR_NODE_HOST` | unset | Concordium node gRPC host. Required for `sdk` sender verification and for `grpc` evidence mode. |
+| `FACILITATOR_NODE_PORT` | unset | Concordium node gRPC port. Required for `sdk` sender verification and for `grpc` evidence mode. |
+| `FACILITATOR_NODE_USE_TLS` | unset | Set to `1` to use TLS to the node. |
+| `FACILITATOR_EVIDENCE_MODE` | `none` | Settlement evidence verifier: `none`, `fixture`, or `grpc`. With `none` there is no trusted verifier, so reconciliation can never finalize anything. |
+| `FACILITATOR_PENDING_TTL_MS` | `120000` | Pending-payment lifetime in milliseconds. |
+| `FACILITATOR_REPLAY_TTL_MS` | `600000` | Replay-record lifetime in milliseconds. |
+| `FACILITATOR_MAX_ENERGY` | `1000` | Maximum energy (NRG) per signed transaction. |
+| `FACILITATOR_MAX_FEE_MICROCCD` | `10000000` | Maximum estimated sponsor fee in microCCD per signed transaction (an estimate-based policy bound, not a guaranteed maximum actual chain fee). |
+| `FACILITATOR_SPONSOR_WALLET_FILE` | unset | Absolute, traversal-free path of the sponsor wallet export. The facilitator checks the path shape only; the signing service reads the file (see Sponsor wallet provisioning below). |
+| `FACILITATOR_RECONCILE_ENABLED` | unset | Set to `1` to enable the operator reconciliation route. Requires `FACILITATOR_OPERATOR_TOKEN_SHA256`. |
+| `FACILITATOR_OPERATOR_TOKEN_SHA256` | unset | SHA-256 hex digest of the operator credential for reconciliation. Configure the digest, never the credential itself. |
+| `FACILITATOR_OPERATOR_TOKEN_EXPIRES_AT` | unset | Absolute expiry of the operator credential, as an epoch timestamp in milliseconds. |
 | `FACILITATOR_SETTLE_TOKEN_SHA256` | unset | Required in real mode: the SHA-256 hex digest of the shared-secret bearer token that gates POST `/verify` and POST `/settle`. Configure the digest, never the token itself. Unset in real mode fails startup. Optional in mock mode (unset means no bearer gate). |
 | `FACILITATOR_SETTLE_TOKEN_PREVIOUS_SHA256` | unset | Optional: the SHA-256 hex digest of the previous settle token, accepted only inside its rotation window (see below). Lets a credential be replaced without dropping callers that still hold the old token, for a bounded time. Must differ from the current digest. |
 | `FACILITATOR_SETTLE_TOKEN_PREVIOUS_EXPIRES_AT` | unset | Required whenever `FACILITATOR_SETTLE_TOKEN_PREVIOUS_SHA256` is set: the absolute expiry of the previous-token window, as an epoch timestamp in milliseconds. Once the expiry passes, the previous token is rejected (a digest match past the window reports `expired`, distinct from a wrong token's `invalid`). A previous digest without an expiry, an expiry without a digest, a malformed digest, or a non-numeric expiry all fail facilitator startup. An expiry already in the past is accepted as configuration but the window is closed: the previous token is rejected from the start. |
+| `FACILITATOR_BUSY_TIMEOUT_MS` | `5000` | SQLite busy timeout in milliseconds. |
+| `FACILITATOR_SUBMIT_LEDGER` | unset | Optional submit-ledger path. |
+| `FACILITATOR_PROCESS_LABEL` | unset | Optional process label recorded with submissions. |
+| `FACILITATOR_RECOVER_ON_STARTUP` | unset | Set to `1` to run startup recovery. Real mode only; enabling it in mock mode refuses startup. |
+| `FACILITATOR_STARTUP_RECOVERY_TIMEOUT_MS` | `30000` | Startup-recovery timeout in milliseconds. |
+
+The sponsor signing service (`scripts/sponsor-wallet-service.mts`) is
+configured separately and requires `FACILITATOR_SPONSOR_WALLET_FILE`,
+`FACILITATOR_SIGNING_SERVICE_SOCKET`, `FACILITATOR_SPONSOR_ADDRESS`,
+`FACILITATOR_NETWORK`, and `FACILITATOR_SIGNING_SERVICE_UID`, plus the
+Authorization Owner settings `SIGNING_OWNER_PUBLIC_KEY`,
+`SIGNING_OWNER_SOCKET`, and `SIGNING_OWNER_UID`; a missing or invalid value
+refuses startup before the wallet export is touched. Its optional caps are
+`FACILITATOR_MAX_ENERGY` (default `1000`) and `FACILITATOR_MAX_FEE_MICROCCD`
+(default `10000000`).
 
 Readiness (`GET /healthz`) reports the settle-auth configuration state without leaking any secret material: `settleAuthConfigured` (whether a bearer gate is configured) and `rotationWindowActive` (whether a previous token is configured and its window is still open).
 
@@ -136,12 +210,23 @@ maintainer, not by the gateway:
    - Do NOT use the Desktop Wallet encrypted backup (password-protected, rejected by
      `parseWallet`).
    - Do NOT use a bare 64-hex private key (rejected by `parseWallet`).
-3. Save the file to a safe destination on the signing-service host only:
-   `/etc/agenttrust/sponsor-wallet.json`, `chmod 600`, owned by the service user.
-4. The file is read once at service startup; after startup the maintainer may delete it.
-5. Verify with `npx tsx scripts/sponsor-account-verify.mts <account-address>`.
+3. Save the file to a safe destination on the signing-service host only, and
+   point `FACILITATOR_SPONSOR_WALLET_FILE` at it. The path must be absolute
+   with no `..` traversal. The file must be a regular file (not a symlink),
+   mode `0600` exactly, owned by the signing-service user; anything else
+   refuses startup.
+4. The signing service reads the file at every startup, before binding its
+   socket, and cross-checks the export's address against
+   `FACILITATOR_SPONSOR_ADDRESS`. The file must therefore remain in place for
+   every restart — deleting it after a successful start breaks the next one.
+   Its contents are never logged or printed.
+5. Verify the account read-only with
+   `npx tsx scripts/sponsor-account-verify.mts <account-address>`.
 
-Expected: `EXISTS`, threshold 1, 1 Ed25519 credential, balance 20000 CCD.
+Expected: the account `EXISTS` on Testnet with account threshold 1 and
+credential threshold 1 (`ready for loader: YES`). The script reports the
+live balance and nonce; it promises no particular balance — funding the
+sponsor enough to cover transaction fees is an operator decision.
 
 ## Spending controls
 
@@ -155,6 +240,12 @@ Expected: `EXISTS`, threshold 1, 1 Ed25519 credential, balance 20000 CCD.
 
 - `private: true` — not published to npm.
 - No license, repository, author, homepage, or publishConfig declared.
-- No library entry point (`exports`/`main`) — surfaces are the four `bin` commands and the
-  stdio MCP server.
+- No library entry point (`exports`/`main`). The five `bin` commands declared
+  in `package.json` are `agenttrust` (`dist/cli/index.js`),
+  `agenttrust-verify` (`dist/cli/verify.js`), `agenttrust-commerce`
+  (`dist/cli/commerce.js`), `agenttrust-discovery` (`dist/cli/discovery.js`),
+  and `agenttrust-mcp` (`dist/mcp/server.js`, the stdio MCP server). The HTTP
+  resource server, pairing server, A2A server, facilitator, Authorization
+  Owner, and sponsor signing service are launched from `scripts/` and
+  `services/` in the checkout, not through `bin`.
 - Consumers run from a checkout: `npm ci && npm run build`, then `node dist/…`.

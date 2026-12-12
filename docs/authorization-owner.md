@@ -472,7 +472,7 @@ digest placeholder with the real digest before use):
 
 ```sh
 FACILITATOR_MODE=real
-FACILITATOR_NETWORK=ccd:4221332d34e1694168c2a0b3fd0f27
+FACILITATOR_NETWORK=ccd:4221332d34e1694168c2a0c0b3fd0f27
 FACILITATOR_SPONSOR_ADDRESS=3xRV448QMiTDyeAdiS9FfzZLWFUnKqTJZ2bx2aNd44zksrSxUK
 FACILITATOR_DB_PATH=/home/agenttrust/.agenttrust/facilitator.db  # same file AUTHZ_SETTLEMENT_DB_FILE points at
 FACILITATOR_DB_FILE_MODE=0644  # Owner UID reads it; never group/world write

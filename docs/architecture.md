@@ -2,6 +2,9 @@
 
 AgentTrust x402 is a verifiable trust and payment layer for independently operated AI agents on the
 Concordium blockchain. This document describes the system architecture and workflows.
+Scope is Concordium Testnet only: there is no Mainnet settlement or Mainnet
+readiness claim, and production deployment of the current build has not been
+authorized.
 
 ## Overview
 
@@ -18,16 +21,26 @@ Context Protocol (MCP) so any AI agent can use it as a tool.
 
 ```
 src/
-  core/       network + contract constants
+  core/       network + contract constants, wallet-role guards
   registry/   Concordium Agent Registry MCP client, transaction builder
   verify/     independent cross-agent verification (no imports from registration path)
   payments/   x402 exact-CCD protocol, payment gate, facilitator probe, signing boundary
+  x402/       resource server, facilitator config/liveness, sender signing, mock-mode guard
   commerce/   trust policy + orchestrator, shared mock simulation
+  discovery/  service registry, onboarding, provider verification
+  a2a/        A2A server, Agent Card, tasks, paid-skill payment verification
+  pairing/    owner authorization, sessions, permissions, Agent Wallet, Operator Vault,
+              policy engine, signing boundary, wallet skills
+  ipc/        digest helpers for the signing IPC boundary
+  net/        outbound address policy (SSRF protection for untrusted URLs)
   audit/      hash-chained JSONL trail, lock hardening
   mcp/        MCP tool surface + stdio server
-  pairing/    wallet connection, agent pairing, permissions, agentic wallets,
-              wallet skills, x402 client integration
-  cli/        verify / commerce / registration entry points
+  cli/        verify / commerce / discovery / registration entry points
+services/
+  facilitator/  self-hosted x402 facilitator (Testnet), Authorization Owner and
+                sponsor signing-service code
+web/          web app + landing page (build emits dist/)
+scripts/      server launchers, runtime, demo and verification scripts
 ```
 
 ## Trust verification flow
@@ -36,8 +49,14 @@ src/
 2. `verify/` independently re-fetches the card, recomputes SHA-256, compares against the
    on-chain metadata hash.
 3. `trust.verify` applies the trust policy (owner, badge, status, contract refs).
-4. Verdict: `TRUSTED` / `REJECTED` / `INCONCLUSIVE` / `NOT_TESTED`. Only `TRUSTED` allows
-   commerce. `REJECTED` and `INCONCLUSIVE` both deny payment.
+4. Trust decision: `TRUSTED` / `REJECTED` / `INCONCLUSIVE`. Only `TRUSTED` allows
+   commerce. `REJECTED` and `INCONCLUSIVE` both deny payment. Per-check
+   verdicts are separate: `PASS` / `FAIL` / `INCONCLUSIVE` / `NOT_TESTED`.
+   `NOT_TESTED` is a per-check verdict (for example `badge_valid` when the
+   hosted badge checker was not consulted), never a trust decision, and it is
+   not consent. A `TRUSTED` decision is an output of one verification run, not
+   a standing property of an agent; with `verifyAgent` pending, no standing
+   `TRUSTED` or trust-score claim is made.
 
 `REJECTED` is never produced by an HTTP error, redirect, DNS/TLS failure, or timeout — those
 are `INCONCLUSIVE` with `failure_kind: "unavailable"`.
@@ -157,8 +176,8 @@ On top of that split:
   were not audited. **CLOSED** — every durable-state rejection is recorded as a `rejected`
   event in the same transaction; missing payments are audited in a separate `sign_attempts`
   table without inventing a payment row.
-- **M1.1 / M2.1 regression tests**: 23 adversarial tests in
-  `authorization-audit-remediation.test.mts` guard against reintroduction.
+- **M1.1 / M2.1 regression tests**: the adversarial checks in
+  `test/authorization-audit-remediation.test.mts` guard against reintroduction.
 
 ## Concordium integration
 
@@ -179,12 +198,23 @@ On top of that split:
    excluded). There is no public CCD facilitator, no Mainnet settlement or Mainnet
    readiness claim, and production deployment of the current build has not been
    authorized.
-2. No operator authorization channel — refused at MCP boundary by design.
-3. stdio only — no HTTP/SSE transport.
-4. Unauthenticated — any local process can spawn the server (acceptable: tools cannot spend
-   or mutate chain state).
+2. MCP clients cannot supply operator authorization — refused at the MCP
+   boundary by design (`AUTHORIZATION_NOT_ACCEPTED`). Owner authorization
+   exists outside MCP: Browser Wallet ownership authorization for pairing, and
+   the separate sponsor Authorization Owner service for sponsor signing.
+3. The MCP transport is stdio only — no HTTP/SSE MCP transport. HTTP surfaces
+   exist separately (resource server, pairing server, facilitator, A2A), each
+   bound to loopback in the reference deployment.
+4. The MCP server is unauthenticated — any local process can spawn it
+   (acceptable: its tools cannot spend or mutate chain state).
 5. Audit trail not immutable — consistent rewrite of log + checkpoint is undetectable.
 6. `AGENTTRUST_AUDIT_ROOT` defaults to `/tmp/agenttrust-audit`, shared by all runs.
 7. Third-party agent cards vary — dead URLs, localhost URLs, re-published cards with
    mismatched hashes.
-8. On-chain agent account creation / funding not implemented.
+8. On-chain agent account creation / funding is partial — credential
+   deployment exists in code; end-to-end creation of a new funded agent wallet
+   is not part of the verified demo path.
+9. No independent provider has registered yet, and owner-authenticated
+   browser end-to-end verification (including the wallet session scenarios)
+   remains pending with a real Browser Wallet; staging verification is
+   loopback-only and production deployment has not been authorized.
