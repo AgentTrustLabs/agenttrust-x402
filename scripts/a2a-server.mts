@@ -98,7 +98,7 @@
  *   AGENTTRUST_NODE_PORT  default 20000 (Testnet node port)
  *   --host            default 127.0.0.1 (loopback only; a non-loopback host is refused)
  *   --port            default 4020 (0 = ephemeral; the real port is printed)
- *   --agent-id        default 1004
+ *   --agent-id        required (no default)
  *   --fee-payer       override the sponsor address (default: read from /supported)
  *   --network         default ccd:4221332d34e1694168c2a0c0b3fd0f27 (Testnet only)
  *
@@ -133,7 +133,7 @@ function usage(): string {
     '',
     '  --host <host>            bind host, loopback only (default 127.0.0.1)',
     '  --port <port>            bind port (default 4020; 0 = ephemeral)',
-    '  --agent-id <id>          provider agent id (default 1004)',
+    '  --agent-id <id>          provider agent id (required)',
     '  --owner <address>        provider owner wallet address (verified against the registry owner)',
     '  --state-db <path>        state DB file (REQUIRED: --state-db, else $AGENTTRUST_STATE_DB; no default)',
     '  --wallet-db <path>       wallet DB file (REQUIRED: --wallet-db, else $AGENTTRUST_WALLET_DB; no default)',
@@ -202,7 +202,12 @@ async function main(): Promise<void> {
   if (!Number.isSafeInteger(port) || port < 0 || port > 65535) {
     throw new Error(`a2a server: invalid --port "${portRaw}"`);
   }
-  const agentId = args['agent-id'] ?? '1004';
+  // Required, no default agent: an unset --agent-id refuses
+  // startup rather than silently serving as agent 1004.
+  const agentId = args['agent-id'];
+  if (typeof agentId !== 'string' || agentId.trim() === '') {
+    throw new Error('a2a server: --agent-id is required (no default agent)');
+  }
   const network = args['network'] ?? CCD_TESTNET_CAIP2;
   if (network !== CCD_TESTNET_CAIP2) {
     throw new Error(`a2a server: network ${network} is not the Testnet CAIP-2 (${CCD_TESTNET_CAIP2}) — Testnet only`);
@@ -249,6 +254,9 @@ async function main(): Promise<void> {
   // the operator token.
   const facilitatorAttributionToken =
     args['attribution-token'] ?? process.env.AGENTTRUST_ATTRIBUTION_TOKEN ?? process.env.AGENTTRUST_FACILITATOR_ATTRIBUTION_TOKEN;
+  // The settle bearer gates the facilitator's POST /verify and /settle. It is
+  // forwarded only to those two routes by the HTTP client and never logged.
+  const facilitatorSettleToken = (process.env.AGENTTRUST_FACILITATOR_SETTLE_TOKEN ?? '').trim() || undefined;
   const {
     config: { environment: facilitatorEnv, url: facilitatorUrl },
     facilitator,
@@ -259,9 +267,25 @@ async function main(): Promise<void> {
       facilitatorUrl: args['facilitator-url'] ?? process.env.AGENTTRUST_FACILITATOR_URL,
     },
     undefined,
-    { ...(facilitatorAttributionToken ? { attributionToken: facilitatorAttributionToken } : {}) },
+    { ...(facilitatorAttributionToken ? { attributionToken: facilitatorAttributionToken } : {}), ...(facilitatorSettleToken ? { settleToken: facilitatorSettleToken } : {}) },
   );
   console.log(`a2a server: facilitator environment=${facilitatorEnv ?? 'undeclared'} url=${facilitatorUrl}`);
+  // A configured settle bearer must be ACCEPTED before serving: /supported is
+  // unauthenticated, so only POST /verify proves it. A rejected token stops
+  // startup instead of failing the first paid task. The token is never logged.
+  if (facilitatorAttributionToken === undefined && process.env.AGENTTRUST_FACILITATOR_SETTLE_TOKEN) {
+    const { verifySettleTokenAccepted } = await import('../src/x402/settleToken.js');
+    const tokenCheck = await verifySettleTokenAccepted({
+      url: facilitatorUrl,
+      token: process.env.AGENTTRUST_FACILITATOR_SETTLE_TOKEN,
+      timeoutMs: 10_000,
+    });
+    if (!tokenCheck.ok) {
+      console.error(`a2a server: FATAL ${tokenCheck.reason}`);
+      process.exit(1);
+    }
+    console.log(`a2a server: facilitator settle token ${tokenCheck.reason}`);
+  }
   const nodeHostRaw = process.env.AGENTTRUST_NODE_HOST ?? TESTNET.grpcHost;
   // `TESTNET.grpcHost` carries a scheme for URL display; the gRPC client wants a bare host.
   const nodeHost = nodeHostRaw.replace(/^https?:\/\//, '');
@@ -470,6 +494,26 @@ async function main(): Promise<void> {
   console.log(
     `a2a server: task token ${taskTokenExplicit ? 'configured' : 'generated for this process'} (fingerprint ${taskToken.slice(0, 8)}…) — task API requests must carry Authorization: Bearer <token>${taskTokenExplicit ? '' : '; set AGENTTRUST_A2A_TASK_TOKEN / --task-token to the same value on the server and on every task client'}`,
   );
+  // Unified policy boundary for paid execution. Wired from the same state DB
+  // the task store uses; the payment verification path stays mandatory.
+  const { PolicyEngine } = await import('../src/pairing/policyEngine.js');
+  const { SqlitePolicyBackend } = await import('../src/pairing/policySqlite.js');
+  const policy = new PolicyEngine({ backend: new SqlitePolicyBackend(stateDbPath) });
+  // Explicit operator policy seeding: without configured policies every paid
+  // action is DENIED (fail-closed). An operator may allow specific skills for
+  // this provider via AGENTTRUST_A2A_POLICY_ALLOW_SKILLS=skill1,skill2 —
+  // each entry becomes an active payment.authorize policy (idempotent).
+  for (const skillId of (process.env.AGENTTRUST_A2A_POLICY_ALLOW_SKILLS ?? '').split(',').map((x) => x.trim()).filter(Boolean)) {
+    const seeded = policy.define({
+      schema: 'agenttrust.policy/1', policyId: `pol.pay.${skillId}`, version: '1.0.0',
+      owner, agentId: String(agentId), action: 'payment.authorize', resource: skillId,
+      requiredCapabilities: [], requiredPermissions: [], network, spending: null,
+      approval: 'never', validFrom: null, validUntil: null, status: 'active', effect: 'allow',
+      createdAt: Math.floor(Date.now() / 1000), updatedAt: Math.floor(Date.now() / 1000),
+      audit: { createdBy: owner, reason: 'operator seeding via AGENTTRUST_A2A_POLICY_ALLOW_SKILLS' },
+    }, { owner });
+    console.log(`a2a server: policy seeded payment.authorize/${skillId} (${seeded.ok ? 'ok' : (seeded as { reason?: string }).reason ?? 'see log'})`);
+  }
   const a2a = new A2AServer({
     agentId,
     agentCard,
@@ -481,6 +525,8 @@ async function main(): Promise<void> {
     network,
     chainVerifier,
     taskToken,
+    policy,
+    policyOwner: owner,
   });
   httpServer.on('request', a2a.requestListener);
 
@@ -488,6 +534,11 @@ async function main(): Promise<void> {
     console.log('\na2a server: shutting down…');
     facilitatorLiveness.stop();
     httpServer.close(() => {
+      try {
+        policy.close();
+      } catch {
+        /* already closed */
+      }
       try {
         taskStore.close();
       } catch {

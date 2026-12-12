@@ -59,6 +59,21 @@ export interface WalletPaymentExecutorOptions {
     requirements: ReturnType<typeof buildPaymentRequirements>,
     identity: AgentPaymentIdentity,
   ) => Promise<unknown>;
+  /**
+   * Policy authorize hook (same shape as the external-pay executor's
+   * `opts.authorize`). Runs BEFORE reservation and before the factory is
+   * invoked: a refusal returns `{ok:false, reason}` with no reservation,
+   * no factory call, no signature. The launcher wires it to the signing
+   * boundary; when absent the permission gate alone decides.
+   */
+  authorize?: (args: {
+    agentId: string;
+    ownerWalletAddress: string;
+    network: string;
+    recipient: string;
+    amountMicroCcd: string;
+    resourceUrl: string;
+  }) => { ok: true } | { ok: false; reason: string } | Promise<{ ok: true } | { ok: false; reason: string }>;
   /** Optional fee payer / timeout overrides forwarded to the requirements. */
   feePayer?: string;
   maxTimeoutSeconds?: number;
@@ -102,6 +117,22 @@ export function createWalletPaymentExecutor(opts: WalletPaymentExecutorOptions):
       }
 
       const nowSec = opts.nowSeconds ? opts.nowSeconds() : Math.floor(Date.now() / 1000);
+
+      // 0. Policy authorize hook, before reservation and before the
+      // factory: a refusal means no reservation, no factory call, no
+      // signature. The hook applies regardless of which factory is
+      // injected, so a future factory swap cannot drop the gate.
+      if (opts.authorize) {
+        const authorized = await opts.authorize({
+          agentId: args.agentId,
+          ownerWalletAddress: args.ownerWalletAddress,
+          network: args.network,
+          recipient: args.recipient,
+          amountMicroCcd: args.amountMicroCcd,
+          resourceUrl,
+        });
+        if (!authorized.ok) return { ok: false, reason: authorized.reason };
+      }
 
       // 1. Reserve first, before any signing. The gate runs the full
       // permission check and reserves capacity in one synchronous step;

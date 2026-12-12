@@ -203,7 +203,8 @@ interface World {
  * Build a world with the given chain verifier. `null` means NO verifier
  * is wired into the server (the absent-verifier fail-closed case).
  */
-async function buildWorld(chainVerifier: ConfigurableChainVerifier | null): Promise<World> {
+async function buildWorld(chainVerifier: ConfigurableChainVerifier | null, policy?: unknown, policyOwner?: string, noPolicy?: boolean): Promise<World> {
+  const effectivePolicy = noPolicy ? undefined : (policy ?? paymentPolicy());
   const dir = mkdtempSync(join(tmpdir(), 'a2a-chain-verify-'));
   const stateDbPath = join(dir, 'state.db');
   const now = () => Date.now();
@@ -238,7 +239,7 @@ async function buildWorld(chainVerifier: ConfigurableChainVerifier | null): Prom
   const port = agentWalletsPort(mgr);
   const factory = createAgentPaymentPayloadFactory({ wallets: port, getNextNonce, now });
   const facilitator = new TestFacilitator();
-  const executor = createAgentTrustPaymentExecutor({ permissions, facilitator, createPaymentPayload: factory });
+  const executor = createAgentTrustPaymentExecutor({ permissions, facilitator, createPaymentPayload: factory, ...(effectivePolicy ? { authorize: (a: { agentId: string; ownerWalletAddress: string; network: string; payTo: string; amountMicroCcd: string; resourceUrl: string }) => { const d = (effectivePolicy as { decide: (r: Record<string, unknown>) => { result: string; reasonCode: string } }).decide({ agentId: a.agentId, owner: a.ownerWalletAddress, action: 'payment.authorize', resource: 'reverse_text', network: a.network, amountMicroCcd: a.amountMicroCcd, recipient: a.payTo }); return d.result === 'ALLOW' ? { ok: true as const } : { ok: false as const, reason: 'policy_' + d.result.toLowerCase() + ':' + d.reasonCode }; } } : {}) });
 
   const httpServer = createServer();
   await new Promise<void>((resolve) => httpServer.listen(0, '127.0.0.1', () => resolve()));
@@ -257,6 +258,7 @@ async function buildWorld(chainVerifier: ConfigurableChainVerifier | null): Prom
     feePayer: FEE_PAYER,
     network: CAIP2,
     ...(chainVerifier ? { chainVerifier } : {}),
+    ...(effectivePolicy ? { policy: effectivePolicy as never, policyOwner: policyOwner ?? OWNER } : {}),
   });
   httpServer.on('request', server.requestListener);
   return {
@@ -550,6 +552,157 @@ test('chain gate: absent verifier fails closed — the paid task stays INPUT_REQ
 // ── runner ──────────────────────────────────────────────────────────────────
 
 let passed = 0;
+// ── pre-settlement policy gate ─────────────────────────────────────────
+
+import { PolicyEngine, InMemoryPolicyBackend } from '../src/pairing/policyEngine.js';
+
+function paymentPolicy(over: Record<string, unknown> = {}): PolicyEngine {
+  const e = new PolicyEngine({ backend: new InMemoryPolicyBackend(), now: () => Date.now() });
+  // Both sides decide: the caller's executor (pre-signing) and the provider
+  // server (pre-verify + post-settlement re-evaluation).
+  for (const agentId of [PROVIDER_AGENT_ID, CALLER_AGENT_ID]) {
+    const doc = {
+      schema: 'agenttrust.policy/1', policyId: 'pol.pay.reverse.' + agentId, version: '1.0.0',
+      owner: OWNER, agentId, action: 'payment.authorize', resource: 'reverse_text',
+      requiredCapabilities: [], requiredPermissions: [], network: CAIP2, spending: null,
+      approval: 'never', validFrom: null, validUntil: null, status: 'active', effect: 'allow',
+      createdAt: 1_700_000_000, updatedAt: 1_700_000_000, audit: { createdBy: OWNER, reason: 'test' },
+      ...over,
+    };
+    ok(e.define(doc, { owner: OWNER }).ok, 'payment policy defined for ' + agentId);
+  }
+  return e;
+}
+
+function revokePaymentPolicy(policy: PolicyEngine): void {
+  for (const agentId of [PROVIDER_AGENT_ID, CALLER_AGENT_ID]) {
+    const out = policy.define({
+      schema: 'agenttrust.policy/1', policyId: 'pol.pay.reverse.' + agentId, version: '1.0.1',
+      owner: OWNER, agentId: agentId, action: 'payment.authorize', resource: 'reverse_text',
+      requiredCapabilities: [], requiredPermissions: [], network: CAIP2, spending: null,
+      approval: 'never', validFrom: null, validUntil: null, status: 'revoked', effect: 'allow',
+      createdAt: 1_700_000_001, updatedAt: 1_700_000_001, audit: { createdBy: OWNER, reason: 'revoked' },
+    }, { owner: OWNER });
+    ok(out.ok, 'policy revoked for ' + agentId);
+  }
+}
+
+test('policy pre-settlement: DENY means the facilitator is never asked to verify or settle', async () => {
+  const w = await buildWorld(new ConfigurableChainVerifier({ kind: 'summary', summary: chainSummary() }), paymentPolicy({ status: 'revoked' }));
+  try {
+    const result = await runPaid(w);
+    notOk(result.paid, 'denied payment is not paid');
+    eq(w.facilitator.settleCalls, 0, 'facilitator settle NEVER called');
+    eq(w.facilitator.verifyCalls, 0, 'facilitator verify NEVER called either (policy runs first)');
+    eq(result.task.status.state, 'TASK_STATE_FAILED', 'task failed');
+    const messageText = String(result.task.status.message?.parts.find((p) => typeof p.text === 'string')?.text ?? '');
+    ok(messageText.includes('policy_deny:policy_revoked'), 'failure names the policy denial: ' + messageText);
+    ok(!result.task.artifacts || result.task.artifacts.length === 0, 'no artifact');
+  } finally { await w.close(); }
+});
+
+test('policy pre-settlement: ALLOW keeps the existing verification and settlement gates mandatory', async () => {
+  const w = await buildWorld(new ConfigurableChainVerifier({ kind: 'summary', summary: chainSummary() }), paymentPolicy());
+  try {
+    const result = await runPaid(w);
+    ok(result.paid, 'allowed payment completes');
+    eq(w.facilitator.settleCalls, 1, 'settled exactly once (through the existing gate)');
+    eq(result.task.status.state, 'TASK_STATE_COMPLETED', 'completed');
+  } finally { await w.close(); }
+});
+
+test('policy pre-settlement: REQUIRE_APPROVAL means no settlement before a valid approval', async () => {
+  const w = await buildWorld(new ConfigurableChainVerifier({ kind: 'summary', summary: chainSummary() }), paymentPolicy({ approval: 'always', effect: 'approval_required' }));
+  try {
+    const result = await runPaid(w);
+    notOk(result.paid, 'not paid while approval is pending');
+    eq(w.facilitator.settleCalls, 0, 'no settlement before approval (the caller-side boundary refusal)');
+    eq(w.facilitator.verifyCalls, 0, 'no verification before approval either');
+    ok(result.task.status.state !== 'TASK_STATE_COMPLETED', 'skill never executed: ' + result.task.status.state);
+    ok(!result.task.artifacts || result.task.artifacts.length === 0, 'no artifact');
+    ok(String(result.task.status.message?.parts.find((p) => typeof p.text === 'string')?.text ?? '').includes('policy_'), 'refusal names the policy outcome');
+  } finally { await w.close(); }
+});
+
+test('policy pre-settlement: policy database unavailable fails closed (deny, no settle)', async () => {
+  const policy = paymentPolicy();
+  policy.setAvailable(false);
+  const w = await buildWorld(new ConfigurableChainVerifier({ kind: 'summary', summary: chainSummary() }), policy);
+  try {
+    const result = await runPaid(w);
+    notOk(result.paid, 'unavailable policy does not authorize payment');
+    eq(w.facilitator.settleCalls, 0, 'no settlement when policy is unavailable');
+    eq(result.task.status.state, 'TASK_STATE_FAILED', 'failed closed');
+  } finally { await w.close(); }
+});
+
+test('policy revoked between settlement authorization and execution: execution refused, no second settle', async () => {
+  const policy = paymentPolicy();
+  // Wire the server with a policy engine whose chain verifier denies, so we
+  // prove the post-settlement re-evaluation exists independently: revoke
+  // AFTER the pre-settlement ALLOW by denying re-evaluation deterministically.
+  // Simpler deterministic route: revoke via a fresh world where the
+  // pre-settlement decision is ALLOW (v1.0.0) and the post-settlement
+  // re-evaluation reads the revoked v1.0.1. That requires timing control
+  // inside settle; emulate it with a facilitator settle wrapper that
+  // revokes the policy mid-flight.
+  const w = await buildWorld(new ConfigurableChainVerifier({ kind: 'summary', summary: chainSummary() }), policy);
+  try {
+    const originalSettle = w.facilitator.settle.bind(w.facilitator);
+    let revoked = false;
+    w.facilitator.settle = async (payload: never, requirements: never, opts?: never) => {
+      if (!revoked) {
+        revoked = true;
+        revokePaymentPolicy(policy);
+      }
+      return originalSettle(payload, requirements, opts);
+    };
+    const result = await runPaid(w);
+    notOk(result.paid, 'revoked before execution is not paid-executed');
+    eq(w.facilitator.settleCalls, 1, 'settled exactly once — revocation never triggers a second settle');
+    ok(result.task.status.state !== 'TASK_STATE_COMPLETED', 'skill did not execute after revocation: ' + result.task.status.state);
+    ok(!result.task.artifacts || result.task.artifacts.length === 0, 'no artifact');
+    // The server-side pre-settlement gate fired on resubmission: the task is
+    // honestly FAILED with the policy denial recorded; the client-side
+    // facilitator settlement record is the preserved evidence (nothing was
+    // erased, and no second settlement was attempted).
+    const record = w.taskStore.get(result.task.id);
+    eq(record?.taskState, 'TASK_STATE_FAILED', 'server refused before executing');
+    eq(w.facilitator.records.size, 1, 'the single client-side settlement record is preserved');
+    ok([...w.facilitator.records.values()].every((r) => r.txHash.length === 64), 'facilitator tx evidence intact');
+    ok(String(result.task.status.message?.parts.find((p) => typeof p.text === 'string')?.text ?? '').includes('policy'), 'failure names the policy refusal');
+  } finally { await w.close(); }
+});
+
+test('policy pre-settlement: each paid task settles exactly once (distinct tasks, no double-settle per task)', async () => {
+  const w = await buildWorld(new ConfigurableChainVerifier({ kind: 'summary', summary: chainSummary() }), paymentPolicy());
+  try {
+    const first = await runPaid(w);
+    ok(first.paid, 'first task paid');
+    eq(w.facilitator.settleCalls, 1, 'settled once for the first task');
+    const second = await runPaid(w);
+    ok(second.paid, 'second (distinct) task paid');
+    eq(w.facilitator.settleCalls, 2, 'one settlement per task — resubmission idempotency is covered by the chain-gate recovery tests above');
+    notOk(first.task.id === second.task.id, 'distinct tasks');
+  } finally { await w.close(); }
+});
+
+test('A2A server without a policy refuses paid tasks', async () => {
+  // Note: the caller-side executor settles before submitting (its
+  // authorize hook is the client-side control and is unwired here), so
+  // the server-side guard is what this test proves: the server refuses
+  // the task, never executes the skill, and returns no artifact.
+  const w = await buildWorld(new ConfigurableChainVerifier({ kind: 'summary', summary: chainSummary() }), undefined, undefined, true);
+  try {
+    const result = await runPaid(w);
+    notOk(result.paid, 'not paid without a policy');
+    eq(result.task.status.state, 'TASK_STATE_FAILED', 'task failed');
+    const messageText = String(result.task.status.message?.parts.find((p) => typeof p.text === 'string')?.text ?? '');
+    ok(messageText.includes('policy_'), 'failure names the policy outcome: ' + messageText);
+    ok(!result.task.artifacts || result.task.artifacts.length === 0, 'no artifact');
+  } finally { await w.close(); }
+});
+
 let failed = 0;
 for (const [name, fn] of tests) {
   try {

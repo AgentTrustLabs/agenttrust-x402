@@ -564,7 +564,7 @@ export async function toolTrustPolicy(rawArgs: unknown) {
   if (!['discovery_only', 'paid_resource'].includes(intent)) {
     throw new McpToolError('INVALID_INPUT', "intent must be 'discovery_only' or 'paid_resource'");
   }
-  const amount = args['amount_micro_ccd'] === undefined ? '250000' : assertAmount(args['amount_micro_ccd']);
+  const amount = args['amount_micro_ccd'] === undefined ? '1' : assertAmount(args['amount_micro_ccd']);
 
   // A client cannot upgrade a verdict. The policy input is rebuilt from the single
   // verdict string — every check is set to that same value — so a client that
@@ -626,7 +626,7 @@ export async function toolCommerceSimulate(cfg: ServerConfig, rawArgs: unknown):
   const tokenId = assertTokenId(args['token_id']);
   const network = assertNetwork(args['network']);
   const expectOwner = assertAccount(args['expect_owner'], 'expect_owner');
-  const amount = assertAmount(args['amount_micro_ccd'] ?? '250000');
+  const amount = assertAmount(args['amount_micro_ccd'] ?? '1');
   // `mode` only selects a *mock* behaviour; it cannot enable settlement.
   const mode = args['mode'] === undefined ? 'ok' : str(args, 'mode')!;
   if (!['ok', 'reject', 'settle-fail', 'settle-nohash'].includes(mode)) {

@@ -112,14 +112,9 @@ const audit = new AuditTrail({
   sessionId: `cs_demo_${Date.now()}`,
 });
 
+// No injected fetch: the registry-supplied card URL is reached through
+// the pinned transport (resolve, validate, pin), never a plain fetch.
 const deps: OrchestratorDeps = {
-  fetchImpl: (u: string) =>
-    fetch(u).then(r => ({
-      ok: r.ok,
-      status: r.status,
-      headers: { get: (n: string) => r.headers.get(n) },
-      arrayBuffer: () => r.arrayBuffer(),
-    })),
   facilitator,
   createPaymentPayload,
   discover: async (c, target) =>

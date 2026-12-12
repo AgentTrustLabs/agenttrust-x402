@@ -16,7 +16,7 @@
  *     one pair response that issues it.
  *   - Session failure (none / expired / revoked) never bypasses the
  *     payment gates: checkout prepare and skills invoke still enforce
- *     pairing + owner_mismatch.
+ *     pairing + owner_mismatch, and skills invoke is session-gated too.
  *   - AGENTTRUST_SESSION_TTL wiring through `createPersistentStores`.
  *
  * No network beyond loopback, no chain, no broadcast. Keys are generated
@@ -43,7 +43,6 @@ import { AgenticWalletManager, createWalletChallenge } from '../src/pairing/agen
 import { WalletSession } from '../src/pairing/walletSession.js';
 import { SessionManager } from '../src/pairing/sessions.js';
 import { createPersistentStores, SESSION_TTL_ENV } from '../src/pairing/persistentStores.js';
-import { OWNER_PRIMARY_WALLET } from '../src/core/walletRoles.js';
 import { createPairingHandler } from '../src/pairing/server.js';
 import { mockFacilitator, structuralPayload } from '../src/commerce/simulation.js';
 import { agentWalletsPort } from '../src/x402/agentSenderSigning.js';
@@ -59,11 +58,14 @@ const test = (name: string, fn: () => Promise<void> | void) => tests.push([name,
 const CAIP2 = 'ccd:4221332d34e1694168c2a0c0b3fd0f27';
 const GENESIS = '4221332d34e1694168c2a0c0b3fd0f273809612cb13d000d5c2e00e85f50f796';
 const NOW_MS = 1_000_000_000_000;
-// Agent 1004 fixture: the pairing signer and the provisioning authorizer
-// differ (live shape). A session evidences the pairing, so it binds the
-// signer — never the authorizer.
+// Agent 1004 fixture (live shape): the pairing signer and the provisioning
+// authorizer are the same account — the registry owner 4dWn…. A session
+// evidences the pairing, so it binds the signer; presenting any other
+// account (here the operator grantor 3o2g…, owner of #1500) fails
+// validation. The grantor is also the pairing signer for agent 1500.
 const SIGNER = '4dWn8miA4PB7qE7mQpAPtG71JNWz5BBsNJPuq98znRF5evZg4d';
-const AUTHORIZER = OWNER_PRIMARY_WALLET; // 3o2g…
+const AUTHORIZER = '4dWn8miA4PB7qE7mQpAPtG71JNWz5BBsNJPuq98znRF5evZg4d';
+const GRANTOR = '3o2gp4jwrDA7ctB2pwp4dqXVuxqboEYVPAuyn2RnQUuVi9y2Zf';
 const AGENT_ACCOUNT = '3whdieGHx43KKRwQYbC5pAUdmWZ61B7yreNRU9i36MtdCvajR8';
 const FEE_PAYER = '3xRV448QMiTDyeAdiS9FfzZLWFUnKqTJZ2bx2aNd44zksrSxUK';
 const PAY_TO = '4dWn8miA4PB7qE7mQpAPtG71JNWz5BBsNJPuq98znRF5evZg4d';
@@ -150,10 +152,14 @@ async function buildServer(opts: { withSessions?: boolean; ttlSeconds?: number }
     sponsorReadiness: () => 'ready',
   });
   const signerKey = makeTestKey(SIGNER);
-  const authorizerKey = makeTestKey(AUTHORIZER);
+  // Same account as the signer for #1004, so the same key: one account
+  // has one fixture key. A second keypair for the same address would
+  // overwrite the first in the account-info map and break verification.
+  const authorizerKey = signerKey;
+  const grantorKey = makeTestKey(GRANTOR);
   const infos = new Map<string, unknown>([
     [SIGNER, signerKey.accountInfo],
-    [AUTHORIZER, authorizerKey.accountInfo],
+    [GRANTOR, grantorKey.accountInfo],
   ]);
   const getAccountInfo = async (address: string) => (infos.get(address) ?? null) as unknown as AccountInfo;
   const chain = {
@@ -209,7 +215,7 @@ async function buildServer(opts: { withSessions?: boolean; ttlSeconds?: number }
   });
   return {
     port: h.port, close: h.close, clock, pairing, sessions, walletSession, manager,
-    permissions, signerKey, authorizerKey,
+    permissions, signerKey, authorizerKey, grantorKey,
   };
 }
 
@@ -465,7 +471,7 @@ test('08. supersede: a second session for the same tuple revokes the first', asy
   }
 });
 
-test('09. session binds the pairing signer, not the provisioning authorizer', async () => {
+test('09. session binds the pairing signer; the operator grantor is bound to nothing', async () => {
   const stack = await buildServer();
   try {
     const pair = await pairAgent(stack, '1004', SIGNER, stack.signerKey);
@@ -474,16 +480,18 @@ test('09. session binds the pairing signer, not the provisioning authorizer', as
     const res = await api(stack.port, '/api/session', { headers: bearer(token) });
     eq(res.status, 200, 'validate status');
     eq(res.json.session.walletAddress, SIGNER, 'session walletAddress is the pairing signer (4dWn…)');
-    notOk(res.json.session.walletAddress === AUTHORIZER, 'session is not bound to the authorizer (3o2g…)');
-    // The wallet record itself belongs to the authorizer — the two
-    // identities stay distinct.
-    const wallets = await api(stack.port, `/api/wallets?owner=${AUTHORIZER}`);
+    notOk(res.json.session.walletAddress === GRANTOR, 'session is not bound to the operator grantor (3o2g…)');
+    // The wallet record itself belongs to the authorizer — for #1004 the
+    // authorizer is the same account as the pairing signer, so the
+    // session and the wallet agree on the owner; the grantor owns
+    // neither the session nor the wallet.
+    const wallets = await api(stack.port, `/api/wallets?owner=${AUTHORIZER}`, { headers: bearer(token) });
     eq(wallets.status, 200, 'wallet read status');
     eq(wallets.json.wallets.length, 1, 'one wallet for the authorizer');
     eq(wallets.json.wallets[0].walletId, walletId, 'wallet id');
     eq(wallets.json.wallets[0].ownerWalletAddress, AUTHORIZER, 'wallet owner is the authorizer');
     eq(wallets.json.wallets[0].agentId, '1004', 'wallet agent is 1004');
-    // Dashboard-side binding check: presenting the authorizer account
+    // Dashboard-side binding check: presenting the grantor account
     // against this session fails validation; presenting the signer passes.
     const credential = { id: pair.session!.id, secret: pair.session!.secret, token, expiresAt: pair.session!.expiresAt };
     ok(
@@ -491,8 +499,8 @@ test('09. session binds the pairing signer, not the provisioning authorizer', as
       'signer presentation validates',
     );
     notOk(
-      simulateValidateSession(credential, res.json, { account: AUTHORIZER, agentId: '1004', network: CAIP2 }),
-      'authorizer presentation fails validation (fail-closed)',
+      simulateValidateSession(credential, res.json, { account: GRANTOR, agentId: '1004', network: CAIP2 }),
+      'grantor presentation fails validation (fail-closed)',
     );
   } finally {
     await stack.close();
@@ -503,12 +511,12 @@ test('10. a session for one agent cannot validate as another agent’s', async (
   const stack = await buildServer();
   try {
     const pair1004 = await pairAgent(stack, '1004', SIGNER, stack.signerKey);
-    const pair1500 = await pairAgent(stack, '1500', AUTHORIZER, stack.authorizerKey);
+    const pair1500 = await pairAgent(stack, '1500', GRANTOR, stack.grantorKey);
     const token1500 = `${pair1500.session!.id}.${pair1500.session!.secret}`;
     const res = await api(stack.port, '/api/session', { headers: bearer(token1500) });
     eq(res.status, 200, 'agent 1500 session validates as itself');
     eq(res.json.session.agentId, '1500', 'server returns the session’s own agent, never a presented one');
-    eq(res.json.session.walletAddress, AUTHORIZER, 'agent 1500 session binds its own signer');
+    eq(res.json.session.walletAddress, GRANTOR, 'agent 1500 session binds its own signer');
     const credential1500 = {
       id: pair1500.session!.id, secret: pair1500.session!.secret,
       token: token1500, expiresAt: pair1500.session!.expiresAt,
@@ -518,7 +526,7 @@ test('10. a session for one agent cannot validate as another agent’s', async (
       'agent 1500 session fails the agent 1004 context check',
     );
     ok(
-      simulateValidateSession(credential1500, res.json, { account: AUTHORIZER, agentId: '1500', network: CAIP2 }),
+      simulateValidateSession(credential1500, res.json, { account: GRANTOR, agentId: '1500', network: CAIP2 }),
       'agent 1500 session passes its own context check',
     );
     void pair1004;
@@ -534,23 +542,31 @@ test('11. session failure does not bypass payment: prepare + skills invoke still
     const { pairingId } = await provisionAgent1004(stack);
     await grantAgent1004(stack, pairingId);
     const token = `${pair.session!.id}.${pair.session!.secret}`;
-    const prepareBody = { agentId: '1004', ownerWalletAddress: SIGNER, network: CAIP2 };
-    const skillBody = { agentId: '1004', ownerWalletAddress: SIGNER, network: CAIP2, skill: 'wallet_get_status', args: {} };
-    const checkMismatch = async (label: string, headers?: Record<string, string>) => {
+    // Combined fixture: the wallet is provisioned under AUTHORIZER,
+    // which is the pairing signer, so both mismatches present
+    // GRANTOR (never the wallet owner, never the session owner).
+    const prepareBody = { agentId: '1004', ownerWalletAddress: GRANTOR, network: CAIP2 };
+    const skillBody = { agentId: '1004', ownerWalletAddress: GRANTOR, network: CAIP2, skill: 'wallet_get_status', args: {} };
+    // Prepare and skills invoke are owner-scoped. Without a usable
+    // session both are 401 and never reach the presenter check; with a
+    // live session for the pairing signer, the wrong presenter is
+    // still refused with owner_mismatch.
+    const checkMismatch = async (label: string, headers: Record<string, string> | undefined, expectedPrepare: number) => {
       const prep = await api(stack.port, '/api/x402/prepare', { body: prepareBody, ...(headers ? { headers } : {}) });
-      eq(prep.status, 422, `${label}: prepare status`);
-      eq(prep.json.error, 'owner_mismatch', `${label}: prepare still enforces owner_mismatch`);
+      eq(prep.status, expectedPrepare, `${label}: prepare status`);
+      if (expectedPrepare !== 401) eq(prep.json.error, 'owner_mismatch', `${label}: prepare still enforces owner_mismatch`);
       const skill = await api(stack.port, '/api/skills/invoke', { body: skillBody, ...(headers ? { headers } : {}) });
-      eq(skill.status, 422, `${label}: skills status`);
-      ok(JSON.stringify(skill.json).includes('owner_mismatch'), `${label}: skills still enforces owner_mismatch`);
+      eq(skill.status, expectedPrepare === 401 ? 401 : 403, `${label}: skills status`);
+      if (expectedPrepare !== 401) ok(JSON.stringify(skill.json).includes('owner_mismatch'), `${label}: skills still enforces owner_mismatch`);
     };
-    // No session at all.
-    await checkMismatch('no session');
-    // Live session presented — the payment gate does not consult it.
-    await checkMismatch('live session', bearer(token));
+    // No session at all: prepare refuses the unauthenticated call.
+    await checkMismatch('no session', undefined, 401);
+    // Live session presented: authenticated, but the body presenter does
+    // not match the session owner — refused 403 before the checkout gate.
+    await checkMismatch('live session', bearer(token), 403);
     // Expired session presented.
     stack.clock.ms += 3601_000;
-    await checkMismatch('expired session', bearer(token));
+    await checkMismatch('expired session', bearer(token), 401);
     // Revoked session presented: mint a fresh one (the pair session is
     // expired now) and revoke it through the endpoint.
     stack.clock.ms = NOW_MS;
@@ -559,18 +575,22 @@ test('11. session failure does not bypass payment: prepare + skills invoke still
     });
     const revoke = await api(stack.port, '/api/session/revoke', { body: {}, headers: bearer(fresh.token) });
     eq(revoke.json.revoked, true, 'fresh session revoked for the test');
-    await checkMismatch('revoked session', bearer(fresh.token));
-    // Positive control: the authorizer (not the signer) prepares and
-    // invokes with no session at all — the gate is the presenter check,
-    // not the bearer.
+    await checkMismatch('revoked session', bearer(fresh.token), 401);
+    // Positive control: the authorizer prepares and invokes with its own
+    // live session (prepare requires the bearer that binds the tuple).
+    const authorizerSession = stack.sessions.createSession({
+      walletAddress: AUTHORIZER, agentId: '1004', network: CAIP2, pairingId, supersede: true,
+    });
     const prepOk = await api(stack.port, '/api/x402/prepare', {
       body: { agentId: '1004', ownerWalletAddress: AUTHORIZER, network: CAIP2 },
+      headers: bearer(authorizerSession.token),
     });
     eq(prepOk.status, 200, 'authorizer prepare status');
     eq(prepOk.json.ok, true, 'authorizer prepare ok');
     ok(prepOk.json.checkout, 'authorizer prepare returns a checkout');
     const skillOk = await api(stack.port, '/api/skills/invoke', {
       body: { agentId: '1004', ownerWalletAddress: AUTHORIZER, network: CAIP2, skill: 'wallet_get_status', args: {} },
+      headers: bearer(authorizerSession.token),
     });
     eq(skillOk.status, 200, 'authorizer skills status');
     eq(skillOk.json.ok, true, 'authorizer skills ok');

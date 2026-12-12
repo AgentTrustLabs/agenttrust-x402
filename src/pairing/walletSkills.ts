@@ -363,7 +363,10 @@ function serialiseStatus(w: WalletRecord) {
     lifecycle: w.status,
     fundingStatus: w.fundingStatus,
     balanceMicroCcd: w.balanceMicroCcd,
-    onChainAccount: w.accountAddress !== null,
+    // Stored-address presence only: this layer has no chain reader, so
+    // it cannot claim the account exists on chain. A stored address
+    // means the wallet was provisioned with one, nothing more.
+    accountAddressPresent: w.accountAddress !== null,
     locallyProvisionedOnly: w.accountAddress === null,
     createdAt: w.createdAt,
     updatedAt: w.updatedAt,

@@ -25,6 +25,7 @@ import {
   managerSignerPort,
   type EmbeddedWalletContext,
   type DecideApprovalResult,
+  type ApprovalApprover,
 } from './embeddedWalletContext.js';
 import type { AgenticWalletManager } from './agenticWallet.js';
 import type { PairingStore } from './pairing.js';
@@ -49,6 +50,8 @@ export interface AgentWalletContextRegistryOptions {
    * capacity twice.
    */
   resolveReservationId?: (digestHex: string) => string | undefined;
+  /** Policy engine forwarded to the contexts (the approve path refuses without it). */
+  policy?: unknown;
 }
 
 export interface AgentWalletContextRegistry {
@@ -68,6 +71,9 @@ export interface AgentWalletContextRegistry {
   decideApproval(args: {
     approvalToken: string;
     decision: 'approve' | 'reject';
+    requestHash: string;
+    approver: ApprovalApprover;
+    origin?: string;
   }): Promise<DecideApprovalResult>;
   /** Number of cached contexts. */
   count(): number;
@@ -93,6 +99,11 @@ export function createAgentWalletContextRegistry(
       sessionId,
       walletId: wallet.walletId,
       expectedSender: wallet.accountAddress,
+      ...(opts.policy !== undefined ? { policy: opts.policy } : {}),
+      agentId: pairing.agentId,
+      ownerWalletAddress: wallet.ownerWalletAddress,
+      pairingSignerAddress: pairing.walletAddress,
+      network: pairing.network,
       signer: managerSignerPort(opts.manager, {
         walletId: wallet.walletId,
         agentId: pairing.agentId,
@@ -136,6 +147,9 @@ export function createAgentWalletContextRegistry(
   async function decideApproval(args: {
     approvalToken: string;
     decision: 'approve' | 'reject';
+    requestHash: string;
+    approver: ApprovalApprover;
+    origin?: string;
   }): Promise<DecideApprovalResult> {
     for (const { context } of contexts.values()) {
       const result = await context.decideApproval(args);

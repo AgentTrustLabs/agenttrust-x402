@@ -50,7 +50,15 @@ import { A2A_CALLER_AGENT_ID_KEY, A2A_CALLER_WALLET_ID_KEY, A2A_SKILL_ID_KEY } f
 import type { PaymentRequirements } from '@x402/core/types';
 
 export interface A2AClientOptions {
-  /** Per-agent base URL, e.g. "http://127.0.0.1:4020/a2a/agents/1004" (no trailing slash). */
+  /**
+   * Per-agent base URL, e.g. "http://127.0.0.1:4020/a2a/agents/1004" (no
+   * trailing slash). This is chosen by the operator running the client —
+   * a local agent on loopback is a legitimate target — so it is never
+   * derived from untrusted registry data here. A registry-supplied card
+   * URL must go through the pinned card transport instead. The card
+   * itself cannot move the client: an interface URL on another origin
+   * is ignored, and redirects are never followed.
+   */
   baseUrl: string;
   /** Pre-fetched card (skips the discovery fetch). */
   card?: AgentCard;
@@ -104,17 +112,31 @@ export class A2AClient {
     return card as AgentCard;
   }
 
-  /** The JSON-RPC endpoint, from the card when known, else the base convention. */
+  /**
+   * The JSON-RPC endpoint, from the card when known, else the base
+   * convention. A card-supplied interface URL is honoured only on the
+   * same origin the operator chose: a card must not be able to move
+   * task calls (and the task token they carry) to another host.
+   */
   jsonRpcUrl(): string {
     const fromCard = this.card?.supportedInterfaces?.[0]?.url;
-    return typeof fromCard === 'string' && fromCard.length > 0 ? fromCard : `${this.baseUrl}/jsonrpc`;
+    if (typeof fromCard === 'string' && fromCard.length > 0) {
+      try {
+        if (new URL(fromCard).origin === new URL(this.baseUrl).origin) return fromCard;
+      } catch {
+        // Unparseable card URL: fall through to the base convention.
+      }
+    }
+    return `${this.baseUrl}/jsonrpc`;
   }
 
   private async fetchWithTimeout(url: string, init: RequestInit): Promise<Response> {
     const ac = new AbortController();
     const timer = setTimeout(() => ac.abort(), this.timeoutMs);
     try {
-      return await this.fetchFn(url, { ...init, signal: ac.signal });
+      // Redirects are never followed: a 3xx is surfaced to the caller
+      // instead of bouncing the request (and its headers) elsewhere.
+      return await this.fetchFn(url, { ...init, redirect: 'manual', signal: ac.signal });
     } finally {
       clearTimeout(timer);
     }

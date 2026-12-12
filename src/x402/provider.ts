@@ -1,4 +1,5 @@
 import type { PaymentRequirements } from '@x402/core/types';
+import { DatabaseSync } from 'node:sqlite';
 
 /**
  * Reusable local HTTP x402 provider (resource server).
@@ -77,18 +78,54 @@ export type ProviderOutcome =
   | { status: 200; body: unknown; reason: 'paid'; transaction: string };
 
 /**
- * In-memory replay store.
+ * Consumed-payment replay store.
  *
  * Two indexes: consumed transaction hashes and consumed request identifiers. Both are
  * checked and claimed synchronously before the resource is released, so two concurrent
  * redemptions of the same proof can never both succeed.
+ *
+ * With a file path the claims are durable (SQLite, WAL, synchronous=FULL):
+ * a payment consumed before a restart is still refused after it, and the
+ * unique constraints make the claim atomic across processes sharing the
+ * file. A claim that cannot be recorded returns false, so the resource
+ * is withheld rather than released on an unrecorded consumption. Without
+ * a path the store is in-memory only (tests and one-shot processes).
  */
 export class ReplayStore {
   private readonly hashes = new Set<string>();
   private readonly requestIds = new Set<string>();
+  private readonly db: DatabaseSync | null;
+
+  constructor(path?: string) {
+    if (path === undefined) {
+      this.db = null;
+      return;
+    }
+    this.db = new DatabaseSync(path);
+    this.db.exec('PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL; PRAGMA busy_timeout = 5000;');
+    this.db.exec(
+      `CREATE TABLE IF NOT EXISTS consumed_payments (
+         request_id TEXT PRIMARY KEY,
+         tx_hash TEXT NOT NULL UNIQUE,
+         claimed_at INTEGER NOT NULL
+       )`,
+    );
+  }
 
   /** Atomically claim a (requestId, txHash) pair. Returns false when either is already used. */
   claim(requestId: string, txHash: string): boolean {
+    if (this.db !== null) {
+      try {
+        this.db
+          .prepare('INSERT INTO consumed_payments (request_id, tx_hash, claimed_at) VALUES (?, ?, ?)')
+          .run(requestId, txHash, Math.floor(Date.now() / 1000));
+        return true;
+      } catch {
+        // Already consumed, or the claim could not be recorded: either
+        // way the payment must not unlock the resource again.
+        return false;
+      }
+    }
     if (this.hashes.has(txHash) || this.requestIds.has(requestId)) return false;
     this.hashes.add(txHash);
     this.requestIds.add(requestId);
@@ -96,11 +133,21 @@ export class ReplayStore {
   }
 
   hasHash(txHash: string): boolean {
+    if (this.db !== null) {
+      return this.db.prepare('SELECT 1 FROM consumed_payments WHERE tx_hash = ?').get(txHash) !== undefined;
+    }
     return this.hashes.has(txHash);
   }
 
   hasRequestId(requestId: string): boolean {
+    if (this.db !== null) {
+      return this.db.prepare('SELECT 1 FROM consumed_payments WHERE request_id = ?').get(requestId) !== undefined;
+    }
     return this.requestIds.has(requestId);
+  }
+
+  close(): void {
+    this.db?.close();
   }
 }
 

@@ -62,9 +62,11 @@ import {
   classifyDirectPayOutcome,
   decideFromChain,
 } from '../src/x402/directPaySettlement.js';
+import { TESTNET } from '../src/core/types.js';
+import { AgentRegistryMcp } from '../src/registry/mcpClient.js';
+import { resolveRegistryOwner } from '../src/pairing/agentTrust.js';
 
 const NETWORK = CCD_TESTNET_CAIP2;
-const OWNER = '3o2gp4jwrDA7ctB2pwp4dqXVuxqboEYVPAuyn2RnQUuVi9y2Zf';
 const AGENT_ID = '1004';
 const SENDER = '32VsMpTYVive9NbxYWdZw8AE5YYxNbkxmXfqocvUJaU7XdDU2E';
 const RECIPIENT = '4dWn8miA4PB7qE7mQpAPtG71JNWz5BBsNJPuq98znRF5evZg4d';
@@ -121,6 +123,29 @@ export function buildDirectPayEnvelope(args: {
   };
 }
 
+/**
+ * Resolve the registry owner account for one agent token id, live from
+ * the CIS-8004 registry. The owner is registry state, never a constant:
+ * after the owner migration the wallet record is keyed to the registry
+ * owner, so the record lookup below uses the resolved owner. A registry
+ * that cannot be read, a missing record, or a non-active record fails
+ * here — the script never proceeds with a guessed owner.
+ */
+async function ownerAccountForAgent(agentId: string): Promise<string> {
+  const registryUrl = process.env.AGENTTRUST_REGISTRY_URL ?? TESTNET.mcpUrl;
+  const registry = new AgentRegistryMcp(registryUrl, 'testnet');
+  const resolution = await resolveRegistryOwner(
+    async (_network, tokenId) => {
+      const record = await registry.callToolRaw<Record<string, unknown>>('agent_of', { token_id: tokenId });
+      return { agents: [record] };
+    },
+    agentId,
+    NETWORK,
+  );
+  if (!resolution.ok) fail(`registry owner lookup failed for agent ${agentId}: ${resolution.reason}`);
+  return resolution.ownerAccount;
+}
+
 async function main(): Promise<void> {
   const stateDbPath =
     process.env.AGENTTRUST_STATE_DB ?? '/home/ubuntu/agenttrust-e2e-staging/state/e2e.sqlite';
@@ -132,6 +157,16 @@ async function main(): Promise<void> {
   const uid = typeof process.getuid === 'function' ? process.getuid() : -1;
   if (uid === 0) fail('refusing to run as root (uid 0)');
 
+  // Wallet-record owner key for agent 1004's provisioned wallet: the
+  // registry owner, resolved live. Against a record that still names the
+  // previous owner the lookup below fails closed.
+  const OWNER = await ownerAccountForAgent(AGENT_ID);
+
+  // The factory re-derives `<dir>/pairing-permissions.db` from a directory
+  // unless AGENTTRUST_STATE_DB names the file explicitly, so passing only
+  // the directory would silently open a different database than the one
+  // resolved above. Pin the resolved file explicitly before opening.
+  process.env.AGENTTRUST_STATE_DB = stateDbPath;
   const stateDir = dirname(stateDbPath);
   const stores = createPersistentStores(stateDir);
   const permissions = stores.permissions;

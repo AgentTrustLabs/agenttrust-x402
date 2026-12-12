@@ -70,6 +70,7 @@ test('card: v1.0 shape, extension declared required:true, paid skill present whe
   const ids = card.skills.map((s) => s.id);
   ok(ids.includes('echo'), 'echo skill advertised');
   ok(ids.includes('reverse_text'), 'reverse_text advertised when payTo is set');
+  ok(card.description.includes('paid skills settle via x402'), 'description promises paid settlement only when a paid skill is registered');
   ok(card.capabilities.streaming === true, 'streaming capability declared');
   ok(card.capabilities.pushNotifications === false, 'push notifications declared unsupported');
 });
@@ -79,6 +80,8 @@ test('card: paid skill NOT advertised without an on-chain payTo account', () => 
   const ids = card.skills.map((s) => s.id);
   ok(ids.includes('echo'), 'echo still advertised');
   notOk(ids.includes('reverse_text'), 'reverse_text NOT advertised without payTo');
+  notOk(card.description.includes('paid skills settle'), 'description does not promise paid skills when none are registered');
+  ok(card.description.includes('no paid skill is registered'), 'description states no paid skill is registered');
   eq(validateAgentCard(card).length, 0, 'card still validates without the paid skill');
 });
 

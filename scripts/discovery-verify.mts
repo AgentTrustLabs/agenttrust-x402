@@ -14,6 +14,7 @@ import {
   readToolSchema,
   assertToolAccepts,
   verifyAgent,
+  fetchCardBytes,
   localSha256,
   BADGE_EXTENSION_URI,
 } from '../src/verify/crossAgent.js';
@@ -103,10 +104,16 @@ console.log('[3] GET agent_uri (raw bytes)');
 const record = (discovery as any).agents.find((a: any) => Number(a.token_id) === TOKEN_ID);
 if (!record) throw new Error('token 1004 not present in discovery results');
 
-const cardRes = await fetch(record.agent_uri);
-const status = cardRes.status;
-const contentType = cardRes.headers.get('content-type');
-const rawBytes = new Uint8Array(await cardRes.arrayBuffer());
+// The agent_uri comes from the registry record, so it is reached through
+// the pinned transport: every DNS answer is validated and the connection
+// goes to the validated address; redirects are never followed.
+const cardFetch = await fetchCardBytes(record.agent_uri, undefined);
+if (!cardFetch.ok || !cardFetch.bytes) {
+  throw new Error(`card fetch refused or failed: ${cardFetch.error ?? `HTTP ${cardFetch.status}`}`);
+}
+const status = cardFetch.status;
+const contentType = cardFetch.contentType;
+const rawBytes = cardFetch.bytes;
 writeFileSync(`${OUT}/08-agent-card.raw.json`, Buffer.from(rawBytes));
 
 save('09-card-fetch-meta.json', {
@@ -171,13 +178,6 @@ const result = await verifyAgent({
     ownerAccount: OWNER,
   },
   discoveryPayload: discovery,
-  fetchImpl: (u: string) =>
-    fetch(u).then(r => ({
-      ok: r.ok,
-      status: r.status,
-      headers: { get: (n: string) => r.headers.get(n) },
-      arrayBuffer: () => r.arrayBuffer(),
-    })),
   badge,
 });
 

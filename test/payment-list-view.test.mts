@@ -91,7 +91,7 @@ test('01. live section sits above the archive section, each with its own mount',
   ok(liveMount >= 0, 'live mount exists');
   ok(archiveMount > liveMount, 'live mount comes before the archive mount');
   ok(html.includes('Live Settlements — Facilitator Records'), 'live section heading present');
-  ok(html.includes('Earlier Settlements — 11 November 2026'), 'archive section heading present');
+  ok(html.includes('Earlier settlements — 25–30 November 2026'), 'archive section heading present');
   ok(html.includes('HISTORICAL ARCHIVE'), 'archive label present');
 });
 

@@ -128,6 +128,16 @@ const ppidOf = (pid: number): number => {
   }
 };
 
+// Orphans on this host reparent to PID 1 OR to the user-session systemd
+// subreaper (user@1001's manager), depending on session ancestry. Both are
+// external reapers outside the test tree; accepting either does not weaken
+// the alive / not-in-tree / not-signalled checks that consume the predicate.
+const commOf = (pid: number): string => {
+  try { return readFileSync(`/proc/${pid}/comm`, 'utf8').trim(); } catch { return ''; }
+};
+const isExternalReaper = (ppid: number): boolean => ppid === 1 || commOf(ppid) === 'systemd';
+
+
 /** PGID of a PID from /proc/<pid>/stat (read-only observation). */
 const pgidOf = (pid: number): number => {
   try {
@@ -384,7 +394,7 @@ if (!sudoChainAvailable) {
     await sleep(800); // intermediate bash exits; decoy reparents to init
     const snapBefore = snapshotTree(chain.pid as number);
     const decoyPid = scanPidByCmdlinePrefix('OSREG-DECOY-SAME-GROUP-OSREG=DECOYX');
-    check('04x-a. same-group decoy exists, reparented to init (PPID 1)', decoyPid > 0 && ppidOf(decoyPid) === 1 && isAlive(decoyPid), `decoy pid=${decoyPid} ppid=${decoyPid > 0 ? ppidOf(decoyPid) : -1}`);
+    check('04x-a. same-group decoy exists, reparented to an external reaper (PPID 1 or user systemd subreaper)', decoyPid > 0 && isExternalReaper(ppidOf(decoyPid)) && isAlive(decoyPid), `decoy pid=${decoyPid} ppid=${decoyPid > 0 ? ppidOf(decoyPid) : -1}`);
     check('04x-b. decoy shares the chain process group (PGID == sudo PID)', decoyPid > 0 && pgidOf(decoyPid) === chain.pid, `decoy pgid=${decoyPid > 0 ? pgidOf(decoyPid) : -1} chain pgid=${chain.pid}`);
     check('04x-c. decoy is NOT a snapshot descendant (not in the helper tree)', decoyPid > 0 && !snapBefore.has(decoyPid), `decoy pid=${decoyPid} snapshot-size=${snapBefore.size}`);
     check('04x-d. leaf alive before stop', leafPid > 0 && isAlive(leafPid), `leaf pid=${leafPid}`);
@@ -414,7 +424,8 @@ if (!sudoChainAvailable) {
     const snapBefore = snapshotTree(chain.pid as number);
     const decoyPid = scanPidByCmdlinePrefix('OSREG-DECOY-SAME-GROUP-OSREG=DECOYY');
     check('04y-a. control decoy alive before the group signal', decoyPid > 0 && isAlive(decoyPid), `decoy pid=${decoyPid}`);
-    spawnSync('sudo', ['-n', 'kill', '-TERM', `-${chain.pid as number}`], { stdio: 'ignore' });
+    // util-linux kill ignores a bare -PGID (parses it as an option); `--` is required.
+    spawnSync('sudo', ['-n', 'kill', '-TERM', '--', `-${chain.pid as number}`], { stdio: 'ignore' });
     await sleep(1500);
     check('04y-b. CONTROL: the root-delivered group signal KILLS the same-group decoy (old behaviour)', decoyPid > 0 && !isAlive(decoyPid), `decoy pid=${decoyPid}`);
     check('04y-c. CONTROL: the root group signal also kills the leaf (root reaches every UID)', leafPid > 0 && !isAlive(leafPid), `leaf pid=${leafPid}`);
@@ -448,7 +459,7 @@ if (!sudoChainAvailable) {
   } catch {
     /* gone */
   }
-  check('05b. grandchild reparented to init (PPID 1) after the middle died', orphanPpid === 1 && isAlive(orphan), `orphan pid=${orphan} ppid=${orphanPpid}`);
+  check('05b. grandchild reparented to an external reaper (PPID 1 or user systemd subreaper) after the middle died', isExternalReaper(orphanPpid) && isAlive(orphan), `orphan pid=${orphan} ppid=${orphanPpid}`);
   const res = await stopSpawnedOwner(owner);
   check('05c. stop reports unverified (tree unreachable from a dead root)', res.verified === false && res.ambiguous === true, `verified=${res.verified} ambiguous=${res.ambiguous}`);
   check('05d. NO signal was sent for the unverified tree (neither path)', res.signaledViaSudo.length === 0 && res.signaledDirect.length === 0, `signaledViaSudo=${res.signaledViaSudo.join(',')} signaledDirect=${res.signaledDirect.join(',')}`);

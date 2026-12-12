@@ -34,6 +34,7 @@
  */
 
 import { eq, ok } from './helpers.mjs';
+import { PermissionManager } from '../src/pairing/permissions.js';
 import { createHash, generateKeyPairSync, sign as edSign, verify as edVerify, createPublicKey } from 'node:crypto';
 import {
   AccountAddress,
@@ -1646,7 +1647,7 @@ test('52. executor evidence passes the state machine evidence gate for every ver
   ok(paired.ok, 'pairing seeds');
   const store = new WalletStore({ path: ':memory:' });
   const keyStore = new InMemoryWalletKeyStore();
-  const mgr = new AgenticWalletManager({ store, keyStore, pairingStore: pairing, now: () => 1_000_000_000_000 });
+  const mgr = new AgenticWalletManager({ store, keyStore, pairingStore: pairing, permissions: new PermissionManager({ now: () => 1_000_000_000_000 }), now: () => 1_000_000_000_000 });
   const provisionKey = makeTestKey();
   const provisionChallenge = createWalletChallenge({ ownerWalletAddress: SENDER, agentId: 'agent-1', network: CAIP2, action: 'provision' });
   const provisionSig = await signMessage(AccountAddress.fromBase58(SENDER), provisionChallenge.message, provisionKey.signer as never);

@@ -131,7 +131,7 @@ export async function resolveRegistryOwner(
   network: string,
   timeoutMs = 10_000,
 ): Promise<
-  | { ok: true; ownerAccount: string; agentWallet: string | null; status: string | null }
+  | { ok: true; ownerAccount: string; agentWallet: string | null; status: string | null; metadataHashHex: string | null; agentUri: string | null }
   | { ok: false; reason: string }
 > {
   const tokenId = Number(agentId);
@@ -181,5 +181,11 @@ export async function resolveRegistryOwner(
     ownerAccount,
     agentWallet: typeof found.record.agent_wallet === 'string' ? found.record.agent_wallet : null,
     status: typeof found.record.status === 'string' ? found.record.status : null,
+    // Per-token identity facts from the same record: the on-chain
+    // metadata hash the served card must match, and the registered
+    // card URI. Null when the record names none — the caller reports
+    // that honestly instead of substituting another token's values.
+    metadataHashHex: typeof found.record.metadata_hash_hex === 'string' ? found.record.metadata_hash_hex : null,
+    agentUri: typeof found.record.agent_uri === 'string' ? found.record.agent_uri : null,
   };
 }

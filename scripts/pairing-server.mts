@@ -8,9 +8,10 @@
  * old "read-only" claim no longer holds, and is not repeated here):
  *   - Agent-wallet keys for provisioned wallets live in the encrypted
  *     vault (`VaultKeyStore`, one AES-256-GCM file per wallet, 0600),
- *     unlocked explicitly by the operator at startup (passphrase from
- *     the environment or a hidden terminal prompt) or later via the
- *     loopback-only `POST /api/vault/unlock`. While locked, provisioning
+ *     unlocked explicitly by the operator — a hidden terminal prompt
+ *     at startup, or later via the loopback-only
+ *     `POST /api/vault/unlock`. The launcher never unlocks from the
+ *     environment, so a restart returns the vault to locked. While locked, provisioning
  *     and signing fail closed with `vault_locked` instead of silently
  *     behaving as if no key exists; the vault re-locks on shutdown and
  *     after the idle TTL. A key is NEVER used without an explicit user
@@ -47,6 +48,20 @@
  *                                recipient. The guard never supplies
  *                                another address: set the variable
  *                                explicitly to start the server.
+ *   AGENTTRUST_FACILITATOR_URL      default unset — the HTTP facilitator
+ *                                this server settles through (real mode).
+ *                                When set, checkout verify + settle go
+ *                                to that URL. When unset, only the
+ *                                explicit AGENTTRUST_X402_MOCK_FACILITATOR=1
+ *                                runs the mock; with neither set the
+ *                                server refuses to start.
+ *   AGENTTRUST_X402_MOCK_FACILITATOR
+ *                                default unset — set to exactly '1' to
+ *                                run the mock facilitator (staging
+ *                                rehearsal only). The mock never settles
+ *                                a real transaction. Any other value is
+ *                                not the explicit flag and does not
+ *                                enable the mock.
  *   AGENTTRUST_X402_FEE_PAYER    default unset — the facilitator sponsor
  *                                address, announced in the 402 requirement's
  *                                extra.feePayer. Without it, checkout
@@ -73,21 +88,26 @@
  *                                loopback http://127.0.0.1:<port> and
  *                                http://localhost:<port>.
  *   AGENTTRUST_OWNER_PRIMARY_ACCOUNT
- *                                default OWNER_PRIMARY_WALLET (3o2g…) — the
- *                                owner primary account shown by the page.
+ *                                the owner primary account shown by the page.
  *                                Display/role value only; authorization
  *                                always uses the pairing record's wallet
- *                                address.
+ *                                address. When unset, /api/config reports
+ *                                no owner (null, fail closed) instead of
+ *                                a static default.
  *   AGENTTRUST_VAULT_DIR         default <repo>/agent-vault — the encrypted
  *                                key vault root (0700). Never a shared or
  *                                world-readable directory.
- *   AGENTTRUST_VAULT_PASSPHRASE  unlock the vault at startup from this value.
- *                                Read once, then deleted from the environment
- *                                so it never survives in `process.env`. When
- *                                unset and stdin is a terminal, the operator
- *                                is prompted (hidden input); otherwise the
- *                                vault starts locked — unlock it later via
- *                                POST /api/vault/unlock (loopback only).
+ *   AGENTTRUST_VAULT_PASSPHRASE  NOT read by this launcher. The vault
+ *                                always starts locked: a passphrase in
+ *                                the environment is deleted unseen at
+ *                                startup and never unlocks anything.
+ *                                The operator unlocks after startup
+ *                                from the hidden terminal prompt (stdin
+ *                                is a terminal) or via POST
+ *                                /api/vault/unlock (loopback only).
+ *                                One-shot operator scripts (migration,
+ *                                rotation) still read it from their own
+ *                                environment.
  *   AGENTTRUST_VAULT_IDLE_TTL_SECONDS
  *                                default 900 — lock the vault after this many
  *                                seconds without any unlock, staging, sealing,
@@ -110,33 +130,45 @@
 
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { existsSync, readFileSync } from 'node:fs';
-import { extname, join, normalize } from 'node:path';
+import { extname, dirname, join, normalize } from 'node:path';
 import { TESTNET } from '../src/core/types.js';
 import { createPersistentStores, resolveStateDbPath } from '../src/pairing/persistentStores.js';
 import { TESTNET_GENESIS_HASH, WalletSession } from '../src/pairing/walletSession.js';
-import { createAgentIdentityVerifier } from '../src/pairing/agentTrust.js';
-import { AgenticWalletManager } from '../src/pairing/agenticWallet.js';
+import { createAgentIdentityVerifier, resolveRegistryOwner } from '../src/pairing/agentTrust.js';
+import { assertSigningDeps, authorizeSigningSync } from '../src/pairing/signingBoundary.js';
+import { AgenticWalletManager, resolveSponsorReadiness, type SponsorReadinessState } from '../src/pairing/agenticWallet.js';
 import { WalletStore } from '../src/pairing/walletStore.js';
 import { VaultKeyStore } from '../src/pairing/embeddedVault.js';
-import { OWNER_PRIMARY_WALLET, assertAgreedPayTo } from '../src/core/walletRoles.js';
+import { assertAgreedPayTo, ownerAccountForAgent } from '../src/core/walletRoles.js';
 import { resolveMaxSinglePaymentMicroCcd } from '../src/payments/paymentLimits.js';
 import { WalletSkills } from '../src/pairing/walletSkills.js';
 import { createWalletPaymentExecutor } from '../src/pairing/walletPaymentPipeline.js';
 import { mockFacilitator, structuralPayload } from '../src/commerce/simulation.js';
-import { agentWalletsPort, createGrpcNonceProvider } from '../src/x402/agentSenderSigning.js';
+import { agentWalletsPort, createAgentPaymentPayloadFactory, createGrpcNonceProvider } from '../src/x402/agentSenderSigning.js';
+import { createPairingFacilitator, createFacilitatorModeProbe } from '../src/pairing/facilitatorWiring.js';
+import { verifySettleTokenAccepted } from '../src/x402/settleToken.js';
+import { createExternalPaidTaskRunner } from '../src/a2a/externalPayment.js';
+import { createAgentTrustPaymentExecutor } from '../src/a2a/payment.js';
+import { classifyCompatibility } from '../src/payments/facilitator.js';
 import { createAgentWalletContextRegistry } from '../src/pairing/agentWalletContextRegistry.js';
 import { createCheckoutService } from '../src/pairing/checkout.js';
 import { buildPaymentRequirements, buildPaymentRequired, preflightPaymentPayload } from '../src/payments/x402.js';
-import { createX402Provider } from '../src/x402/provider.js';
+import { createX402Provider, ReplayStore } from '../src/x402/provider.js';
 import type { ChainVerifier } from '../src/x402/provider.js';
 import { ConcordiumChainVerifier } from '../src/x402/concordiumChainVerifier.js';
 import { AgentWalletX402Client } from '../src/pairing/walletX402Client.js';
 import { createProviderPaymentExecutor } from '../src/pairing/walletX402Client.js';
 import { createPairingHandler } from '../src/pairing/server.js';
+import { resolveRegistryOwner } from '../src/pairing/agentTrust.js';
 import { A2ATaskStore } from '../src/a2a/taskStore.js';
 import { promptHidden } from '../src/pairing/ttyPrompt.js';
 import { GrpcAccountInfoProvider } from '../services/facilitator/src/grpcAccountInfoProvider.js';
+import { ConcordiumGRPCNodeClient } from '@concordium/web-sdk/nodejs';
+import { credentials } from '@grpc/grpc-js';
 import { AgentRegistryMcp } from '../src/registry/mcpClient.js';
+import { fetchCardBytes, postJsonPinned } from '../src/verify/crossAgent.js';
+import { createExternalDiscovery } from '../src/discovery/externalAgents.js';
+import { ProvisioningStore, provisioningDbPath } from '../src/pairing/agentProvisioning.js';
 import { isLoopbackHost, isLoopbackPeerAddress } from '../services/facilitator/src/loopback.js';
 
 const HOST = process.env.AGENTTRUST_PAIRING_HOST ?? '127.0.0.1';
@@ -152,7 +184,14 @@ if (!isLoopbackHost(HOST)) {
 }
 const PORT = Number(process.env.AGENTTRUST_PAIRING_PORT ?? 4518);
 const NETWORK = process.env.AGENTTRUST_PAIRING_NETWORK ?? TESTNET.caip2;
-const DEFAULT_AGENT_ID = process.env.AGENTTRUST_PAIRING_AGENT_ID ?? '1004';
+// The local agent identity is REQUIRED configuration: there is no
+// built-in default agent. An unset value refuses startup instead of
+// silently becoming agent 1004 on a deployment that never chose it.
+const DEFAULT_AGENT_ID = (process.env.AGENTTRUST_PAIRING_AGENT_ID ?? '').trim();
+if (!DEFAULT_AGENT_ID) {
+  console.error('refusing to start: AGENTTRUST_PAIRING_AGENT_ID is required (no default agent)');
+  process.exit(1);
+}
 const NODE_HOST_RAW = process.env.AGENTTRUST_NODE_HOST ?? TESTNET.grpcHost;
 // `TESTNET.grpcHost` carries a scheme for URL display; the gRPC client wants a bare host.
 const NODE_HOST = NODE_HOST_RAW.replace(/^https?:\/\//, '');
@@ -163,6 +202,8 @@ const REGISTRY_URL = process.env.AGENTTRUST_REGISTRY_URL ?? TESTNET.mcpUrl;
 // closed with missing_fee_payer (the builder's own rule), and the
 // existing access flow is unaffected.
 const FEE_PAYER = (process.env.AGENTTRUST_X402_FEE_PAYER ?? '').trim();
+// Runtime enrolment proof. Env-only, never logged, never in argv.
+const RUNTIME_ENROLMENT_TOKEN = (process.env.AGENTTRUST_RUNTIME_ENROLMENT ?? '').trim();
 // Effective payment recipient: the env value when set, otherwise empty.
 // There is no default recipient — the startup guard at the top of main()
 // refuses an empty value, so a missing variable can never silently serve
@@ -176,9 +217,10 @@ const AGENT_WALLET_ORIGINS = (process.env.AGENTTRUST_AGENT_WALLET_ALLOWED_ORIGIN
 const STATIC_ROOT = new URL('../signing-site/', import.meta.url).pathname;
 
 // Encrypted vault root + idle lock. The passphrase itself is never
-// defaulted and never generated here: it arrives from the environment
-// (read once, then deleted) or from the operator's hidden terminal
-// prompt, or the vault starts locked.
+// defaulted and never generated here: it arrives from the operator's
+// hidden terminal prompt, or later via POST /api/vault/unlock — the
+// launcher never reads it from the environment, and the vault starts
+// locked.
 const VAULT_DIR = process.env.AGENTTRUST_VAULT_DIR ?? join(STATIC_ROOT, '..', 'agent-vault');
 const VAULT_IDLE_TTL_SECONDS = (() => {
   const raw = Number(process.env.AGENTTRUST_VAULT_IDLE_TTL_SECONDS ?? 900);
@@ -228,8 +270,23 @@ async function main(): Promise<void> {
   // either unless the vault is unlocked again — signing stays
   // blocked until then.
   const stateDbPath = resolveStateDbPath(join(STATIC_ROOT, '..'));
-  const stores = createPersistentStores(join(STATIC_ROOT, '..'));
+  // Owner-authorization gate default: the operator-supplied env value,
+  // else the default agent's owner from the per-token table. The old
+  // fallback named the operator grantor, which owns #1500 — not the
+  // default agent — so a fresh #1004 grant by its owner was refused
+  // whenever the env var was unset.
+  const configuredOwnerAuth = (process.env.AGENTTRUST_OWNER_PRIMARY_ACCOUNT ?? '').trim();
+  const stores = createPersistentStores(join(STATIC_ROOT, '..'), {
+    ownerAuthorizationAllowedOwner: configuredOwnerAuth !== '' ? configuredOwnerAuth : (ownerAccountForAgent(DEFAULT_AGENT_ID) ?? undefined),
+  });
   const store = stores.store;
+  // Provisioning attempt store (`provisioning.db` in the same state
+  // directory as the pairing state DB): the durable record of
+  // credential-deployment attempts the wallet serialisation derives
+  // its `provisioning` field from. Without it the wallet routes
+  // report `provisioning: null` ("not reported").
+  const provisioningStore = new ProvisioningStore({ path: provisioningDbPath(dirname(stateDbPath)) });
+  console.log(`  provisioning db: ${provisioningDbPath(dirname(stateDbPath))}`);
   // Durable A2A task store on the SAME state DB file the standalone A2A
   // server writes to (WAL + busy_timeout, mirroring the pairing stores):
   // the pairing server mounts the task read API on it, so a task written
@@ -239,6 +296,48 @@ async function main(): Promise<void> {
   // launcher; the mount option accepts one when a deployment wires it.
   const a2aTasks = new A2ATaskStore({ path: stateDbPath });
   console.log('  a2a tasks mounted on the state db (GET /api/a2a/tasks)');
+  // Interoperable identity (keys, external pairing, scoped credentials) on
+  // the same state DB. Secrets are hashed by the store; nothing here signs.
+  const { ScopedIdentityManager } = await import('../src/pairing/scopedIdentity.js');
+  const { SqliteIdentityBackend } = await import('../src/pairing/scopedIdentitySqlite.js');
+  const identity = new ScopedIdentityManager({ backend: new SqliteIdentityBackend(stateDbPath) });
+  // Authoritative registry lookup: reads go through the Agent Registry MCP
+  // agent_of tool (CIS-8004 contract 12802.0 on Concordium Testnet), cached
+  // briefly with source/timestamp; failures are UNAVAILABLE, never active.
+  const { RegistryLookupService } = await import('../src/a2a/registryLookup.js');
+  const registryLookup = new RegistryLookupService({
+    readAgent: async (tokenId) => {
+      let record: Record<string, unknown>;
+      try {
+        record = await registry.callToolRaw('agent_of', { token_id: tokenId }) as Record<string, unknown>;
+      } catch (e) {
+        // The registry tool errors for a token that does not exist; that is a
+        // definitive not-found, distinct from an unavailable registry.
+        if (/not.?found|does not exist|no agent/i.test((e as Error)?.message ?? '')) return null;
+        throw e;
+      }
+      const rec = (record && typeof record === 'object' ? record : null) as { token_id?: unknown; owner_account?: unknown; agent_uri?: unknown; metadata_hash_hex?: unknown; status?: unknown } | null;
+      if (!rec || rec.token_id === undefined) return null;
+      return {
+        token_id: tokenId,
+        owner_account: String(rec.owner_account ?? ''),
+        agent_uri: typeof rec.agent_uri === 'string' ? rec.agent_uri : null,
+        metadata_hash_hex: typeof rec.metadata_hash_hex === 'string' ? rec.metadata_hash_hex : null,
+        status: String(rec.status ?? ''),
+      };
+    },
+    source: 'registry MCP agent_of (CIS-8004 12802.0, Concordium Testnet)',
+  });
+  // Workflow engine on the same state DB + task store. Agent ownership for
+  // delegation validation comes from the registry resolver above.
+  const { SqliteWorkflowBackend } = await import('../src/pairing/workflowSqlite.js');
+  // Unified policy engine on the same state DB. Enforcement domains
+  // (permission manager, skills registry, runtime registry) stay
+  // authoritative; the engine is the single decision boundary in front.
+  const { SqlitePolicyBackend } = await import('../src/pairing/policySqlite.js');
+  const { PolicyEngine } = await import('../src/pairing/policyEngine.js');
+  const policyBackend = new SqlitePolicyBackend(stateDbPath);
+  const policy = new PolicyEngine({ backend: policyBackend });
   const permissions = stores.permissions;
   // Periodic reclaim of expired reservations (every 60 s): capacity
   // held by a payment that never resolved is freed durably. The
@@ -249,22 +348,25 @@ async function main(): Promise<void> {
   const session = new WalletSession();
   const walletStore = new WalletStore({ path: process.env.AGENTTRUST_WALLET_DB ?? join(STATIC_ROOT, '..', 'wallets.db') });
 
-  // Encrypted vault custody. The passphrase comes from the environment
-  // (read once, then deleted from it) or from the operator's hidden
-  // terminal prompt. Without either, the vault starts locked:
-  // provisioning and signing fail closed with `vault_locked` until the
-  // operator unlocks it via POST /api/vault/unlock. No passphrase is
-  // ever generated or stored here, and no live key is migrated.
+  // Encrypted vault custody. The vault ALWAYS starts locked: the
+  // launcher never unlocks it from the environment, so a restart
+  // returns it to locked even when it was unlocked before. The
+  // operator unlocks it after startup — the hidden terminal prompt
+  // below (only when stdin is a terminal; under systemd there is
+  // none and the vault stays locked) or later via the loopback-only
+  // POST /api/vault/unlock. While locked, provisioning and signing
+  // fail closed with `vault_locked`. No passphrase is ever generated
+  // or stored here, and no live key is migrated. A passphrase left in
+  // the environment is deleted unseen: it is never read, never used
+  // to unlock, and never survives in `process.env`.
   const vault = new VaultKeyStore(VAULT_DIR);
+  if ('AGENTTRUST_VAULT_PASSPHRASE' in process.env) {
+    delete process.env.AGENTTRUST_VAULT_PASSPHRASE;
+    console.log('  vault: passphrase from the environment is ignored at startup — the vault starts locked');
+  }
   {
-    const envPassphrase = process.env.AGENTTRUST_VAULT_PASSPHRASE;
-    if (envPassphrase !== undefined) {
-      delete process.env.AGENTTRUST_VAULT_PASSPHRASE;
-      if (envPassphrase.length > 0) vault.unlock(envPassphrase);
-    } else {
-      const prompted = await promptHidden('Vault passphrase (empty starts locked): ');
-      if (prompted !== null && prompted.length > 0) vault.unlock(prompted);
-    }
+    const prompted = await promptHidden('Vault passphrase (empty starts locked): ');
+    if (prompted !== null && prompted.length > 0) vault.unlock(prompted);
   }
   // Idle lock: an unattended unlocked vault does not stay unlocked.
   // Checked every 60 s; a non-positive TTL disables the idle lock
@@ -276,18 +378,61 @@ async function main(): Promise<void> {
   }, 60_000);
   idleTimer.unref();
 
+  // One facilitator instance shared by the skills executor, the
+  // provider, the agent-wallet client executor, and the checkout
+  // service, so a checkout settles through the same facilitator the
+  // provider verifies against. Selection is fail-closed (see
+  // src/pairing/facilitatorWiring.ts): AGENTTRUST_FACILITATOR_URL
+  // settles through the real HTTP facilitator; otherwise only the
+  // explicit AGENTTRUST_X402_MOCK_FACILITATOR=1 runs the mock
+  // (staging rehearsal — the mock never settles a real transaction).
+  // With neither set the server refuses to start instead of silently
+  // settling through a mock.
+  const { facilitator, selection: facilitatorSelection, settleToken: facilitatorSettleToken } = createPairingFacilitator(process.env);
+  console.log(
+    `  facilitator: ${facilitatorSelection.kind === 'http' ? `http ${facilitatorSelection.url}` : 'mock (explicit flag — never settles real transactions)'}`,
+  );
+  console.log(`  facilitator settle token: ${facilitatorSettleToken ? 'configured' : 'not configured'}`);
+  // A configured token is verified against the facilitator before any payment:
+  // /supported is unauthenticated, so only a POST /verify proves acceptance.
+  // A rejected token refuses startup instead of failing the first payment.
+  if (facilitatorSelection.kind === 'http' && facilitatorSettleToken) {
+    const tokenCheck = await verifySettleTokenAccepted({
+      url: facilitatorSelection.url,
+      token: facilitatorSettleToken,
+      timeoutMs: 10_000,
+    });
+    if (!tokenCheck.ok) {
+      console.error(`FATAL: ${tokenCheck.reason}`);
+      process.exit(1);
+    }
+    console.log(`  facilitator settle token: ${tokenCheck.reason}`);
+  }
+
+  // Sponsor readiness for the wallet manager, probed once at startup
+  // from the facilitator this process actually settles through plus
+  // the configured sponsor account (see `resolveSponsorReadiness`).
+  // Without this wiring the sponsor leg is 'unknown' and no wallet is
+  // ever payment-ready, so checkout preparation can never succeed —
+  // even with the vault unlocked and a fee payer configured. A failed
+  // probe marks the sponsor unavailable but does not refuse startup:
+  // pairing and the unpaid paths still serve, and preparation fails
+  // closed at payment time.
+  let sponsorState: SponsorReadinessState = 'unknown';
+  try {
+    const supported = await facilitator.getSupported();
+    sponsorState = resolveSponsorReadiness({ supported, network: NETWORK, feePayer: FEE_PAYER });
+  } catch {
+    sponsorState = 'unavailable';
+  }
+
   const walletManager = new AgenticWalletManager({
     store: walletStore,
     keyStore: vault,
     permissions,
     pairingStore: store,
+    sponsorReadiness: () => sponsorState,
   });
-
-  // One facilitator instance shared by the skills executor, the
-  // provider, the agent-wallet client executor, and the checkout
-  // service, so a checkout settles through the same facilitator the
-  // provider verifies against.
-  const facilitator = mockFacilitator('ok');
 
   // Real Testnet chain verifier. The provider never releases content unless
   // the on-chain read confirms a finalized, matching transaction. The previous
@@ -312,6 +457,27 @@ async function main(): Promise<void> {
       permissions,
       facilitator,
       chain: x402Chain,
+      // Policy authorize hook: the skills payment path is decided by the
+      // boundary before reservation and before the factory is invoked.
+      // ALLOW-only (no approval-token presentation on this path).
+      authorize: async (a) => {
+        const auth = authorizeSigningSync({
+          policy,
+          request: {
+            agentId: a.agentId,
+            owner: a.ownerWalletAddress,
+            action: 'payment.authorize',
+            resource: 'wallet_request_payment',
+            network: a.network,
+            amountMicroCcd: a.amountMicroCcd,
+            recipient: a.recipient,
+          },
+        });
+        if (!auth.ok) return { ok: false as const, reason: `policy_${auth.error}:${auth.reason}` };
+        return auth.decision.result === 'ALLOW'
+          ? { ok: true as const }
+          : { ok: false as const, reason: `policy_${auth.decision.result.toLowerCase()}:${auth.decision.reasonCode}` };
+      },
       createPaymentPayload: async (requirements) => structuralPayload(requirements),
     }),
   });
@@ -334,14 +500,40 @@ async function main(): Promise<void> {
       facilitator,
       chain: x402Chain,
     },
-    { preflight: preflightPaymentPayload, buildRequired: buildPaymentRequired },
+    {
+      preflight: preflightPaymentPayload,
+      buildRequired: buildPaymentRequired,
+      // Consumed-payment claims are durable beside the state database,
+      // so a restart cannot forget a redeemed payment.
+      replayStore: new ReplayStore(join(dirname(stateDbPath), 'x402-replay.db')),
+    },
   );
+  const { WorkflowEngine } = await import('../src/pairing/workflowEngine.js');
+  const workflowBackend = new SqliteWorkflowBackend(stateDbPath);
+  const workflows = new WorkflowEngine({
+    backend: workflowBackend,
+    tasks: a2aTasks,
+    skills,
+    policy,
+    agentOwner: (agentId: string) => {
+      if (agentId === DEFAULT_AGENT_ID) return configuredOwner;
+      const found = walletManager.findByAgent(agentId, NETWORK);
+      return found.ok ? found.wallet.ownerWalletAddress : null;
+    },
+  });
   const x402Client = new AgentWalletX402Client({
     skills,
     executor: createProviderPaymentExecutor({
       permissions,
       facilitator,
-      createPaymentPayload: async (requirements) => structuralPayload(requirements as never),
+      // The provider executor wraps the factory result inside `payload`,
+      // so the factory must return the inner payment body
+      // (`{ signedTransaction }`), not a complete x402 envelope: handing
+      // it the whole envelope nests it one level too deep and the
+      // facilitator verify reads `payload.payload.signedTransaction` as
+      // undefined. The wallet executor above keeps the full envelope —
+      // its contract accepts one.
+      createPaymentPayload: async (requirements) => structuralPayload(requirements as never).payload,
     }),
   });
 
@@ -385,32 +577,197 @@ async function main(): Promise<void> {
       ? AGENT_WALLET_ORIGINS
       : [`http://127.0.0.1:${PORT}`, `http://localhost:${PORT}`],
     resolveReservationId: (digest) => checkout.reservationIdForDigest(digest),
+    policy,
   });
 
   const accountProvider = new GrpcAccountInfoProvider({ host: NODE_HOST, port: NODE_PORT, network: NETWORK });
   await accountProvider.verifyNode();
 
+  // Live chain parameters for the approval-page fee estimate
+  // (euroPerEnergy x microGTUPerEuro). Read-only; a failed read makes
+  // the estimate unavailable, never a guessed rate.
+  const chainParametersClient = new ConcordiumGRPCNodeClient(
+    NODE_HOST, NODE_PORT,
+    NODE_HOST_RAW.startsWith('http://') ? credentials.createInsecure() : credentials.createSsl(),
+  );
+
   const registry = new AgentRegistryMcp(REGISTRY_URL, NETWORK === TESTNET.caip2 ? 'testnet' : 'mainnet');
-  const verifyAgentIdentity = createAgentIdentityVerifier({
-    discoverAgent: async (_network, tokenId) => {
-      const record = await registry.callToolRaw<Record<string, unknown>>('agent_of', { token_id: tokenId });
-      return { agents: [record] };
+  // One registry read path for both the pairing verifier and the
+  // discovery endpoint: the same `agent_of` record answers both, so
+  // the two can never disagree about who owns the configured agent.
+  const discoverAgent = async (_network: string, tokenId: number): Promise<unknown> => {
+    const record = await registry.callToolRaw<Record<string, unknown>>('agent_of', { token_id: tokenId });
+    return { agents: [record] };
+  };
+  const verifyAgentIdentity = createAgentIdentityVerifier({ discoverAgent });
+
+  // The configured owner for the default agent: the operator-supplied
+  // env value, or nothing — never a static default. An empty value
+  // reports null in /api/config (fail closed) instead of naming
+  // another account as the owner.
+  const configuredOwner = (process.env.AGENTTRUST_OWNER_PRIMARY_ACCOUNT ?? '').trim();
+
+// Skills registry seeding (idempotent): built-in manifests are registered once,
+  // and the deployment's local agent is granted the built-ins it may execute.
+  // This is a bootstrap of the local deployment, not an authorization shortcut:
+  // execution still re-checks the live grant on every run.
+  {
+    const { ensureBuiltinSkills, BUILTIN_SKILL_MANIFESTS } = await import('../src/pairing/skillRegistry.js');
+    ensureBuiltinSkills(stores.skills);
+    for (const m of BUILTIN_SKILL_MANIFESTS) {
+      stores.skills.setStatus(m.skillId, m.version, 'active');
+      stores.skills.grant({ agentId: DEFAULT_AGENT_ID, skillId: m.skillId, version: m.version, grantedBy: configuredOwner || 'deployment-bootstrap' });
+    }
+  }
+
+  // External-agent x402 payment (POST /api/a2a/external/pay): the
+  // calling agent is this server's configured default agent; its
+  // Agent Wallet signs through the same vault-backed factory the
+  // checkout uses, and settlement goes through the same facilitator.
+  // The facilitator mode probe reads the facilitator's own /healthz:
+  // a mock facilitator stops the paid flow before any signing (see
+  // src/a2a/externalPayment.ts). The fee payer is the facilitator's
+  // announced sponsor from /supported — the external demand never
+  // names one.
+  const externalPaymentExecutor = createAgentTrustPaymentExecutor({
+    permissions,
+    facilitator,
+    // Pre-settlement policy gate for the external paid-task path: the
+    // decision runs before signing and before any facilitator contact.
+    // ALLOW-only: REQUIRE_APPROVAL cannot be satisfied here (no
+    // approval-token presentation), so it refuses like a deny.
+    authorize: (a: { agentId: string; ownerWalletAddress: string; network: string; payTo: string; amountMicroCcd: string; resourceUrl: string }) => {
+      const auth = authorizeSigningSync({
+        policy,
+        request: {
+          agentId: a.agentId,
+          owner: a.ownerWalletAddress,
+          action: 'payment.authorize',
+          resource: 'external_paid_task',
+          network: a.network,
+          amountMicroCcd: a.amountMicroCcd,
+          recipient: a.payTo,
+        },
+      });
+      if (!auth.ok) return { ok: false as const, reason: `policy_${auth.error}:${auth.reason}` };
+      return auth.decision.result === 'ALLOW'
+        ? { ok: true as const }
+        : { ok: false as const, reason: `policy_${auth.decision.result.toLowerCase()}:${auth.decision.reasonCode}` };
+    },
+    createPaymentPayload: createAgentPaymentPayloadFactory({
+      wallets: agentWalletsPort(walletManager),
+      getNextNonce: createGrpcNonceProvider({
+        host: NODE_HOST,
+        port: NODE_PORT,
+        network: NETWORK,
+        useTls: NODE_HOST_RAW.startsWith('https'),
+      }),
+      now: () => Date.now(),
+    }),
+  });
+  const externalPaidTask = createExternalPaidTaskRunner({
+    network: NETWORK,
+    callerAgentId: DEFAULT_AGENT_ID,
+    resolveAgentOwner: (agentId, network) => resolveRegistryOwner(discoverAgent, agentId, network),
+    fetchRegisteredCard: async (agentUri) => {
+      const fetched = await fetchCardBytes(agentUri, undefined, {});
+      if (!fetched.ok || !fetched.bytes) return { ok: false, reason: fetched.error ?? `card_http_${fetched.status}` };
+      return { ok: true, rawText: new TextDecoder().decode(fetched.bytes) };
+    },
+    postExternalMessage: (endpoint, payloadText) => postJsonPinned(endpoint, payloadText, {}),
+    payment: externalPaymentExecutor,
+    // The probe reflects the facilitator selected above: the explicit
+    // mock stops the flow before signing, a configured HTTP facilitator
+    // is probed at its own /healthz, and an unestablished mode fails
+    // closed as unknown.
+    probeFacilitatorMode: createFacilitatorModeProbe(facilitatorSelection),
+    resolveFeePayer: async () => {
+      try {
+        const supported = await facilitator.getSupported();
+        const compat = classifyCompatibility(supported, NETWORK);
+        if (!compat.usable || !compat.feePayer) return { ok: false, reason: compat.reason };
+        return { ok: true, feePayer: compat.feePayer };
+      } catch (e) {
+        return { ok: false, reason: `facilitator /supported failed: ${(e as Error)?.message ?? String(e)}` };
+      }
     },
   });
+
+  // Fail-closed startup (Layer B): a signer wired without a valid policy
+  // engine or permission store refuses to start before any socket listens.
+  try {
+    assertSigningDeps({ signing: walletManager, policy, permissions });
+  } catch (e) {
+    console.error(`refusing to start: ${(e as Error).message}`);
+    process.exit(1);
+  }
+  console.log('signing boundary armed: policy engine present (decide: function, available: true), permissions present');
 
   const handler = createPairingHandler(
     {
       store,
       session,
       sessions: stores.sessions,
-      config: { network: NETWORK, defaultAgentId: DEFAULT_AGENT_ID, host: HOST, port: PORT, genesisHash: TESTNET_GENESIS_HASH, ownerPrimaryAccount: (process.env.AGENTTRUST_OWNER_PRIMARY_ACCOUNT ?? '').trim() || OWNER_PRIMARY_WALLET },
+      config: { network: NETWORK, defaultAgentId: DEFAULT_AGENT_ID, host: HOST, port: PORT, genesisHash: TESTNET_GENESIS_HASH, ownerPrimaryAccount: configuredOwner || undefined, provisioningAuthorizer: configuredOwner || undefined },
       getAccountInfo: (address) => accountProvider.getAccountInfo(address, NETWORK),
+      getChainParameters: () => chainParametersClient.getBlockChainParameters(),
       verifyAgentIdentity,
+      resolveAgentOwner: (agentId, network) => resolveRegistryOwner(discoverAgent, agentId, network),
+      // Registered card fetch for GET /api/agent/card: the pinned
+      // transport only (no loopback/private hosts, size-capped,
+      // timed out). The route only ever passes the URI the registry
+      // names for the token, never a client-supplied URL.
+      fetchRegisteredCard: async (agentUri) => {
+        const fetched = await fetchCardBytes(agentUri, undefined, {});
+        if (!fetched.ok || !fetched.bytes) return { ok: false, reason: fetched.error ?? `card_http_${fetched.status}` };
+        return { ok: true, rawText: new TextDecoder().decode(fetched.bytes) };
+      },
+      // CIS-8004 prepare builders for POST /api/agents/prepareRegister
+      // (prepare-only): the registry MCP builds the canonical card
+      // and register payload; the route signs nothing and submits nothing.
+      buildRegistryCard: (args) => registry.buildAgentCard(args),
+      buildRegistryRegister: (args) => registry.buildRegister(args),
+      // Per-agent authorizer resolution for GET /api/config?agentId=:
+      // the authorizer for a token is its registry owner, resolved
+      // live from the same `agent_of` record the discovery endpoint
+      // reads. The default agent answers from the configured owner;
+      // any other token resolves here, fail-closed (null) when the
+      // registry cannot name an owner for it.
+      resolveProvisioningAuthorizer: async (agentId) => {
+        if (agentId === DEFAULT_AGENT_ID) return configuredOwner || null;
+        const resolved = await resolveRegistryOwner(discoverAgent, agentId, NETWORK);
+        return resolved.ok ? resolved.ownerAccount : null;
+      },
+      // Runtime registry: the SQLite-backed persistent registry from
+      // the shared state DB, plus the operator-issued enrolment proof for
+      // first runtime registration. The proof is env-only (never argv) and
+      // is compared by hash; heartbeats use per-runtime credentials.
+      runtimeRegistry: stores.runtimes,
+      skillsRegistry: stores.skills,
+      // The authenticated signing boundary: the control plane's wallet
+      // manager is the only holder of signing keys (vault-gated). The
+      // runtime credential above authorizes the request; the manager
+      // applies the wallet binding, permission and spending checks.
+      signing: walletManager,
+      ...(RUNTIME_ENROLMENT_TOKEN !== '' ? { runtimeEnrolmentToken: RUNTIME_ENROLMENT_TOKEN } : {}),
       permissions,
+      ownerAuthorizations: stores.ownerAuthorizations,
       a2aTasks,
       walletManager,
+      externalDiscovery: createExternalDiscovery({ mcp: registry }),
+      provisioning: provisioningStore,
+      externalPaidTask,
       vault,
       skills,
+      identity,
+      registryLookup,
+      workflows,
+      policy,
+      workflowsAgentOwner: (agentId: string) => {
+        if (agentId === DEFAULT_AGENT_ID) return configuredOwner;
+        const found = walletManager.findByAgent(agentId, NETWORK);
+        return found.ok ? found.wallet.ownerWalletAddress : null;
+      },
       x402: { provider: x402Provider, client: x402Client },
       agentWallet: {
         resolveContext: (sessionId) => agentWalletRegistry.ensure(sessionId),
@@ -437,7 +794,7 @@ async function main(): Promise<void> {
   await new Promise<void>((resolve) => server.listen(PORT, HOST, () => resolve()));
 
   console.log(`AgentTrust pairing server on http://${HOST}:${PORT}`);
-  console.log(`  network=${NETWORK}  default agent=${DEFAULT_AGENT_ID}`);
+  console.log(`  network=${NETWORK}  local agent=${DEFAULT_AGENT_ID}`);
   console.log(`  node=${NODE_HOST}:${NODE_PORT}  registry=${REGISTRY_URL}`);
   console.log(`  vault=${vault.isUnlocked() ? 'unlocked' : 'locked'} dir=${VAULT_DIR} idle_ttl=${VAULT_IDLE_TTL_SECONDS}s`);
   console.log('  Ctrl-C to stop.');
@@ -447,7 +804,11 @@ async function main(): Promise<void> {
     // Lock first: wipe the passphrase and every decrypted seed before
     // the process exits. Then close the durable stores.
     try { vault.lock(); } catch { /* best effort: the process is exiting */ }
+    try { identity.close(); } catch { /* best effort */ }
+    try { policy.close(); } catch { /* best effort */ }
+    try { workflows.close(); } catch { /* best effort */ }
     try { a2aTasks.close(); } catch { /* best effort */ }
+    try { provisioningStore.close(); } catch { /* best effort */ }
     try { stores.close(); } catch { /* best effort */ }
     server.close(() => process.exit(0));
   };

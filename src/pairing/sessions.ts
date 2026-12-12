@@ -521,4 +521,21 @@ export class SessionManager {
   events(sessionId?: string): SessionEvent[] {
     return this.backend.events(sessionId);
   }
+
+  /**
+   * Append one audit event for a verified session. The caller supplies
+   * only secret-free detail (hashes, decisions, public addresses); the
+   * session secret is never part of an event.
+   */
+  recordEvent(session: SessionRecord, action: string, detail: string): void {
+    this.backend.logEvent({
+      at: this.nowSeconds(),
+      sessionId: session.id,
+      walletAddress: session.walletAddress,
+      agentId: session.agentId,
+      network: session.network,
+      action,
+      detail,
+    });
+  }
 }

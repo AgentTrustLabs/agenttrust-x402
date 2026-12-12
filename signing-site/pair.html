@@ -48,6 +48,17 @@
     <div class="row"><span class="k">Permission</span><span class="v" id="v-perm">none</span></div>
   </div>
 
+  <div class="card" id="identity-card">
+    <div class="row"><span class="k">Pairing signer</span><span class="v" id="v-signer">not resolved</span></div>
+    <div class="row"><span class="k">Registry owner</span><span class="v" id="v-regowner">not resolved</span></div>
+    <div class="row"><span class="k">Provisioning authorizer (delegate / operator)</span><span class="v" id="v-delegate">not resolved</span></div>
+    <div class="row"><span class="k">Payment sender (agent wallet)</span><span class="v" id="v-sender">not resolved</span></div>
+    <div class="row"><span class="k">Session</span><span class="v" id="v-gate-session">no session</span></div>
+    <div class="row"><span class="k">Owner authorization</span><span class="v" id="v-gate-owner">not authorized</span></div>
+    <div class="row"><span class="k">Delegate authorization</span><span class="v" id="v-gate-delegate">not authorized</span></div>
+    <div class="row"><span class="k">Payment ready</span><span class="v" id="v-gate-payment">not ready</span></div>
+  </div>
+
   <div class="card">
     <label for="in-agent">Agent token id (CIS-8004)</label>
     <input id="in-agent" placeholder="1004" value="1004" />
@@ -124,7 +135,9 @@
     signing a short-lived, single-use, network-bound challenge — the wallet prepends bytes so
     the message can never be a transaction. Pairing requires the agent to pass the independent
     CIS-8004 + Agent Card verification (TRUSTED). No private key, recovery phrase, or signature
-    is stored. QR-based (mobile/WalletConnect) pairing is not available in this build — see
+    is stored. The provisioning authorizer is the registry owner for the selected agent,
+    resolved per token from the registry record and shown here as the delegate / operator;
+    owner authorization is evaluated against the registry owner only. QR-based (mobile/WalletConnect) pairing is not available in this build — see
     <code>docs/connect-wallet-agent-pairing.md</code>.
   </div>
 </div>
@@ -138,6 +151,14 @@ let connectedAccount = null;
 let selectedChain = null;   // genesis hash
 let challenge = null;       // { challengeId, message, network, expiresAt }
 let pairingId = null;
+// Bearer session issued by /api/pair for reads. In memory only — never
+// persisted, never logged. Wallet/activity reads are owner-scoped on
+// the server, so without this token they answer 401 and the panels
+// below honestly show nothing.
+let pairToken = null;
+function authHeaders(extra) {
+  return pairToken ? Object.assign({}, extra || {}, { Authorization: 'Bearer ' + pairToken }) : (extra || {});
+}
 
 const GENESIS_TO_CAIP2 = {
   '4221332d34e1694168c2a0c0b3fd0f273809612cb13d000d5c2e00e85f50f796': 'ccd:4221332d34e1694168c2a0c0b3fd0f27',
@@ -147,6 +168,254 @@ const NETWORK_NAMES = {
   'ccd:4221332d34e1694168c2a0c0b3fd0f27': 'Testnet',
   'ccd:9dd9ca4d19e9393877d2c44b70f89acb': 'Mainnet',
 };
+
+// ── Dual identity (pure functions) ─────────────────────────────────────
+// Verbatim copies of the functions in web/agent-identity.mjs (the
+// canonical module). This page is served standalone from signing-site/
+// and cannot import web/, so the copies live here; the regression suite
+// asserts behavioral parity between the two. Roles are resolved from
+// verified sources — registry owner from the served Agent Card (only
+// when the card names the selected agent id), pairing signer from the
+// session, provisioning authorizer from GET /api/config, payment
+// sender from the agent wallet record — never from an address literal.
+// Session-active is evaluated against the signer only, owner
+// authorization against the registry owner only, and payment-ready
+// against the delegate plus the delegate-keyed permission.
+function normalizeAccount(value) {
+  if (typeof value !== 'string') return null;
+  const v = value.trim().toLowerCase();
+  return v.length > 0 ? v : null;
+}
+function sameAccount(a, b) {
+  const na = normalizeAccount(a);
+  const nb = normalizeAccount(b);
+  return na !== null && nb !== null && na === nb;
+}
+function originalAccount(value) {
+  if (typeof value !== 'string') return null;
+  const v = value.trim();
+  return v.length > 0 ? v : null;
+}
+function resolveAgentIdentities(input) {
+  input = input || {};
+  const tokenId = typeof input.tokenId === 'string' && input.tokenId.length > 0 ? input.tokenId : null;
+  const rawSigner = input.pairingSigner !== undefined && input.pairingSigner !== null ? input.pairingSigner : input.signer;
+  const rawOwner = input.registryOwner !== undefined && input.registryOwner !== null ? input.registryOwner : input.owner;
+  const rawDelegate = input.configuredAuthorizer !== undefined && input.configuredAuthorizer !== null ? input.configuredAuthorizer : input.delegate;
+  const rawSender = input.paymentSender !== undefined && input.paymentSender !== null ? input.paymentSender : input.sender;
+  const signer = normalizeAccount(rawSigner);
+  const owner = normalizeAccount(rawOwner);
+  const delegate = normalizeAccount(rawDelegate);
+  const sender = normalizeAccount(rawSender);
+  return {
+    tokenId, signer, owner, delegate, sender,
+    originals: {
+      signer: originalAccount(rawSigner),
+      owner: originalAccount(rawOwner),
+      delegate: originalAccount(rawDelegate),
+      sender: originalAccount(rawSender),
+    },
+    ownerIsSigner: owner !== null && signer !== null && owner === signer,
+    signerIsDelegate: signer !== null && delegate !== null && signer === delegate,
+    ownerIsDelegate: owner !== null && delegate !== null && owner === delegate,
+    senderIsOwner: sender !== null && owner !== null && sender === owner,
+    senderIsSigner: sender !== null && signer !== null && sender === signer,
+  };
+}
+function identityRoleRows(identities) {
+  const id = identities || {};
+  const originals = id.originals || {};
+  return [
+    { key: 'signer', role: 'Pairing signer', account: id.signer !== undefined && id.signer !== null ? id.signer : null, copyAccount: originals.signer !== undefined && originals.signer !== null ? originals.signer : (id.signer !== undefined && id.signer !== null ? id.signer : null) },
+    { key: 'owner', role: 'Registry owner', account: id.owner !== undefined && id.owner !== null ? id.owner : null, copyAccount: originals.owner !== undefined && originals.owner !== null ? originals.owner : (id.owner !== undefined && id.owner !== null ? id.owner : null) },
+    { key: 'delegate', role: 'Provisioning authorizer (delegate / operator)', account: id.delegate !== undefined && id.delegate !== null ? id.delegate : null, copyAccount: originals.delegate !== undefined && originals.delegate !== null ? originals.delegate : (id.delegate !== undefined && id.delegate !== null ? id.delegate : null) },
+    { key: 'sender', role: 'Payment sender (agent wallet)', account: id.sender !== undefined && id.sender !== null ? id.sender : null, copyAccount: originals.sender !== undefined && originals.sender !== null ? originals.sender : (id.sender !== undefined && id.sender !== null ? id.sender : null) },
+  ];
+}
+function isExpiredPair(expiresAt, nowSec) {
+  return typeof expiresAt === 'number' && Number.isFinite(expiresAt) && nowSec >= expiresAt;
+}
+function evaluateAuthorizationPair(record, expectedAccount, nowSec) {
+  if (expectedAccount === null || expectedAccount === undefined) return { authorized: false, expired: false, reason: 'identity_unresolved' };
+  if (record === null || record === undefined || typeof record !== 'object') return { authorized: false, expired: false, reason: 'no_record' };
+  if (record.walletAddress !== undefined && record.walletAddress !== null && !sameAccount(record.walletAddress, expectedAccount)) return { authorized: false, expired: false, reason: 'record_for_other_account' };
+  if (record.state === 'expired' || isExpiredPair(record.expiresAt, nowSec)) return { authorized: false, expired: true, reason: 'expired' };
+  if (record.authorized === true && record.state !== 'none') return { authorized: true, expired: false, reason: 'authorized' };
+  return { authorized: false, expired: false, reason: 'not_authorized' };
+}
+function evaluateIdentityGates(identities, evidence, nowSec) {
+  const id = identities || {};
+  const ev = evidence || {};
+  if (nowSec === undefined || nowSec === null) nowSec = Math.floor(Date.now() / 1000);
+  const session = ev.session !== undefined && ev.session !== null ? ev.session : null;
+  const sessionActive = session !== null && session !== undefined && session.active === true &&
+    (id.signer === null || id.signer === undefined || sameAccount(session.walletAddress, id.signer));
+  const sessionReason = session === null || session === undefined ? 'no_session'
+    : session.active !== true ? 'session_not_active'
+    : id.signer !== null && id.signer !== undefined && !sameAccount(session.walletAddress, id.signer) ? 'session_for_other_signer'
+    : id.signer === null || id.signer === undefined ? 'session_active_signer_unresolved' : 'session_active';
+  const ownerEval = evaluateAuthorizationPair(ev.ownerAuthorization !== undefined && ev.ownerAuthorization !== null ? ev.ownerAuthorization : null, id.owner !== undefined && id.owner !== null ? id.owner : null, nowSec);
+  const delegateEval = evaluateAuthorizationPair(ev.delegateAuthorization !== undefined && ev.delegateAuthorization !== null ? ev.delegateAuthorization : null, id.delegate !== undefined && id.delegate !== null ? id.delegate : null, nowSec);
+  const permission = ev.permission !== undefined && ev.permission !== null ? ev.permission : null;
+  let permissionExpired = false;
+  let permissionExpiryUnknown = false;
+  let paymentReady = false;
+  let paymentReason = 'not_ready';
+  if (!delegateEval.authorized) paymentReason = 'delegate_not_authorized';
+  else if (permission === null || permission === undefined) paymentReason = 'no_permission';
+  else if (permission.walletAddress !== undefined && permission.walletAddress !== null && !sameAccount(permission.walletAddress, id.delegate)) paymentReason = 'permission_for_other_account';
+  else if (permission.revoked === true) paymentReason = 'permission_revoked';
+  else if (permission.paused === true) paymentReason = 'permission_paused';
+  else if (permission.enabled !== true) paymentReason = 'permission_disabled';
+  else if (isExpiredPair(permission.expiresAt, nowSec)) { permissionExpired = true; paymentReason = 'permission_expired'; }
+  else {
+    if (permission.expiresAt === undefined || permission.expiresAt === null) permissionExpiryUnknown = true;
+    paymentReady = true;
+    paymentReason = permissionExpiryUnknown ? 'ready_expiry_unreported' : 'ready';
+  }
+  return {
+    sessionActive, sessionReason,
+    ownerAuthorized: ownerEval.authorized, ownerReason: ownerEval.reason, ownerExpired: ownerEval.expired,
+    delegateAuthorized: delegateEval.authorized, delegateReason: delegateEval.reason, delegateExpired: delegateEval.expired,
+    paymentReady, paymentReason, permissionExpired, permissionExpiryUnknown,
+  };
+}
+function classifyAccountSwitch(identities, currentAccount, newAccount) {
+  const next = normalizeAccount(newAccount);
+  if (next === null) return { action: 'clear-session', reason: 'no_account', role: null };
+  const id = identities || {};
+  const known = [
+    { key: 'signer', account: id.signer !== undefined && id.signer !== null ? id.signer : null },
+    { key: 'owner', account: id.owner !== undefined && id.owner !== null ? id.owner : null },
+    { key: 'delegate', account: id.delegate !== undefined && id.delegate !== null ? id.delegate : null },
+  ];
+  for (const entry of known) {
+    if (entry.account !== null && next === entry.account) return { action: 'keep-session', reason: 'known_identity', role: entry.key };
+  }
+  return { action: 'clear-session', reason: 'unrelated_account', role: null };
+}
+
+// Latest resolved identities for this page (null until resolved).
+let pageIdentities = null;
+let pageGates = null;
+
+function shortRoleAccount(account) {
+  return account ? account : 'not resolved';
+}
+
+// Resolve the four roles from verified sources and evaluate the three
+// split gates from server state. The registry owner comes from the
+// served Agent Card — only when the card's registered agent id is the
+// selected agent; otherwise the owner stays unresolved rather than
+// guessed. Authorization is fetched once per identity.
+async function refreshIdentityPanel() {
+  const agentId = currentAgent();
+  try {
+    const cfgR = await fetch('/api/config?agentId=' + encodeURIComponent(agentId));
+    const cfg = await cfgR.json();
+    if (!cfg.ok) return;
+    const delegate = typeof cfg.provisioningAuthorizer === 'string' ? cfg.provisioningAuthorizer : null;
+    let registryOwner = null;
+    try {
+      const cardR = await fetch('/.well-known/agent-card.json');
+      const card = await cardR.json();
+      const registered = card && Array.isArray(card.registrations) ? card.registrations[0] : null;
+      if (registered && String(registered.agentId) === String(agentId)) {
+        const ext = card && card.capabilities && Array.isArray(card.capabilities.extensions) ? card.capabilities.extensions[0] : null;
+        const raw = ext && ext.params && ext.params.owner && ext.params.owner.account;
+        if (typeof raw === 'string') {
+          const parts = raw.split(':');
+          registryOwner = parts.length ? parts[parts.length - 1] : raw;
+        }
+      }
+    } catch (e) { /* registry owner stays unresolved */ }
+    let signer = connectedAccount;
+    let sessionActive = false;
+    try {
+      const stR = await fetch('/api/status');
+      const st = await stR.json();
+      if (st.ok && st.session) {
+        // The status snapshot names the verified address and whether
+        // ownership is verified and the agent is paired; there is no
+        // bearer here, so that is the session signal this page can read.
+        sessionActive = st.session.ownershipVerified === true && st.session.agentPaired === true;
+        if (typeof st.session.address === 'string' && st.session.address) signer = st.session.address;
+      }
+    } catch (e) { /* session state stays as connected */ }
+    let sender = null;
+    try {
+      if (connectedAccount) {
+        const wR = await fetch('/api/wallets?owner=' + encodeURIComponent(connectedAccount), { headers: authHeaders() });
+        const wj = await wR.json();
+        const ws = wj.wallets || [];
+        const w = ws.find(x => String(x.agentId) === String(agentId)) || ws[0];
+        if (w && typeof w.accountAddress === 'string' && w.accountAddress) sender = w.accountAddress;
+      }
+    } catch (e) { /* sender stays unresolved */ }
+    const identities = resolveAgentIdentities({ tokenId: String(agentId), registryOwner, pairingSigner: signer, configuredAuthorizer: delegate, paymentSender: sender });
+    const fetchAuth = async (account) => {
+      if (!account) return null;
+      const r = await fetch('/api/owner/authorization?walletAddress=' + encodeURIComponent(account) + '&agentId=' + encodeURIComponent(agentId));
+      const j = await r.json();
+      return j.ok ? j : null;
+    };
+    // Concordium account addresses are case-sensitive base58: the
+    // normalized identities are lowercased for display and comparison
+    // only, so every API query below uses the raw addresses
+    // (registryOwner / delegate) — a lowercased address fails the
+    // server's address validation and reads back as no record.
+    const ownerAuth = await fetchAuth(registryOwner);
+    const delegateAuth = await fetchAuth(delegate);
+    let permission = null;
+    try {
+      if (delegate) {
+        const pr = await fetch('/api/permission?wallet=' + encodeURIComponent(delegate) + '&agent=' + encodeURIComponent(agentId));
+        const pj = await pr.json();
+        if (pj.ok) permission = pj.permission;
+      }
+    } catch (e) { /* permission stays null */ }
+    const gates = evaluateIdentityGates(identities, {
+      session: { active: sessionActive, walletAddress: signer },
+      ownerAuthorization: ownerAuth, delegateAuthorization: delegateAuth, permission,
+    });
+    pageIdentities = identities;
+    pageGates = gates;
+    $('v-signer').textContent = shortRoleAccount(identities.signer);
+    $('v-regowner').textContent = shortRoleAccount(identities.owner);
+    $('v-delegate').textContent = shortRoleAccount(identities.delegate);
+    $('v-sender').textContent = shortRoleAccount(identities.sender);
+    $('v-gate-session').textContent = gates.sessionActive ? 'SESSION ACTIVE (' + gates.sessionReason + ')' : 'no session (' + gates.sessionReason + ')';
+    $('v-gate-owner').textContent = (gates.ownerAuthorized ? 'AUTHORIZED' : 'not authorized') + ' (' + gates.ownerReason + ')';
+    $('v-gate-delegate').textContent = (gates.delegateAuthorized ? 'AUTHORIZED' : 'not authorized') + ' (' + gates.delegateReason + ')';
+    $('v-gate-payment').textContent = (gates.paymentReady ? 'PAYMENT READY' : 'not ready') + ' (' + gates.paymentReason + (gates.permissionExpiryUnknown ? '; permission expiry not reported by the server' : '') + ')';
+  } catch (e) { /* identity panel keeps its last state on fetch failure */ }
+}
+
+// Extension account change: a switch to another KNOWN identity keeps
+// the session (the selected account changes, the pairing signer does
+// not); only a switch to an unrelated account clears the local session
+// state. Registered once the provider is detected.
+function onPairAccountChanged(newAccount) {
+  if (!pageIdentities || typeof newAccount !== 'string' || !newAccount) return;
+  const switchDecision = classifyAccountSwitch(pageIdentities, connectedAccount, newAccount);
+  if (switchDecision.action === 'keep-session') {
+    connectedAccount = newAccount;
+    $('v-acct').textContent = connectedAccount;
+    log('Account switched to a known identity (' + switchDecision.role + '): session kept, no re-pairing.');
+    refreshIdentityPanel();
+    return;
+  }
+  log('Account switched to an unrelated account: session cleared. Reconnect and verify to pair again.');
+  connectedAccount = newAccount;
+  challenge = null; pairingId = null;
+  pairToken = null;
+  $('v-acct').textContent = connectedAccount;
+  $('v-agent').textContent = '—';
+  $('btn-verify').disabled = true; $('btn-pair').disabled = true; $('btn-unlink').disabled = true;
+  setStatePill('connected');
+  fetch('/api/disconnect', { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' }).catch(() => {});
+  refreshIdentityPanel();
+}
 
 function setStatePill(state) {
   const el = $('v-state');
@@ -206,7 +475,12 @@ async function connect() {
     $('btn-disconnect').disabled = false;
     setStatePill('connected');
     log('Connected: ' + connectedAccount);
+    if (typeof provider.on === 'function' && !provider.__pairAccountListener) {
+      provider.on('accountChanged', onPairAccountChanged);
+      provider.__pairAccountListener = true;
+    }
     await refreshStatus();
+    await refreshIdentityPanel();
     await refreshPermission();
     await refreshApprovals();
     await refreshActivity();
@@ -236,7 +510,7 @@ async function verifyOwnership() {
     return;
   }
   // verify via backend (account info from node)
-  const vr = await fetch('/api/verify', { method:'POST', headers:{'content-type':'application/json'}, body: JSON.stringify({ challengeId: cj.challengeId, walletAddress: connectedAccount, signature }) });
+  const vr = await fetch('/api/verify', { method:'POST', headers:{'content-type':'application/json'}, body: JSON.stringify({ challengeId: cj.challengeId, walletAddress: connectedAccount, signature, agentId }) });
   const vj = await vr.json();
   if (!vj.ok) { log('Ownership verification failed: ' + vj.error); setStatePill('failed'); return; }
   log('Ownership verified cryptographically.');
@@ -263,6 +537,11 @@ async function pair() {
   const pj = await pr.json();
   if (!pj.ok) { log('Pairing failed: ' + pj.error); return; }
   pairingId = pj.pairing.id;
+  if (pj.session && typeof pj.session.id === 'string' && typeof pj.session.secret === 'string') {
+    pairToken = pj.session.id + '.' + pj.session.secret;
+  } else {
+    log('Pairing succeeded but no bearer session was issued (SESSION_UNAVAILABLE on this server) — wallet reads stay unavailable.');
+  }
   $('v-agent').textContent = agentId + ' (' + pairingId.slice(0,10) + '…) paired';
   $('btn-unlink').disabled = false;
   log('Paired with agent ' + agentId + '. Pairing id: ' + pairingId);
@@ -275,6 +554,7 @@ async function unlink() {
   const uj = await ur.json();
   log(uj.ok ? 'Pairing revoked.' : ('Unlink failed: ' + uj.error));
   pairingId = null;
+  pairToken = null;
   $('btn-unlink').disabled = true;
   await refreshStatus();
 }
@@ -282,6 +562,7 @@ async function unlink() {
 async function disconnect() {
   await fetch('/api/disconnect', { method:'POST', headers:{'content-type':'application/json'}, body: '{}' });
   connectedAccount = null; selectedChain = null; challenge = null; pairingId = null;
+  pairToken = null;
   $('v-acct').textContent = '—'; $('v-chain').textContent = '—'; $('v-agent').textContent = '—';
   $('btn-verify').disabled = true; $('btn-pair').disabled = true; $('btn-unlink').disabled = true; $('btn-disconnect').disabled = true;
   setStatePill('disconnected');
@@ -295,6 +576,7 @@ async function disconnect() {
   $('btn-connect').disabled = !provider;
   if (!provider) log('Concordium Wallet for Web not detected. Install the extension and reload.');
   await refreshStatus();
+  await refreshIdentityPanel();
 })();
 
 $('btn-connect').onclick = connect;
@@ -342,7 +624,7 @@ async function refreshPermission() {
 async function refreshApprovals() {
   if (!connectedAccount) return;
   try {
-    const r = await fetch('/api/approvals?wallet=' + encodeURIComponent(connectedAccount) + '&agent=' + encodeURIComponent(currentAgent()));
+    const r = await fetch('/api/approvals?wallet=' + encodeURIComponent(connectedAccount) + '&agent=' + encodeURIComponent(currentAgent()), { headers: authHeaders() });
     const j = await r.json();
     const list = j.approvals || [];
     const pending = list.filter(a => a.status === 'pending' || a.status === 'approved');
@@ -357,7 +639,7 @@ async function refreshApprovals() {
 async function refreshActivity() {
   if (!connectedAccount) return;
   try {
-    const r = await fetch('/api/activity?wallet=' + encodeURIComponent(connectedAccount) + '&limit=30');
+    const r = await fetch('/api/activity?wallet=' + encodeURIComponent(connectedAccount) + '&limit=30', { headers: authHeaders() });
     const j = await r.json();
     $('v-activity').textContent = 'Activity:\n' + (j.events || []).map(e => `${new Date(e.at * 1000).toISOString().slice(11,19)} ${e.kind} ${e.detail}`).join('\n');
   } catch (e) { /* ignore */ }
@@ -447,7 +729,7 @@ let walletChallenge = null;
 async function refreshWallet() {
   if (!connectedAccount) return;
   try {
-    const r = await fetch('/api/wallets?owner=' + encodeURIComponent(connectedAccount));
+    const r = await fetch('/api/wallets?owner=' + encodeURIComponent(connectedAccount), { headers: authHeaders() });
     const j = await r.json();
     const ws = j.wallets || [];
     currentWallet = ws.find(w => w.agentId === currentAgent()) || ws[0] || null;
@@ -474,7 +756,7 @@ async function refreshWallet() {
     $('btn-wallet-pause').disabled = currentWallet.status === 'paused' || currentWallet.status === 'revoked';
     $('btn-wallet-resume').disabled = currentWallet.status !== 'paused';
     $('btn-wallet-revoke').disabled = currentWallet.status === 'revoked';
-    const er = await fetch('/api/wallet?walletId=' + encodeURIComponent(currentWallet.walletId));
+    const er = await fetch('/api/wallet?walletId=' + encodeURIComponent(currentWallet.walletId), { headers: authHeaders() });
     const ej = await er.json();
     $('v-wallet-events').textContent = 'Wallet history:\n' + (ej.events || []).map(e => `${new Date(e.at * 1000).toISOString().slice(11,19)} ${e.event} ${e.detail}`).join('\n');
   } catch (e) { /* ignore */ }

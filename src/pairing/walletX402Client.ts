@@ -99,6 +99,22 @@ export interface ProviderPaymentExecutorOptions {
    */
   createPaymentPayload: (requirements: PaymentRequirements) => Promise<unknown>;
   nowSeconds?: () => number;
+  /**
+   * Pre-settlement authorization hook. Runs BEFORE the permission check,
+   * signing, and any facilitator contact; a refusal aborts the payment with
+   * nothing signed and nothing settled. Used for the unified policy decision
+   * (payment.authorize) so policy is never evaluated after settlement.
+   * This hook IS the signing-boundary call site for this executor: the
+   * launcher wires it to the boundary, and no logic change is needed here.
+   */
+  authorize?: (args: {
+    agentId: string;
+    ownerWalletAddress: string;
+    network: string;
+    payTo: string;
+    amountMicroCcd: string;
+    resourceUrl: string;
+  }) => { ok: true } | { ok: false; reason: string };
 }
 
 /**
@@ -123,6 +139,20 @@ function asBuildResult(value: unknown): AgentPaymentBuildResult | null {
 export function createProviderPaymentExecutor(opts: ProviderPaymentExecutorOptions): ProviderPaymentExecutor {
   return {
     async execute(args) {
+      // Pre-settlement authorization (policy) BEFORE anything else: no
+      // permission reservation, no signing, no facilitator contact on a
+      // refusal.
+      if (opts.authorize) {
+        const decision = opts.authorize({
+          agentId: args.ctx.agentId,
+          ownerWalletAddress: args.ctx.ownerWalletAddress,
+          network: args.requirement.network,
+          payTo: args.requirement.payTo,
+          amountMicroCcd: String(args.requirement.amount),
+          resourceUrl: args.resourceUrl,
+        });
+        if (!decision.ok) return { ok: false, code: decision.reason, reason: decision.reason };
+      }
       const gate = createPaymentGate(opts.permissions, {
         walletAddress: args.ctx.ownerWalletAddress,
         agentId: args.ctx.agentId,
@@ -304,14 +334,14 @@ export class AgentWalletX402Client {
     }
     const wallet = status.data as {
       lifecycle: string;
-      onChainAccount: boolean;
+      accountAddressPresent: boolean;
       locallyProvisionedOnly: boolean;
       ownerWalletAddress: string;
     };
-    if (wallet.lifecycle !== 'active' || !wallet.onChainAccount || wallet.locallyProvisionedOnly) {
+    if (wallet.lifecycle !== 'active' || !wallet.accountAddressPresent || wallet.locallyProvisionedOnly) {
       return {
         status: 402,
-        body: { error: 'wallet_not_funded', lifecycle: wallet.lifecycle, onChainAccount: wallet.onChainAccount },
+        body: { error: 'wallet_not_funded', lifecycle: wallet.lifecycle, accountAddressPresent: wallet.accountAddressPresent },
         reason: 'unpaid',
       };
     }

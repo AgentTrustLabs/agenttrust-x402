@@ -28,6 +28,7 @@ import { PairingStore } from '../src/pairing/pairing.js';
 import { WalletStore } from '../src/pairing/walletStore.js';
 import { InMemoryWalletKeyStore } from '../src/pairing/walletSigner.js';
 import { AgenticWalletManager, createWalletChallenge } from '../src/pairing/agenticWallet.js';
+import { PermissionManager } from '../src/pairing/permissions.js';
 import {
   RecoveryIncidentStore,
   deriveIncidentState,
@@ -104,7 +105,7 @@ async function provision(manager: AgenticWalletManager, opts: { owner?: string; 
 function managerWith(pairing?: PairingStore) {
   const store = new WalletStore({ path: ':memory:' });
   const keyStore = new InMemoryWalletKeyStore();
-  const mgr = new AgenticWalletManager({ store, keyStore, pairingStore: pairing, now: () => 1_000_000_000_000 });
+  const mgr = new AgenticWalletManager({ store, keyStore, pairingStore: pairing, permissions: new PermissionManager({ now: () => 1_000_000_000_000 }), now: () => 1_000_000_000_000 });
   return { store, keyStore, mgr };
 }
 

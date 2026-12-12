@@ -22,10 +22,11 @@ import { InMemoryWalletKeyStore } from '../src/pairing/walletSigner.js';
 import { AgenticWalletManager, createWalletChallenge } from '../src/pairing/agenticWallet.js';
 import { WalletSkills } from '../src/pairing/walletSkills.js';
 import { createWalletPaymentExecutor } from '../src/pairing/walletPaymentPipeline.js';
+import { authorizeSigningSync } from '../src/pairing/signingBoundary.js';
 import { createProviderPaymentExecutor, parseProviderChallenge, AgentWalletX402Client } from '../src/pairing/walletX402Client.js';
 import { createX402Provider, ReplayStore } from '../src/x402/provider.js';
 import { authorizePayment, buildPaymentRequirements, buildPaymentRequired, preflightPaymentPayload, type ConsumerFacilitator } from '../src/payments/x402.js';
-import { mockFacilitator } from '../src/commerce/simulation.js';
+import { mockFacilitator, structuralPayload } from '../src/commerce/simulation.js';
 
 const CAIP2 = 'ccd:4221332d34e1694168c2a0c0b3fd0f27';
 const GENESIS = '4221332d34e1694168c2a0c0b3fd0f273809612cb13d000d5c2e00e85f50f796';
@@ -328,7 +329,7 @@ test('10. unfunded (locally provisioned only) wallet is rejected', async () => {
   const outcome = await s.client.requestAccess(s.provider, ctx());
   eq(outcome.status, 402, '402');
   eq(bodyOf(outcome).error, 'wallet_not_funded', 'code');
-  eq(bodyOf(outcome).onChainAccount, false, 'on-chain flag');
+  eq(bodyOf(outcome).accountAddressPresent, false, 'stored-address flag');
 });
 
 // ── 5. permissions ──────────────────────────────────────────────────────────
@@ -661,7 +662,148 @@ test('30. factory refusal releases the reservation', async () => {
   eq(pendingOrRetainedCount(s), 0, 'reservation released on factory refusal');
 });
 
+// ── 4. pairing launcher payload wiring ──────────────────────────────────────
+// The pairing launcher wires the provider executor's factory to the
+// structural double. The executor wraps the factory result inside
+// `payload`, so the factory must return the inner body — handing it the
+// whole envelope nests it one level too deep and mock verify reads
+// `payload.payload.signedTransaction` as undefined
+// (`invalid_transaction_format`). These tests drive the executor
+// directly with a real clock (the structural double stamps a real
+// expiry, while this file's stack runs on a fixed fake clock), and
+// assert on the exact payload the verifier receives.
+
+test('31. launcher wiring: structural inner body reaches the verifier intact', async () => {
+  const s = await buildStack();
+  const seen: unknown[] = [];
+  const inner = mockFacilitator('ok');
+  const recording = {
+    ...inner,
+    async verify(payload: unknown, requirements: unknown) {
+      seen.push(payload);
+      return inner.verify(payload as never, requirements as never);
+    },
+  };
+  const executor = createProviderPaymentExecutor({
+    permissions: s.permissions,
+    facilitator: recording as never,
+    createPaymentPayload: (async (requirements: unknown) => structuralPayload(requirements as never).payload) as never,
+    nowSeconds: () => Math.floor(Date.now() / 1000),
+  });
+  const parsed = parseProviderChallenge(s.provider.challenge())!;
+  const result = await executor.execute({
+    ctx: ctx(), requirement: parsed.requirements, resourceUrl: parsed.resourceUrl, requestId: 'req-launcher',
+  });
+  eq(result.ok, true, 'launcher wiring executes');
+  ok(seen.length > 0, 'verify was called');
+  const verified = seen[0] as { payload?: { signedTransaction?: { version?: unknown; header?: { sender?: unknown } } } };
+  const signed = verified.payload?.signedTransaction;
+  ok(signed !== undefined, 'verifier receives signedTransaction at payload.payload');
+  eq(signed?.version, 1, 'signed transaction version 1');
+  eq(signed?.header?.sender, '', 'structural payload names no sender');
+});
+
+test('32. full-envelope factory fails at mock verify (pre-fix wiring)', async () => {
+  const s = await buildStack();
+  const executor = createProviderPaymentExecutor({
+    permissions: s.permissions,
+    facilitator: s.facilitator,
+    createPaymentPayload: (async (requirements: unknown) => structuralPayload(requirements as never)) as never,
+    nowSeconds: () => Math.floor(Date.now() / 1000),
+  });
+  const parsed = parseProviderChallenge(s.provider.challenge())!;
+  const result = await executor.execute({
+    ctx: ctx(), requirement: parsed.requirements, resourceUrl: parsed.resourceUrl, requestId: 'req-envelope',
+  });
+  eq(result.ok, false, 'envelope wiring refused');
+  ok(String(result.reason).includes('invalid_transaction_format'), 'mock verify rejects the nested envelope');
+});
+
 // ── runner ───────────────────────────────────────────────────────────────────
+// ── skills-executor policy gate ─────────────────────────────────
+
+test('33. skills executor authorize refusal never reaches the factory and reserves nothing', async () => {
+  const s = await buildStack({ perTx: BigInt(AMOUNT) });
+  let factoryCalls = 0;
+  const countingFactory = (async (requirements: unknown, identity: unknown) => {
+    factoryCalls++;
+    return {
+      x402Version: 2, accepted: requirements,
+      payload: { signedTransaction: { version: 1, header: { sender: SENDER, expiry: 1_000_000_500 } } },
+    };
+  }) as never;
+  const denyPolicy = {
+    isAvailable: () => true,
+    decide: (req: Record<string, unknown>) => ({
+      decisionId: 'dec_deny_1', result: 'DENY', policyId: null, policyVersion: null,
+      agentId: req.agentId as string, runtimeId: null, action: req.action as string,
+      resource: req.resource as string, network: req.network as string,
+      amountMicroCcd: null, recipient: null, reasonCode: 'policy_not_found',
+      approvalId: null, decidedAt: 1700000000, digest: 'dd'.repeat(32),
+    }),
+  };
+  const gated = createWalletPaymentExecutor({
+    permissions: s.permissions,
+    facilitator: s.facilitator,
+    createPaymentPayload: countingFactory,
+    nowSeconds: () => 1_000_000_100,
+    authorize: (a) => {
+      const auth = authorizeSigningSync({
+        policy: denyPolicy as never,
+        request: {
+          agentId: a.agentId, owner: a.ownerWalletAddress, action: 'payment.authorize',
+          resource: 'wallet_request_payment', network: a.network,
+          amountMicroCcd: a.amountMicroCcd, recipient: a.recipient,
+        },
+      });
+      if (!auth.ok) return { ok: false as const, reason: `policy_${auth.error}:${auth.reason}` };
+      return auth.decision.result === 'ALLOW'
+        ? { ok: true as const }
+        : { ok: false as const, reason: `policy_${auth.decision.result.toLowerCase()}:${auth.decision.reasonCode}` };
+    },
+  });
+  const args = {
+    ownerWalletAddress: SENDER, agentId: 'agent-1', network: CAIP2,
+    recipient: RECIPIENT, amountMicroCcd: AMOUNT, context: 'c1',
+  };
+  const refused = await gated.execute(args);
+  eq(refused.ok, false, 'refused');
+  ok((refused as { reason: string }).reason.startsWith('policy_policy_denied'), 'policy reason: ' + (refused as { reason: string }).reason);
+  eq(factoryCalls, 0, 'the factory was never called');
+  // No reservation leaked: the same amount still fits the perTx limit.
+  const allowPolicy = {
+    isAvailable: () => true,
+    decide: (req: Record<string, unknown>) => ({
+      decisionId: 'dec_allow_1', result: 'ALLOW', policyId: null, policyVersion: null,
+      agentId: req.agentId as string, runtimeId: null, action: req.action as string,
+      resource: req.resource as string, network: req.network as string,
+      amountMicroCcd: null, recipient: null, reasonCode: 'allowed',
+      approvalId: null, decidedAt: 1700000000, digest: 'dd'.repeat(32),
+    }),
+  };
+  const allowed = createWalletPaymentExecutor({
+    permissions: s.permissions,
+    facilitator: s.facilitator,
+    createPaymentPayload: countingFactory,
+    nowSeconds: () => 1_000_000_100,
+    authorize: (a) => {
+      const auth = authorizeSigningSync({
+        policy: allowPolicy as never,
+        request: {
+          agentId: a.agentId, owner: a.ownerWalletAddress, action: 'payment.authorize',
+          resource: 'wallet_request_payment', network: a.network,
+          amountMicroCcd: a.amountMicroCcd, recipient: a.recipient,
+        },
+      });
+      if (!auth.ok) return { ok: false as const, reason: `policy_${auth.error}:${auth.reason}` };
+      return { ok: true as const };
+    },
+  });
+  const second = await allowed.execute(args);
+  eq(second.ok, true, 'second payment still fits the limit (no leaked reservation): ' + JSON.stringify(second));
+  eq(factoryCalls, 1, 'the factory was called exactly once (the allowed payment)');
+});
+
 let failed = 0;
 for (const [name, fn] of tests) {
   try {

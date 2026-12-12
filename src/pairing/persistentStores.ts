@@ -35,6 +35,10 @@ import { SqlitePermissionBackend } from './permissionsSqlite.js';
 import { SessionManager, validateSessionTtl, MIN_SESSION_TTL_SECONDS, MAX_SESSION_TTL_SECONDS } from './sessions.js';
 import { SqliteSessionBackend } from './sessionsSqlite.js';
 import { OwnerAuthorizationStore } from './ownerAuthorization.js';
+import { RuntimeRegistry } from './runtimeRegistry.js';
+import { SqliteRuntimeBackend } from './runtimeSqlite.js';
+import { SkillRegistry } from './skillRegistry.js';
+import { SqliteSkillRegistryBackend } from './skillSqlite.js';
 import type { WalletRecord } from './walletStore.js';
 
 /** Environment override for the state-database file. */
@@ -68,6 +72,10 @@ export interface PersistentStores {
   sessions: SessionManager;
   /** Owner authorization independent from provider pairing. */
   ownerAuthorizations: OwnerAuthorizationStore;
+  /** Runtime registry: persistent registration + heartbeat liveness. */
+  runtimes: RuntimeRegistry;
+  /** Skills registry: versioned manifests, lifecycle and per-agent grants. */
+  skills: SkillRegistry;
   /** The TTL the session manager issues sessions with (validated). */
   sessionTtlSeconds: number;
   /** Close all three stores (idempotent; closes each even if another throws). */
@@ -188,6 +196,14 @@ export interface PersistentStoresOptions {
    * gate remains the backstop) and existing callers are unchanged.
    */
   verifyWallet?: PermissionManagerOptions['verifyWallet'];
+  /**
+   * Expected owner primary account for the owner-authorization store.
+   * When set, only this account may hold an owner authorization grant
+   * (the store refuses any other wallet with `owner_account_mismatch`).
+   * When unset the store keeps its legacy behaviour (any wallet may be
+   * authorized). The launcher passes the configured primary account.
+   */
+  ownerAuthorizationAllowedOwner?: string;
 }
 
 /**
@@ -250,13 +266,41 @@ export function createPersistentStores(stateDir: string, opts: PersistentStoresO
   }
   let ownerAuthorizations: OwnerAuthorizationStore;
   try {
-    ownerAuthorizations = new OwnerAuthorizationStore({ path: stateDbPath });
+    ownerAuthorizations = new OwnerAuthorizationStore({
+      path: stateDbPath,
+      ...(opts.ownerAuthorizationAllowedOwner !== undefined
+        ? { allowedOwner: opts.ownerAuthorizationAllowedOwner }
+        : {}),
+    });
   } catch (e) {
     sessionBackend.close();
     permissionBackend.close();
     pairingBackend.close();
     throw e;
   }
+  let runtimeBackend: SqliteRuntimeBackend;
+  try {
+    runtimeBackend = new SqliteRuntimeBackend(stateDbPath);
+  } catch (e) {
+    ownerAuthorizations.close();
+    sessionBackend.close();
+    permissionBackend.close();
+    pairingBackend.close();
+    throw e;
+  }
+  const runtimes = new RuntimeRegistry(runtimeBackend);
+  let skillBackend: SqliteSkillRegistryBackend;
+  try {
+    skillBackend = new SqliteSkillRegistryBackend(stateDbPath);
+  } catch (e) {
+    runtimes.close();
+    ownerAuthorizations.close();
+    sessionBackend.close();
+    permissionBackend.close();
+    pairingBackend.close();
+    throw e;
+  }
+  const skills = new SkillRegistry(skillBackend);
   let closed = false;
   return {
     stateDbPath,
@@ -264,6 +308,8 @@ export function createPersistentStores(stateDir: string, opts: PersistentStoresO
     permissions,
     sessions,
     ownerAuthorizations,
+    runtimes,
+    skills,
     sessionTtlSeconds: sessions.getTtlSeconds(),
     close(): void {
       if (closed) return;
@@ -277,7 +323,15 @@ export function createPersistentStores(stateDir: string, opts: PersistentStoresO
           try {
             sessions.close();
           } finally {
-            ownerAuthorizations.close();
+            try {
+              ownerAuthorizations.close();
+            } finally {
+              try {
+                runtimes.close();
+              } finally {
+                skills.close();
+              }
+            }
           }
         }
       }

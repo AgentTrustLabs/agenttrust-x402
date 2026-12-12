@@ -41,7 +41,7 @@
   "expiredPayment": {
     "granted": false,
     "receipt": null,
-    "reason": "preflight: payment expired at 1793841075 (now 1793841195)"
+    "reason": "preflight: payment expired at 1796615586 (now 1796615706)"
   },
   "wrongNetwork": {
     "granted": false,
@@ -56,7 +56,7 @@
   "insufficientAmount": {
     "granted": false,
     "receipt": null,
-    "reason": "preflight: amount mismatch: accepted=1 required=250000"
+    "reason": "preflight: amount mismatch: accepted=2 required=1"
   },
   "malformedPayload": {
     "granted": false,

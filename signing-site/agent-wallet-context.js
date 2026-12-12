@@ -12,16 +12,18 @@
  *      checked against ALLOWED_ORIGINS before anything else.
  *   2. The request is forwarded same-origin to the pairing server
  *      (`POST /api/agent-wallet/request`), which validates it and mints a
- *      single-use approval token. The token stays in this page's memory;
- *      it is never posted to the parent, so the parent cannot approve its
- *      own request.
+ *      single-use approval token bound to a canonical request hash. The
+ *      token stays in this page's memory until the human clicks a
+ *      decision, so the parent cannot approve its own request before
+ *      that click.
  *   3. The transaction summary is rendered. Nothing is signed until the
  *      user clicks Approve.
- *   4. Approve / Reject posts the decision same-origin to
- *      `POST /api/agent-wallet/decision`. On approval the server signs
- *      the digest next to the encrypted vault and returns the signed
- *      transaction; this page posts that response back to the parent
- *      origin and nothing else.
+ *   4. Approve / Reject posts a decision intent (token + request hash)
+ *      to the parent origin and nothing else. The parent submits it to
+ *      `POST /api/agent-wallet/decision` with the live owner session
+ *      credential it already holds; the server verifies that session,
+ *      the token, and the hash before signing next to the encrypted
+ *      vault. This page never holds the session credential.
  *
  * No key material ever passes through this page: only the (public)
  * transaction JSON in, and the signed transaction JSON out. No private
@@ -50,10 +52,30 @@ const detailsEl = document.getElementById('details');
 const approveBtn = document.getElementById('approve');
 const rejectBtn = document.getElementById('reject');
 
-let current = null; // { requestId, sessionId, nonce, parentOrigin, approvalToken }
+let current = null; // { requestId, sessionId, nonce, parentOrigin, approvalToken, requestHash }
 
 function setStatus(text) {
   statusEl.textContent = text;
+}
+
+// Estimated sponsor fee for the unsigned transaction, in CCD. The
+// Estimated sponsor fee in CCD, computed server-side from live chain
+// exchange parameters and carried on summary.feeEstimateMicroCcd.
+// No live figure arrived -> Unavailable, never a guessed rate. The
+// cell is labelled an estimate; it is never the charged fee.
+function formatFeeEstimateCcd(summary) {
+  const raw = summary && typeof summary === 'object' ? summary.feeEstimateMicroCcd : null;
+  const n = Number(raw);
+  if (raw === null || raw === undefined || !Number.isFinite(n) || n < 0) return 'Unavailable — live fee data missing';
+  return '~' + (n / 1000000).toFixed(2) + ' CCD (estimate, live chain parameters)';
+}
+
+// Transaction expiry is a unix timestamp in seconds; show it as a
+// human date and time. The raw seconds stay in the title attribute.
+function formatExpiry(expiry) {
+  const s = Number(expiry);
+  if (!Number.isFinite(s) || s <= 0) return 'Not available';
+  return new Date(s * 1000).toLocaleString();
 }
 
 function showSummary(summary, requestId) {
@@ -61,8 +83,11 @@ function showSummary(summary, requestId) {
   document.getElementById('f-recipient').textContent = summary.recipient;
   document.getElementById('f-amount').textContent = summary.amountMicroCcd + ' microCCD';
   document.getElementById('f-sponsor').textContent = summary.sponsor;
-  document.getElementById('f-expiry').textContent = String(summary.expiry);
+  const expiryEl = document.getElementById('f-expiry');
+  expiryEl.textContent = formatExpiry(summary.expiry);
+  expiryEl.title = String(summary.expiry);
   document.getElementById('f-energy').textContent = String(summary.energy);
+  document.getElementById('f-fee').textContent = formatFeeEstimateCcd(summary);
   document.getElementById('f-request').textContent = requestId;
   detailsEl.hidden = false;
 }
@@ -72,38 +97,27 @@ function postToParent(message) {
   window.parent.postMessage(message, current.parentOrigin);
 }
 
-async function decide(decision) {
+function decide(decision) {
   if (!current) return;
   approveBtn.disabled = true;
   rejectBtn.disabled = true;
-  setStatus(decision === 'approve' ? 'Signing…' : 'Rejecting…');
-  try {
-    const res = await fetch('/api/agent-wallet/decision', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ approvalToken: current.approvalToken, decision }),
-    });
-    const body = await res.json();
-    if (!res.ok || !body.ok) {
-      setStatus('Decision failed: ' + (body.error || res.status));
-      postToParent({
-        type: 'embedded-wallet/sign-transaction/response',
-        requestId: current.requestId,
-        sessionId: current.sessionId,
-        nonce: current.nonce,
-        approved: false,
-        reason: body.error || 'decision_failed',
-      });
-      return;
-    }
-    setStatus(decision === 'approve' ? 'Signed. Answer sent to the parent page.' : 'Rejected. Answer sent to the parent page.');
-    detailsEl.hidden = true;
-    postToParent(body.response);
-  } catch (e) {
-    setStatus('Decision failed: ' + e.message);
-  } finally {
-    current = null;
-  }
+  setStatus(decision === 'approve' ? 'Decision sent — signing…' : 'Decision sent — rejecting…');
+  detailsEl.hidden = true;
+  // The token and request hash leave this page only now, after the
+  // human click, and only to the parent origin that asked. The parent
+  // presents them with its owner session credential; without that
+  // session the server refuses the decision.
+  postToParent({
+    type: 'embedded-wallet/sign-transaction/decision',
+    requestId: current.requestId,
+    sessionId: current.sessionId,
+    nonce: current.nonce,
+    decision,
+    approvalToken: current.approvalToken,
+    requestHash: current.requestHash,
+    origin: current.parentOrigin,
+  });
+  current = null;
 }
 
 approveBtn.addEventListener('click', () => decide('approve'));
@@ -158,6 +172,7 @@ window.addEventListener('message', async (event) => {
       nonce: body.nonce,
       parentOrigin: event.origin,
       approvalToken: body.approvalToken,
+      requestHash: body.requestHash,
     };
     setStatus('Review the transaction, then approve or reject it.');
     showSummary(body.summary, body.requestId);

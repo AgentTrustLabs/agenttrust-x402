@@ -50,6 +50,7 @@ import {
 export const EMBEDDED_WALLET_REQUEST_TYPE = 'embedded-wallet/sign-transaction/request';
 export const EMBEDDED_WALLET_RESPONSE_TYPE = 'embedded-wallet/sign-transaction/response';
 export const EMBEDDED_WALLET_APPROVAL_REQUIRED_TYPE = 'embedded-wallet/sign-transaction/approval-required';
+export const EMBEDDED_WALLET_DECISION_TYPE = 'embedded-wallet/sign-transaction/decision';
 
 /** Default signing-request lifetime (ms). */
 export const DEFAULT_SIGNING_REQUEST_TIMEOUT_MS = 120_000;
@@ -83,6 +84,18 @@ export interface EmbeddedWalletSignResponse {
   reason?: string;
 }
 
+/** Decision intent posted by the approval frame after the human click. */
+export interface EmbeddedWalletDecisionIntent {
+  type: typeof EMBEDDED_WALLET_DECISION_TYPE;
+  requestId: string;
+  sessionId: string;
+  nonce: string;
+  decision: 'approve' | 'reject';
+  approvalToken: string;
+  requestHash: string;
+  origin: string;
+}
+
 export type EmbeddedWalletSignResult =
   | {
       ok: true;
@@ -100,6 +113,13 @@ export interface ParentClientOptions {
   sessionId: string;
   /** Transport: post a message to the context frame. */
   postMessage: (message: EmbeddedWalletSignRequest, targetOrigin: string) => void;
+  /**
+   * Submit a human decision intent to the decision endpoint with the
+   * caller's authenticated owner session. Required for approval: a
+   * decision intent with no submitter fails closed, because the frame
+   * holds the token but never the session credential.
+   */
+  submitDecision?: (intent: EmbeddedWalletDecisionIntent) => Promise<EmbeddedWalletSignResponse>;
   /** Clock in milliseconds. Defaults to `Date.now`. Injected for tests. */
   now?: () => number;
   /** Signing-request lifetime (ms). Defaults to 120_000. */
@@ -203,6 +223,9 @@ export function createParentClient(opts: ParentClientOptions): ParentClient {
     if (event.origin !== opts.expectedOrigin) return false;
     const data = event.data;
     if (!isPlainObject(data)) return false;
+    if (data['type'] === EMBEDDED_WALLET_DECISION_TYPE) {
+      return handleDecisionIntent(data);
+    }
     if (data['type'] !== EMBEDDED_WALLET_RESPONSE_TYPE) return false;
     const requestId = data['requestId'];
     if (typeof requestId !== 'string') return false;
@@ -244,6 +267,45 @@ export function createParentClient(opts: ParentClientOptions): ParentClient {
         requestId,
       });
     }
+    return true;
+  }
+
+  function handleDecisionIntent(data: Record<string, unknown>): boolean {
+    const requestId = data['requestId'];
+    if (typeof requestId !== 'string') return false;
+    const entry = pending.get(requestId);
+    if (!entry) return false;
+    if (data['sessionId'] !== entry.sessionId) { fail(requestId, 'session_mismatch'); return true; }
+    if (data['nonce'] !== entry.nonce) { fail(requestId, 'nonce_mismatch'); return true; }
+    if (now() > entry.deadline) { fail(requestId, 'signing_request_expired'); return true; }
+    const decision = data['decision'];
+    const approvalToken = data['approvalToken'];
+    const requestHash = data['requestHash'];
+    const origin = data['origin'];
+    if (
+      (decision !== 'approve' && decision !== 'reject') ||
+      typeof approvalToken !== 'string' || typeof requestHash !== 'string' ||
+      typeof origin !== 'string' || !opts.submitDecision
+    ) {
+      fail(requestId, 'decision_unavailable');
+      return true;
+    }
+    const intent: EmbeddedWalletDecisionIntent = {
+      type: EMBEDDED_WALLET_DECISION_TYPE,
+      requestId,
+      sessionId: entry.sessionId,
+      nonce: entry.nonce,
+      decision,
+      approvalToken,
+      requestHash,
+      origin,
+    };
+    opts.submitDecision(intent).then(
+      (response) => {
+        handleMessage({ origin: opts.expectedOrigin, data: response });
+      },
+      () => fail(requestId, 'decision_failed'),
+    );
     return true;
   }
 

@@ -1187,15 +1187,15 @@ function __snapshot() {
     shortHash: hash.slice(0, 8) + '...' + hash.slice(-8),
     block,
     amount: '1 µCCD',
-    fee: '4.6 CCD',
-    timestamp: '11 Nov 2026 09:16 WIB',
+    fee: 'not recorded',
+    timestamp: '25 Nov 2026 10:03 WIB',
     url: 'https://testnet.ccdscan.io/?dcount=1&dentity=transaction&dhash=' + hash,
     rank,
   });
   const archiveRows = [
-    archiveRow(digestA, 1, '50652456'),
-    archiveRow(digestB, 2, '50658601'),
-    archiveRow(digestOther, 3, '50660860'),
+    archiveRow(digestA, 1, '51258594'),
+    archiveRow(digestB, 2, '51267157'),
+    archiveRow(digestOther, 3, '51268084'),
   ];
   const rendererFns = [
     'escapeHtml', 'liveProofProgress', 'liveRowStateBadge', 'shortAddr',
@@ -2731,11 +2731,16 @@ test('52. a genuinely deferred response.json() cannot overwrite a newer accepted
     await Promise.resolve();
     ok(!old2Done, 'the older loader is still suspended on its pending JSON (reject scenario)');
     // 4-5. Start and complete the newer request (identical B payload, so
-    // the healthy display takes the unchanged-signature shortcut).
+    // the healthy display takes the unchanged-signature shortcut). The
+    // shortcut publishes the same success text as a full render, so
+    // the shortcut itself is proven by the table assignment count,
+    // not by a distinct message.
+    const setsBeforeNew2 = h.mount.sets;
     const loadNew2 = h.harness.refreshLiveTxTable();
     h.deliverFetch(0, { ok: true, body: { payments: payloadB } });
     await loadNew2;
-    ok(h.summary.textContent.includes('Latest API request succeeded'), 'the newer refresh completed via the healthy shortcut');
+    eq(h.mount.sets, setsBeforeNew2, 'the newer refresh took the unchanged shortcut (no table rewrite)');
+    ok(h.summary.textContent.includes('API response received'), 'the newer refresh published success');
     eq(h.harness.lastLiveTxSignature, afterNewer.signature, 'the newer refresh kept signature B');
     const afterNewer2 = snapshot();
     // 6-7. Reject the older JSON; the loader consumes the rejection in its

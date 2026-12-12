@@ -27,9 +27,10 @@
  *   - No credential is stored or displayed. The adapter handles only public
  *     data: token ids, account addresses, card URLs, hashes.
  *   - The default transport is the pinned one (`verifyAgent` with no
- *     `fetchImpl`). Callers that need a different transport (tests, a
- *     proxy-aware environment) inject it explicitly; the default never
- *     silently downgrades.
+ *     `fetchImpl`). A proxy-egress environment passes an explicit
+ *     `cardProxy`, which the pinned transport uses only as a CONNECT
+ *     tunnel to the validated destination address. Injecting `fetchImpl`
+ *     is a test seam: a hostname fetched through it is not pinned.
  *
  * Token 1004, the Agent Card URI, the registry and the metadata hash are
  * never modified here. This adapter only READS them.
@@ -60,11 +61,19 @@ export interface ProductionVerifierOptions {
    */
   mcp?: { callToolRaw<T = Record<string, unknown>>(name: string, args: Record<string, unknown>): Promise<T> };
   /**
-   * Injected fetch for the card (tests, proxy-aware environments). When
-   * omitted, `verifyAgent` uses its pinned transport. Passing a fetch does
-   * NOT change the verdict rules — only the transport.
+   * Injected fetch for the card (tests only). When omitted, `verifyAgent`
+   * uses its pinned transport. A hostname fetched through an injected
+   * transport is resolved by that transport, not pinned, so production
+   * callers must omit this.
    */
   fetchImpl?: Parameters<typeof verifyAgent>[0]['fetchImpl'];
+  /**
+   * Explicit proxy for the pinned card transport, used only as a CONNECT
+   * tunnel to the validated destination address. The proxy performs no
+   * DNS resolution for the destination and TLS still verifies the
+   * destination hostname. An unusable value fails closed.
+   */
+  cardProxy?: string | null;
   /** Bound on one card fetch, in ms. */
   cardTimeoutMs?: number;
   /** Bound on the whole verification, in ms. */
@@ -111,6 +120,7 @@ export function createProductionVerifier(opts: ProductionVerifierOptions = {}): 
           },
           discoveryPayload: { agents: [record] },
           ...(opts.fetchImpl ? { fetchImpl: opts.fetchImpl } : {}),
+          ...(opts.cardProxy !== undefined ? { cardProxy: opts.cardProxy } : {}),
           cardTimeoutMs,
           ...(opts.allowPrivateCardHosts ? { allowPrivateCardHosts: true } : {}),
         });

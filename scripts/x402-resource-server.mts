@@ -135,6 +135,10 @@
  *   AGENTTRUST_DISCOVERY_DB         default /home/hatch/agenttrust-state/discovery.db
  *                                   (persistent service registry; the same file
  *                                   the agenttrust-discovery CLI writes to)
+ *   AGENTTRUST_X402_REPLAY_DB       default x402-replay.db beside the
+ *                                   discovery database (durable
+ *                                   consumed-payment claims, so a restart
+ *                                   cannot forget a redeemed payment)
  *   AGENTTRUST_AGENT_CARD_FILE      optional: absolute path to the Agent
  *                                   Card JSON (CIS-8004 Token #1004).
  *                                   Default: the repo's
@@ -182,6 +186,7 @@ const NODE_HOST = NODE_HOST_RAW.replace(/^https?:\/\//, '');
 const NODE_PORT = Number(process.env.AGENTTRUST_NODE_PORT ?? TESTNET.grpcPort);
 const NETWORK = TESTNET.caip2;
 const DISCOVERY_DB = process.env.AGENTTRUST_DISCOVERY_DB ?? '/home/hatch/agenttrust-state/discovery.db';
+const REPLAY_DB = process.env.AGENTTRUST_X402_REPLAY_DB ?? join(dirname(DISCOVERY_DB), 'x402-replay.db');
 const STATIC_DIR = process.env.AGENTTRUST_STATIC_DIR;
 // Agent Card file: explicit path wins; otherwise the repo's card,
 // resolved relative to this launcher (works in the checkout and in
@@ -395,7 +400,7 @@ async function main(): Promise<void> {
     {
       preflight: preflightPaymentPayload,
       buildRequired: buildPaymentRequired,
-      replayStore: new ReplayStore(),
+      replayStore: new ReplayStore(REPLAY_DB),
       ...(process.env.AGENTTRUST_X402_SENDER ? { expectSender: process.env.AGENTTRUST_X402_SENDER } : {}),
       ...(process.env.AGENTTRUST_X402_SPONSOR ? { expectSponsor: process.env.AGENTTRUST_X402_SPONSOR } : {}),
     },
