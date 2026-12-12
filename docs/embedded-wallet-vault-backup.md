@@ -33,8 +33,7 @@ Rules:
 - Never export plaintext seeds, private keys, or the passphrase. There is no
   supported command that writes key material in the clear; if a procedure
   asks for one, stop — it is not this procedure.
-- Never store the passphrase next to the backup. The operator holds the
-  passphrase separately (paper / password manager). A backup without its
+- Never store the passphrase next to the backup. A backup without its
   passphrase is unrecoverable by design.
 - Verify the copy after it lands: compare file counts and sizes, and confirm
   every `*.vault.json` still parses as a vault file (version 2). Do not open
@@ -47,25 +46,39 @@ Rules:
    vault directory; never restore while either is running.
 2. Copy the backup back over the vault directory (`cp -a` again, preserving
    modes — vault files must stay 0600).
-3. Start the pairing server and unlock it (see below). A restored vault is
-   useless until unlocked with the original passphrase.
+3. Start the pairing server — it always starts locked (see below) — and
+   unlock it through an operator route. A restored vault is useless until
+   unlocked with the original passphrase.
 4. Verify: `GET /api/vault/status` reports `locked: false` after unlock, and
    the wallet readiness probe reports the signing key `stored` for the
    restored wallet. Never print or log key material during verification.
 
 ## Unlock routes
 
+The vault always starts locked, including after a restart and after a
+restore. The launcher never unlocks it from the environment:
+`AGENTTRUST_VAULT_PASSPHRASE` is not an unlock route — if it is present in
+the launcher's environment it is deleted unseen at startup and unlocks
+nothing. Do not set it for the launcher expecting an unlock. (Separate
+one-shot operator scripts that read this variable for their own operation do
+not unlock the running pairing server.)
+
+Unlock happens only through an operator route:
+
 | Route | Behaviour |
 | --- | --- |
-| Startup TTY prompt | Preferred. The launcher reads the passphrase with echo disabled and never stores it. |
-| `AGENTTRUST_VAULT_PASSPHRASE` | Last resort. Read once at startup, then deleted from `process.env`. Never set it in a committed file or a shell history. |
-| `POST /api/vault/unlock` | Loopback-only. Body `{ "passphrase": "..." }`, used once, never logged, echoed, or stored. |
-| `POST /api/vault/lock` | Locks immediately. `GET /api/vault/status` answers the lock boolean only. |
+| Startup hidden terminal prompt | Only when stdin is a terminal. Echo is disabled and the passphrase is never stored. An empty answer, an abort, or non-terminal stdin (for example under a service manager) leaves the vault locked. |
+| `POST /api/vault/unlock` | Operator-only: requires a live owner-paired session matching the configured operator. Loopback reachability alone is not access control. The passphrase in the request body is used once and is never logged, echoed, or stored. |
+| `POST /api/vault/lock` | Same operator gate as unlock. Locks immediately. `GET /api/vault/status` answers the lock boolean only. |
 
-A wrong passphrase is not detected at unlock time: decryption is attempted
-per file at load time, so a wrong passphrase reads as "no signing identity"
-until the operator unlocks with the right one. Re-unlock with the correct
-passphrase; nothing is lost.
+A wrong passphrase does not unlock the vault. When sealed vault files exist,
+the passphrase is validated against them before any state is replaced, so a
+failed unlock leaves the vault exactly as it was — still locked, or still
+unlocked under the previous passphrase. Through the HTTP route a wrong
+passphrase is refused with `422 vault_unlock_failed`. An empty passphrase is
+refused outright. Only when no sealed vault file exists yet is there nothing
+to validate against; the first provisioning then seals under the passphrase
+that was supplied.
 
 ## Idle lock
 
@@ -78,9 +91,13 @@ deletes files; unlock again to resume.
 
 ## What is NOT backed up
 
-- The passphrase. The operator holds it; loss means the vault files cannot
-  be opened, and the only recovery is re-provisioning a new wallet from the
-  recovery phrase (a separate, operator-held secret).
+- The passphrase. Loss means the vault files cannot be opened, and recovery
+  is not guaranteed: containment through the owner recovery credential is
+  race-based best effort — a compromised agent credential can drain the
+  account or remove the recovery credential first, and an off-chain pause
+  does not lock that key out on chain. Re-provisioning a new wallet does not
+  restore funds already moved. Neither a backup without its passphrase nor
+  the recovery path is a recovery guarantee.
 - The recovery phrase itself. It is never written to disk by the server; the
   provisioning CLI (`scripts/provision-wallet.mts`) reads it once through a
   hidden prompt and wipes its buffers before exiting.

@@ -1,10 +1,31 @@
 # Operator browser E2E procedure (real Concordium Browser Wallet)
 
-This procedure proves the owner authorization flow in a real browser with the
-real Concordium Browser Wallet extension. It is the only valid way to claim
-"Browser E2E PASS". The automated mock-extension test
-(`test/browser-extension-mock.test.mts`) covers the UI state machine only and
-must never be reported as real-extension evidence.
+This procedure is how the owner authorization flow is checked in a real
+browser with the real Concordium Browser Wallet extension, on the operator's
+own laptop. It is the only basis for claiming an owner browser E2E pass.
+Automated tests and staging automation without an owner session cover the UI
+state machine and fail-closed behaviour only; they must never be reported as
+real-extension or owner-session evidence.
+
+## Current status
+
+Staging automation (loopback staging, no owner session) and the owner-laptop
+browser check are separate results and must be reported separately:
+
+| Check | Result |
+|---|---|
+| Staging S1 — app load | PASS, 6/6, zero page errors |
+| Staging S2 — Agents page | Partial — owner-gated; without an owner session it reports unavailable |
+| Staging S3 — A2A receipts | PASS — honest unavailable state, fail-closed without a session |
+| Staging S4 — commerce preflight | PASS — fail-closed without an owner session |
+| Staging request guard | 84 requests, all GET, zero payment/send/session/vault mutations |
+| Owner-laptop E2E with the real extension | PENDING — not yet run to a complete evidence record |
+| Eight wallet session scenarios | PENDING — no earlier claim for them is substantiated (0 of 8); none is carried forward as evidence |
+
+Until the procedure below is run on the operator laptop and recorded with the
+complete evidence fields listed under "Recording evidence", the owner browser
+E2E status is PENDING. A partial record, a screenshot on its own, or staging
+automation results do not raise that status.
 
 ## Environment required
 
@@ -57,67 +78,79 @@ must never be reported as real-extension evidence.
 
 ## Recording evidence
 
-Record: browser + extension version, date/time, each step's observed result
-(screenshot or status text), and any deviation. Report this procedure
-separately from the mock-extension automated test.
+A run counts as evidence only when the record contains all of:
 
-## Session continuation (do not repeat the ownership proof)
+- full date and time, with timezone;
+- the exact commit/build under test and the staging address used;
+- browser name/version and extension name/version;
+- agent, network, and the owner account shown (public address only — never a
+  seed phrase, private key, or passphrase);
+- each step's observed result, in order, including deviations and failures;
+- where the supporting artifacts are kept (screenshots or status text, and
+  how any server-side correlation was obtained).
 
-Provider detection, account matching, challenge signing, and server-side
-signature verification for the ownership-proof flow are already proven
-(evidence reconciliation). The only remaining gap is the application session
-on `app.html`. Starting point: the same browser, extension still connected
-to the owner account. Do NOT redo the ownership-proof page.
+If any field is missing, the maximum status for that run is PENDING
+(unverified), however the run appeared to go. Report this procedure
+separately from automated tests and from staging automation.
 
-Minimum operator actions, in order:
+## Owner session check
 
-1. Open `http://127.0.0.1:8877/app.html` (via the SSH tunnel above) in the
-   browser that already has the extension connected to the owner account.
-2. Click **Connect Wallet**. The app requests a fresh re-authentication
-   challenge from the server (this is the app's own challenge, not the
-   ownership proof). Read the registered signer and expiry on the page.
+No part of this check is already established, and no step may be skipped on
+the basis of an earlier ownership-proof or session claim. Run it in full, in
+order, starting from whatever state the browser and extension are actually
+in:
+
+1. Open `http://127.0.0.1:8877/app.html` (via the SSH tunnel above) in a
+   browser with the official extension installed.
+2. If the extension is not already connected to the owner account, connect
+   it first. Then click **Connect Wallet**. The app requests a fresh
+   re-authentication challenge from the server. Read the registered signer
+   and expiry on the page.
 3. Click **Confirm** on the page, then approve the signature request in the
    extension. This signs only the app re-authentication message — no payment
    or transaction signing is involved.
 4. Confirm the wallet status reaches the validated session-active state and
    the header shows the owner account (`4dWn...`). The owner remains the
    authorization identity; the Agent Wallet sender (`32Vs...`) is unchanged.
-5. Report back: the wallet status text after approval, and whether the
-   header account matches the owner. A screenshot of the session-active
-   header state is sufficient evidence for this step.
-6. Only if step 5 succeeds: Disconnect (status must clear), reconnect
-   (fresh challenge required), then switch the extension account to an
-   unrelated account and confirm the site does not keep the old session for
-   the new account.
+5. Record the complete evidence fields listed under "Recording evidence". A
+   screenshot of the session-active header state is one artifact within that
+   record, not sufficient evidence on its own.
+6. Only if the step 5 record shows success: Disconnect (status must clear),
+   reconnect (fresh challenge required), then switch the extension account
+   to an unrelated account and confirm the site does not keep the old session
+   for the new account.
 
-If the extension session from the earlier proof is no longer connected, just
-connect the owner account in the extension first (normal extension connect;
-no ownership-proof page needed), then continue at step 2.
+If the extension cannot connect the owner account, or any step fails, stop
+and record that as the result. Do not report a session success that was not
+observed in this run.
 
 ## Evidence record (operator browser, real extension)
 
-Recorded from operator-provided evidence and read-only server correlation:
+No complete, build-bound evidence record is on file yet. Every step below is
+PENDING until an owner-laptop run is recorded with all the fields required
+above. Earlier observations that lack a full date, browser/extension
+versions, the commit/build, or artifact locations are not carried forward as
+evidence for the current build.
 
-| Step | Status | Basis |
+| Step | Status | Evidence required |
 |---|---|---|
-| Provider detected (real extension) | VERIFIED | Operator browser run; ownership-proof flow completed |
-| Account connected / OWNER_MATCHED (address) | VERIFIED | `MATCH expected owner` from the registration-signing page |
-| Challenge signed (real wallet) | VERIFIED | Ownership-proof flow; nonce consumed in the local ledger only after a valid signature |
-| Server signature verified | VERIFIED | Official `verifyMessageSignature` against on-chain credentials (ownership-proof flow) |
-| App reauthentication / session-active | VERIFIED BY OPERATOR SCREENSHOT | Screenshot shows session-active, remaining 3600s, owner 4dWn..., agent 1004, Testnet, owner+delegate AUTHORIZED |
-| Server API correlation | VERIFIED | Read-only session store: latest session for 4dWn.../1004/Testnet active, TTL 3600s, pairing matches the #1004 pairing; no secret read or shown |
-| Disconnect (server-side revoke) | VERIFIED | Session store: prior session revoked at the disconnect second; event `revoked` recorded |
-| Reconnect (new session + new challenge) | VERIFIED | New session id issued seconds later with a fresh 3600s TTL; screenshot expiry advanced accordingly (09:00:41 -> 09:04:31 UTC) |
-| Account switch to an unrelated account (UI fail-closed) | VERIFIED BY OPERATOR SCREENSHOT | Screenshot at 15:14 local: connected account 3o2gp4jw..., registry owner stays 4dWn..., wrong_signer, CONNECTED (UNVERIFIED), SESSION: NO SESSION, signing disabled. Server correlation: the owner's prior session was revoked 32s after creation in the same window, and no active session for agent 1004 exists for the other wallet. Temporal correlation only: the store has no switch-specific event, so the revoke's cause (switch vs manual disconnect in the same window) is not causally proven |
+| Provider detected (real extension) | PENDING | Recorded run showing the real extension detected, with browser/extension versions |
+| Account connected / owner matched | PENDING | Full owner address shown, matching the Agent #1004 owner on Testnet |
+| Challenge signed (real wallet) | PENDING | Extension approval of the app challenge, recorded in step order |
+| Server signature verification | PENDING | Server-side result for the same run; no secret read or shown |
+| App reauthentication / session-active | PENDING | Session-active status with header owner, agent, and network in dated artifacts |
+| Server API correlation | PENDING | Read-only correlation tied to the same run, build, and time window |
+| Disconnect (server-side revoke) | PENDING | Local session cleared and server-side revoke recorded for the same run |
+| Reconnect (new session + new challenge) | PENDING | New challenge and new session after disconnect, in the same run record |
+| Account switch to an unrelated account (UI fail-closed) | PENDING | UI fail-closed state for the unrelated account plus server-side state for the same window |
 
 Notes:
-- The screenshot is operator evidence at capture time. Server correlation was
-  checked read-only afterwards (remaining time decreases thereafter).
-- Disconnect and reconnect are verified by the server-side event order
-  (revoke of the prior session, then creation of a new session id seconds
-  later), not by the screenshot alone.
-- Account switch: the UI behavior (wrong_signer, NO SESSION, signing
-  disabled for the unrelated account) is verified by the operator screenshot.
-  Server-side causal attribution remains PARTIAL: the owner's session was
-  revoked in the same time window, but the store records no switch-specific
-  event, so temporal correlation is not causal proof.
+- A screenshot is evidence at capture time only, and only within a complete
+  record.
+- Disconnect and reconnect need the server-side event order for the same run
+  (revoke of the prior session, then creation of a new session), not a
+  screenshot alone.
+- Account switch: temporal correlation between the UI switch and a session
+  revoke is not causal proof. Record both the UI state and the server state,
+  and label the causal attribution accordingly; if the store records no
+  switch-specific event, say so in the record.

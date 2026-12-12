@@ -59,8 +59,8 @@ This document covers configuration and environment variables for AgentTrust.
 | `AGENTTRUST_X402_AMOUNT` | `1` | Payment amount in microCCD. Amounts are always microCCD (1 microCCD = 10^-6 CCD); the resource-server default is 1 microCCD per access. |
 | `AGENTTRUST_X402_RESOURCE_PATH` | `/protected` | Protected resource route served by this server. |
 | `AGENTTRUST_X402_PUBLIC_URL` | unset | Optional public URL of this resource (absolute `https:`, e.g. `https://api.example.com/agenttrust/protected`). When set, the 402 challenge and the payment binding use it; the server still binds loopback. Never derived from request headers. |
-| `AGENTTRUST_X402_FACILITATOR_MODE` | `real` | Facilitator mode: `real` (production default) or `mock` (testing only — no real facilitator, sponsor, or signing; paid requests can never unlock). Invalid values fail startup. |
-| `AGENTTRUST_X402_ALLOW_MOCK` | unset | Production guard for mock mode: `mock` mode additionally requires this set to `1` (or `true`). Without it, mock mode refuses to start, so a single mistyped or leaked mode variable can never put a production server into mock mode. The guard also refuses mock mode when `NODE_ENV=production` and requires the bind host to be loopback (`127.0.0.1`, `::1`, or `localhost`) — a non-loopback, empty, or ambiguous host is rejected fail-closed, before any probe or network I/O. See `src/x402/mockModeGuard.ts`. |
+| `AGENTTRUST_X402_FACILITATOR_MODE` | `real` | Facilitator mode: `real` (real Testnet mode, the default — Testnet only; production deployment has not been authorized) or `mock` (testing only — no real facilitator, sponsor, or signing; paid requests can never unlock). Invalid values fail startup. |
+| `AGENTTRUST_X402_ALLOW_MOCK` | unset | Mock-mode safety guard: `mock` mode additionally requires this set to `1` (or `true`). Without it, mock mode refuses to start, so a single mistyped or leaked mode variable can never put a server into mock mode. The guard also refuses mock mode when `NODE_ENV=production` and requires the bind host to be loopback (`127.0.0.1`, `::1`, or `localhost`) — a non-loopback, empty, or ambiguous host is rejected fail-closed, before any probe or network I/O. See `src/x402/mockModeGuard.ts`. |
 | `AGENTTRUST_X402_SENDER` | unset | Optional: pin the expected sender account. |
 | `AGENTTRUST_X402_SPONSOR` | unset | Optional: pin the expected sponsor account. |
 | `AGENTTRUST_NODE_HOST` | `grpc.testnet.concordium.com` | Concordium gRPC host. |
@@ -110,10 +110,18 @@ These are internal test identifiers and do not appear in production code paths.
 
 ## Secret handling
 
-- No API keys, no wallet, no credentials are required to run the gateway.
-- Private keys are never requested, stored, or transmitted by the gateway.
-- The signing boundary keeps keys in a local key store; agent-facing APIs and the browser
-  never see key material.
+- The read-only MCP/CLI paths need no API keys, no wallet, and no credentials.
+- Wallet and signing flows do use operator-held secrets, each scoped to its own
+  component: agent signing keys in the Operator Vault (encrypted vault files,
+  mode 0600, locked by default — no automatic unlock, no implicit signing); the
+  sponsor wallet export read by the sponsor signing service at startup (mode 0600,
+  owned by the service user; see Sponsor wallet provisioning below); and the
+  facilitator settle token (held by the caller via its environment, configured on
+  the facilitator only as a SHA-256 digest).
+- The Browser Wallet is non-custodial owner authorization only and is never the
+  Agent Wallet sender. No seed phrase, private key, or vault passphrase is shown
+  in the public UI, written to logs, or committed; agent-facing APIs and the
+  browser never see key material.
 - `AGENTTRUST_ALLOW_PRIVATE_CARD_HOSTS` is for testing only and must not be set in production.
 - `AGENTTRUST_X402_MOCK_CHAIN=1` is for testing only.
 
@@ -140,7 +148,7 @@ Expected: `EXISTS`, threshold 1, 1 Ed25519 credential, balance 20000 CCD.
 - Permission schema: spending limits, recipient allowlist, network binding, manual approval,
   reservations.
 - Enforcement happens before any facilitator call.
-- Storage: in-memory store (production persistence not yet wired).
+- Storage: SQLite-backed persistent stores; there is no in-memory fallback.
 - Pause/revoke: permissions can be paused or revoked per agent.
 
 ## Package distribution
