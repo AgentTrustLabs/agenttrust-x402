@@ -13,8 +13,8 @@ trust, and without touching the payment flow.
                                      ▼
               ┌─────────────────────────────────────────┐
               │  agenttrust-discovery CLI (src/cli/)    │
-              │  register · list · show · activate ·    │
-              │  deactivate · verify · audit            │
+              │  onboard · register · list · show ·     │
+              │  activate · deactivate · verify · audit │
               └──────────────────┬──────────────────────┘
                                  │  SQLite (node:sqlite)
                                  ▼
@@ -95,6 +95,11 @@ verification status / decision / checked-at / reason, registered-at. Plus
 one `audit` row per operator action (time, actor, action, service, detail).
 
 ## Production provider verification
+
+("Production verifier" is the code name — `createProductionVerifier` —
+for the operator verifier that checks a real provider identity, as
+opposed to a test stub. It does not imply a production deployment,
+which is not authorized; everything here is Concordium Testnet.)
 
 `src/discovery/verify.ts` — `createProductionVerifier()`. It contains no
 verification logic of its own; it wires the pieces that already exist:
@@ -177,7 +182,7 @@ agenttrust-discovery verify --id svc_price-feed
 agenttrust-discovery list [--status active|inactive|all] [--category data]
 agenttrust-discovery show --id svc_price-feed
 agenttrust-discovery deactivate --id svc_price-feed   # hides it from the default list
-agenttrust-discovery activate --id svc_price-feed     # makes it payable again
+agenttrust-discovery activate --id svc_price-feed     # only if verified TRUSTED; refused otherwise
 agenttrust-discovery audit [--id svc_price-feed]
 ```
 
@@ -198,10 +203,28 @@ the metadata hash.
 
 ## First provider readiness
 
-**Status: BLOCKED — no provider can be activated yet.** The onboarding
-flow is complete and verified, but there is no real, publicly reachable
-x402 endpoint to list, and the one provider identity that exists cannot
-currently be verified.
+The first-provider service is defined in code
+(`src/discovery/firstProvider.ts`: service id `svc_agenttrust_x402`,
+provider token 1004, Testnet, 1 microCCD) with an operator onboarding
+script (`scripts/onboard-agenttrust.mts`) that registers it as
+inactive, verifies it, and activates it only on a TRUSTED verdict. The
+resource server reads that service from the SQLite registry and uses
+it only while it is discoverable (active and verified TRUSTED);
+otherwise it falls back to environment-based payment requirements.
+This document makes no claim about the current contents of any live
+registry database or about a provider's current verification state:
+activation still requires a fresh TRUSTED `verifyAgent` verdict, and
+until that is established a service stays inactive and undiscoverable.
+Concordium Testnet only; a production deployment is not authorized.
+
+The checks below are a historical snapshot from 2026-11-12/15, kept to
+explain why activation was not possible at that time. They do not
+describe the current state.
+
+**Historical status (2026-11-12): BLOCKED — no provider could be
+activated yet.** The onboarding flow was complete, but there was no
+real, publicly reachable x402 endpoint to list, and the one provider
+identity that existed could not then be verified.
 
 What was checked (live, 2026-11-12 ~19:57 WIB):
 
@@ -248,7 +271,7 @@ resolver and network path that provide the real destination IP and
 proper TLS connectivity. This is a limitation of this VM's network,
 not of the verifier or of deployments in general.
 
-**Concrete data still needed to activate the first provider:**
+**Concrete data that was still needed then to activate the first provider:**
 
 1. A **publicly reachable x402 endpoint URL** (the resource server
    deployed behind a public host, or another provider's endpoint — not a
@@ -262,12 +285,16 @@ not of the verifier or of deployments in general.
    `verifyAgent` can return TRUSTED and the provider can be listed as
    `verified` rather than `unverified`.
 
-Until then the production registry stays empty. No placeholder service
-has been registered.
+At that time the registry therefore stayed empty and no placeholder
+service was registered. Whether any given deployment's registry now
+holds the first-provider service, and in what verification state, is a
+property of that deployment's database — check it with
+`agenttrust-discovery show --id svc_agenttrust_x402` against that
+database rather than assuming it from this document.
 
 ## Tests
 
-`test/discovery-onboarding.test.mts` — **26/26 passed**, fully offline
+`test/discovery-onboarding.test.mts` — 26 tests, fully offline
 (the production verifier is exercised through injected stubs; the live
 path is verified separately by the smoke test below).
 
@@ -338,8 +365,8 @@ Changed:
   `ServiceStore` (default in-memory; pass a `SqliteServiceStore` for
   durability), supports explicit ids with idempotent duplicate handling,
   and writes an audit row per mutation (register / activate / deactivate /
-  verify). The HTTP Discovery contract is unchanged; the existing 34
-  discovery tests pass unmodified.
+  verify). The HTTP Discovery contract is unchanged; the discovery API suite
+  (`test/discovery-api.test.mts`, 35 tests) covers it.
 - `scripts/x402-resource-server.mts` — serves the persistent registry
   (`$AGENTTRUST_DISCOVERY_DB`, default
   `/home/hatch/agenttrust-state/discovery.db`) instead of an in-memory
@@ -348,11 +375,15 @@ Changed:
 
 ## What is NOT done (deliberately)
 
-- **No first provider is listed.** See "First provider readiness" above.
-  The production registry is empty until a real, publicly reachable
-  endpoint and a verifiable card exist.
-- **No MCP tools** (`discover_services`, `get_service_details`) — design
-  only, in `docs/discovery-mcp.md`. Building them is a separate step.
+- **No standing claim about live registry contents.** See "First
+  provider readiness" above: the first-provider definition and
+  onboarding script exist, but a service is discoverable only while
+  verified TRUSTED, and this document does not assert the contents or
+  verification state of any live database.
+- **No MCP registration tool.** The read-only MCP tools
+  `discover_services` and `get_service_details` are implemented (see
+  [discovery-mcp.md](discovery-mcp.md)); writing to the registry stays
+  operator-side through the CLI.
 - **No marketplace** — no listings, reviews, escrow, tokenomics, or
   staking.
 - **No facilitator or signing change.** The payment flow is untouched;

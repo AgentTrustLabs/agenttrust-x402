@@ -131,8 +131,9 @@ Operator checks that are **not** automated (do them before onboarding):
    outside the registry (the registry stores only service metadata).
 
 A real onboarding needs a deployed Discovery API for step 3 to be
-meaningful in public. On this VM the resource server runs on loopback
-only; the public endpoint is a separate deployment step (see Gaps).
+meaningful in public: a service is discoverable only where the
+Discovery API runs and can read the registry database. Concordium
+Testnet only; a production deployment is not authorized (see Gaps).
 
 ## The fixture (for testing only)
 
@@ -141,7 +142,7 @@ used by `test/provider-onboarding.test.mts`. It is marked
 `"fixture": true` and its note says so. Its tokenId (999999) does not
 exist on the Concordium registry, its endpoint and Agent Card URL are
 `.example` addresses that resolve nowhere, and its price is not a real
-offer. **Do not register it in a production database and do not present
+offer. **Do not register it in a live registry database and do not present
 it as a real provider.** Its only purpose is to prove the flow works
 end to end (with a stub verifier standing in for the production
 verifier's verdicts) and that the production verifier correctly refuses
@@ -165,12 +166,17 @@ to verify it.
 
 ## Gaps (need a user decision or data)
 
-1. **No real independent provider yet.** The fixture is not one. To
-   onboard the first real provider, the user must supply a provider
-   that meets the table above (real token, real card, real endpoint,
-   agreed to be listed) — or confirm that AgentTrust itself (token
-   1004) should be the first provider, labelled self-operated (the
-   registration values for that were prepared earlier, not executed).
+1. **No real independent provider yet.** The fixture is not one.
+   AgentTrust itself is defined as the first, self-operated provider
+   (`svc_agenttrust_x402`, token 1004, in
+   `src/discovery/firstProvider.ts`, with
+   `scripts/onboard-agenttrust.mts` as the operator onboarding path);
+   it becomes discoverable only while verified TRUSTED, and this
+   document does not assert the contents or verification state of any
+   live registry database. An independent provider — a real,
+   independent party meeting the table above (real token, real card,
+   real endpoint, agreed to be listed) — is still needed and has not
+   been onboarded.
 2. **Activation policy — RESOLVED 2026-11-13.** Registration now
    always creates an `inactive` service and `activate` is refused
    unless the provider is verified TRUSTED (see
@@ -183,10 +189,11 @@ to verify it.
 4. **No per-service payment evidence.** The facilitator DB holds
    payment/settlement rows, but there is no per-service payment
    evidence endpoint. (Blueprint trust dimension 3, still missing.)
-5. **No public endpoint deployed.** An onboarded service is only
-   discoverable where the Discovery API runs. The public endpoint
-   (origin deployment + nginx routing) is a separate step, blocked on
-   the origin deployment decision and Hermes's review.
+5. **No public production endpoint.** An onboarded service is only
+   discoverable where the Discovery API runs and reads the registry
+   database. Concordium Testnet only; a production deployment (public
+   origin + routing) is not authorized and remains a separate,
+   explicitly approved step.
 6. **The production verifier needs network egress** (registry MCP +
    Agent Card fetch), but the two legs use different transports. The
    registry lookup is an ordinary fetch and can use the environment
@@ -207,13 +214,10 @@ to verify it.
    that provide the real destination IP and proper TLS connectivity.
    This is a limitation of this VM's network, not of the verifier or
    of deployments in general.
-7. **The code is committed locally but not yet published.** The
-   implementation is recorded in local commits `dd02c85` and `6b2a74c`
-   on branch `integrate/provider-policy-bundle` (the provider-policy
-   bundle plus the pinned-transport fix), but the branch has not been
-   pushed to the remote. It reaches the origin only via push (and a
-   PR) or a direct copy — a user decision (push is currently not
-   authorized).
+7. **Deployment is a separate authorization.** The onboarding code is
+   part of this repository; running it against a live registry
+   database, or deploying a public endpoint, each need their own
+   explicit approval. Nothing in this document authorizes either.
 
 ## Files
 

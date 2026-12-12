@@ -5,8 +5,8 @@ This document covers integration surfaces: MCP tools, Agent Wallet Skills, x402,
 ## MCP server
 
 - Entry: `node dist/mcp/server.js` (JSON-RPC 2.0 over stdio).
-- Env: `AGENTTRUST_REGISTRY_MCP`, `AGENTTRUST_AUDIT_ROOT` (see configuration).
-- Six tools:
+- Env: `AGENTTRUST_REGISTRY_MCP`, `AGENTTRUST_AUDIT_ROOT`, `AGENTTRUST_DISCOVERY_DB` (see configuration).
+- Eight tools:
 
 | Tool | Purpose |
 |---|---|
@@ -16,6 +16,14 @@ This document covers integration surfaces: MCP tools, Agent Wallet Skills, x402,
 | `trust.policy` | Trust policy configuration. |
 | `commerce.simulate` | Trust-gated commerce with mock facilitator. |
 | `audit.verify` | Verify the hash-chained audit trail. |
+| `discover_services` | Find discoverable API services (Testnet, read-only). |
+| `get_service_details` | Fetch one service by id, with payment requirements when discoverable. |
+
+The two discovery tools read the persistent SQLite registry
+(`$AGENTTRUST_DISCOVERY_DB`); when no registry is configured they fail
+closed with `STORE_UNAVAILABLE`. A service is returned as active and
+payable only while its provider verification is TRUSTED. See
+[discovery-mcp.md](discovery-mcp.md).
 
 ### Trust result
 

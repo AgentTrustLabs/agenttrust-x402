@@ -5,9 +5,12 @@ an agent can discover, price, and pay for — before it pays.
 
 ## What it is
 
-- **Service Registry** (`src/discovery/registry.ts`): in-memory store of
-  API services. Register, validate, list, filter, search, activate /
-  deactivate, and track provider verification.
+- **Service Registry** (`src/discovery/registry.ts`): register, validate,
+  list, filter, search, activate / deactivate, and track provider
+  verification, over a `ServiceStore`. The resource server, the operator
+  CLI, and the MCP server use the durable SQLite store
+  (`SqliteServiceStore`, `src/discovery/store.ts`); an in-memory store
+  remains available for tests and embedding.
 - **Discovery API** (`src/discovery/http.ts`): read-only HTTP routes,
   mounted on the x402 resource server when a registry is provided:
   `GET /api/services`, `GET /api/services/:id`.
@@ -28,12 +31,15 @@ an agent can discover, price, and pay for — before it pays.
 - **Read-only HTTP.** There is no POST/PUT/DELETE. Registration is
   operator-side through the registry module, never over unauthenticated
   HTTP. A write attempt gets 405.
-- **In-memory store.** A restart forgets registrations — the same honesty
-  as the x402 provider's in-memory replay store. Persistence is a later,
-  separate decision.
+- **Persistent SQLite store.** Registrations survive a restart: the
+  resource server (`scripts/x402-resource-server.mts`), the operator CLI
+  (`agenttrust-discovery`), and the MCP server all open the same SQLite
+  file (`$AGENTTRUST_DISCOVERY_DB`, with a deployment-specific default).
+  See [discovery-onboarding.md](discovery-onboarding.md) for the storage
+  design.
 - **No tokenomics, staking, or escrow.** No trust scores. No reputation.
-- Token 1004, the Agent Card, the registry, the metadata hash, and the
-  sponsor/sender wallets are untouched. Nothing is committed or pushed.
+- Discovery reads never modify token 1004, the Agent Card, the on-chain
+  registry, the metadata hash, or any wallet.
 
 ## Registering a service (operator-side)
 
@@ -49,10 +55,14 @@ an agent can discover, price, and pay for — before it pays.
 > running the AgentTrust-operated provider yourself, with the
 > corresponding authorization.
 
+The snippet below uses the in-memory store for illustration; the
+operator path is the `agenttrust-discovery` CLI over the SQLite store
+(see [provider-onboarding.md](provider-onboarding.md)).
+
 ```ts
 import { createServiceRegistry } from '../src/discovery/registry.js';
 
-const registry = createServiceRegistry();
+const registry = createServiceRegistry(); // in-memory; pass a SqliteServiceStore for durability
 const result = registry.register({
   name: 'Testnet Price Feed',
   description: 'Live CCD price ticks from Concordium Testnet.',
@@ -103,7 +113,7 @@ is not discoverable until it is verified and activated (see
 ## Provider verification (registered vs verified)
 
 ```ts
-// The verifier is injected per call. In production it wraps verifyAgent;
+// The verifier is injected per call. The operator verifier wraps verifyAgent;
 // in tests it is a stub. The registry never decides trust itself.
 const verified = await registry.verifyProvider(serviceId, async (provider) => {
   // … run verifyAgent({ expect: { network, cis8004: '12802.0', cis8: '12801.0',
@@ -174,10 +184,16 @@ fix them with `verify` + `activate` or `deactivate`.
 ## Discovery API
 
 Mounted on the x402 resource server when a registry is injected
-(`startX402ResourceServer({ ..., discovery: registry })`). The production
-script (`scripts/x402-resource-server.mts`) wires an empty registry, so the
-endpoints are live and return an empty list until services are registered
-operator-side.
+(`startX402ResourceServer({ ..., discovery: registry })`). The resource
+server script (`scripts/x402-resource-server.mts`) wires the persistent
+SQLite registry (`$AGENTTRUST_DISCOVERY_DB`), so the endpoints serve
+whatever services the operator has registered and verified in that
+database. It also reads the first-provider service
+(`svc_agenttrust_x402`, defined in `src/discovery/firstProvider.ts`)
+from the same registry and uses it only while it is discoverable
+(active and verified TRUSTED); otherwise it falls back to its
+environment-based payment requirements and does not claim to be the
+registered service.
 
 ### `GET /api/services`
 
@@ -191,7 +207,11 @@ List + filter + search. Query parameters:
 | `status` | `active` \| `inactive` \| `all` (default `active`) — the EFFECTIVE status: `active` means discoverable (stored active AND verified TRUSTED) |
 | `limit` | integer 1..100 (default 25) |
 
-Example response:
+Example response (illustrative — the timestamps and the `verified`
+status show the shape of an active service, not a claim about any
+provider's current verification state; a fresh verdict comes from
+`trust.verify` / `verifyAgent`, whose live result is not asserted here):
+
 
 ```json
 {
@@ -275,18 +295,19 @@ Any non-GET method on a discovery route returns 405 with an
    the normal x402 flow (`GET` → 402 → `X-PAYMENT` → 200). The Discovery
    API itself never takes a payment.
 
-## MCP readiness
+## MCP tools
 
-See `docs/discovery-mcp.md` for the minimal interface design for
-`discover_services` and `get_service_details`. No MCP integration is built
-yet — the interface is designed so the tools are thin adapters over this
-registry, following the existing `src/mcp/tools.ts` pattern.
+`discover_services` and `get_service_details` are implemented in
+`src/mcp/tools.ts` as read-only adapters over this registry, reading the
+same SQLite store. See [discovery-mcp.md](discovery-mcp.md). There is
+no MCP registration tool: writing to the registry stays operator-side.
 
 ## Tests
 
-`test/discovery-api.test.mts` — 34 tests, all passing. Covers registration
+`test/discovery-api.test.mts` — 35 tests. Covers registration
 + validation, discovery, search + filtering, unknown service, invalid
 metadata, unverified provider (all four verification outcomes), inactive
 service, pricing + payment requirements, and x402 payment-flow
 compatibility (the 402 → 200 flow still works on a server that also
 serves Discovery; without a registry the discovery routes do not exist).
+The MCP tools are covered by `test/mcp-discovery.test.mts`.
