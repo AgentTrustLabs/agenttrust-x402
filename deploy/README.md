@@ -90,6 +90,23 @@ below), then run the recovery script.
 3. **Set the production inputs** at the top of `deploy/recover-deployment.sh`:
    `PUBLIC_URL` (required) and `CORS_ORIGINS` (exact origin(s), no
    wildcards; may stay empty for a local-first run, with CORS disabled).
+   The settle credential is preserved from the existing `facilitator.env`
+   (digest) and `resource.env` (token) when they exist; on a fresh host
+   with no env files yet, supply `FACILITATOR_SETTLE_TOKEN_SHA256` and
+   `AGENTTRUST_FACILITATOR_SETTLE_TOKEN` through the script's environment
+   — real mode refuses to start without the pair, and the script never
+   generates one. Export the pair in your shell first (read the token
+   without echoing it, e.g. `read -rs AGENTTRUST_FACILITATOR_SETTLE_TOKEN`
+   then `export AGENTTRUST_FACILITATOR_SETTLE_TOKEN`), then preserve it
+   through sudo by name only — `sudo`'s `env_reset` otherwise drops it,
+   and the argv below carries variable names, never values:
+
+       sudo --preserve-env=FACILITATOR_SETTLE_TOKEN_SHA256,AGENTTRUST_FACILITATOR_SETTLE_TOKEN deploy/recover-deployment.sh
+
+   Exporting the pair inside a root shell and running the script there
+   works too. Never put the token itself on the command line (e.g.
+   `sudo AGENTTRUST_FACILITATOR_SETTLE_TOKEN=<token> ...`): argv is
+   visible in the process list and lands in shell history.
 4. **Create the Vercel project** for the frontend — see "Frontend on
    Vercel" below. Put its exact origin in `CORS_ORIGINS` before exposing
    the frontend.
@@ -405,6 +422,11 @@ The helper never prints credential values and never stores them in the repo.
 `FACILITATOR_PENDING_TTL_MS`, `FACILITATOR_REPLAY_TTL_MS`,
 `FACILITATOR_DB_PATH`, `FACILITATOR_DB_FILE_MODE`, `FACILITATOR_RECONCILE_ENABLED`,
 `FACILITATOR_OPERATOR_TOKEN_SHA256` (only when reconcile is enabled),
+`FACILITATOR_SETTLE_TOKEN_SHA256` (required in real mode; preserved from
+the existing file, or supplied via the script environment on a fresh
+host), `FACILITATOR_SETTLE_TOKEN_PREVIOUS_SHA256` +
+`FACILITATOR_SETTLE_TOKEN_PREVIOUS_EXPIRES_AT` and
+`FACILITATOR_OPERATOR_TOKEN_EXPIRES_AT` (preserved when present),
 `FACILITATOR_BUSY_TIMEOUT_MS`, `FACILITATOR_EVIDENCE_MODE`,
 `FACILITATOR_NODE_HOST`, `FACILITATOR_NODE_PORT`, `FACILITATOR_NODE_USE_TLS`,
 `FACILITATOR_AUTHZ_SOCKET`, `FACILITATOR_SENDER_VERIFICATION`,
@@ -419,6 +441,9 @@ The helper never prints credential values and never stores them in the repo.
 `AGENTTRUST_X402_PORT`, `AGENTTRUST_X402_FACILITATOR_URL`,
 `AGENTTRUST_X402_FACILITATOR_MODE`, `AGENTTRUST_X402_PUBLIC_URL` (required),
 `AGENTTRUST_CORS_ORIGINS`, `AGENTTRUST_DISCOVERY_DB`,
+`AGENTTRUST_FACILITATOR_SETTLE_TOKEN` (required in real mode; preserved
+from the existing file, or supplied via the script environment on a
+fresh host),
 `AGENTTRUST_AGENT_CARD_FILE` (optional override; default is the repo's
 `signing-site/.well-known/agent-card.json`). Never set
 `AGENTTRUST_X402_ALLOW_MOCK` in production.

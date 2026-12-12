@@ -21,8 +21,11 @@
 #      shared IPC socket directory
 #   4. syncs /opt/agenttrust from THIS repository (never from GitHub)
 #   5. builds (tsc + the SO_PEERCRED helper) when the code changed
-#   6. writes the four env files (no secrets in them; the Owner public-key
-#      hex is derived from the existing key file, never committed)
+#   6. writes the four env files (the settle-token digest and the resource
+#      server's settle token are preserved from the existing env files, or
+#      taken from this script's environment on a fresh host — never
+#      generated, never printed; the Owner public-key hex is derived from
+#      the existing key file, never committed)
 #   7. copies the sponsor export from durable storage into the signing
 #      service's home (only when missing or its hash differs; the durable
 #      copy is never touched)
@@ -49,6 +52,17 @@
 # Run as root (or via sudo) from a checkout of this repository:
 #
 #   sudo deploy/recover-deployment.sh
+#
+# On a fresh host the settle credential comes from this script's
+# environment (step 0e). sudo's env_reset drops it, so export the pair in
+# your shell first and preserve it by name only — the argv then carries
+# variable names, never values:
+#
+#   sudo --preserve-env=FACILITATOR_SETTLE_TOKEN_SHA256,AGENTTRUST_FACILITATOR_SETTLE_TOKEN deploy/recover-deployment.sh
+#
+# (or export the pair inside a root shell and run the script there).
+# Never put the token itself on the command line (e.g. sudo VAR=<token>
+# ...): argv is visible in the process list and lands in shell history.
 #
 set -euo pipefail
 
@@ -91,9 +105,21 @@ NETWORK=ccd:4221332d34e1694168c2a0c0b3fd0f27
 SETTLEMENT_DB=$STATE_DIR/facilitator.db
 DISCOVERY_DB=$STATE_DIR/discovery.db
 OWNER_KEY_FILE=$STATE_DIR/owner-authorization-key.pem
+FACILITATOR_ENV_FILE=$HOME_FACILITATOR/.agenttrust/facilitator.env
+RESOURCE_ENV_FILE=$HOME_FACILITATOR/.agenttrust/resource.env
 
 log()  { printf '[recover] %s\n' "$*"; }
 die()  { printf '[recover] FATAL: %s\n' "$*" >&2; exit 1; }
+
+# Read one plain KEY=value from an existing env file without sourcing it
+# (the file is data, never code). Prints the last value, or nothing when
+# the file or key is absent. Callers never print the returned value.
+env_file_value() { # file key
+  if [ -f "$1" ]; then
+    grep -E "^$2=" "$1" | tail -n 1 | cut -d= -f2- || true
+  fi
+  return 0
+}
 
 [ "$(id -u)" = 0 ] || die "run as root (or via sudo)"
 
@@ -151,6 +177,63 @@ fi
 [ -f "$OWNER_KEY_FILE" ] || die "Owner key file missing: $OWNER_KEY_FILE — generate it once (deploy/README.md) and re-run; this script never creates a key"
 [ "$(stat -c %a "$OWNER_KEY_FILE")" = 600 ] || die "Owner key file must be mode 0600: $OWNER_KEY_FILE"
 [ "$(stat -c %u "$OWNER_KEY_FILE")" = "$UID_OWNER" ] || die "Owner key file must be owned by uid $UID_OWNER (agenttrust-owner): $OWNER_KEY_FILE"
+
+# 0e. Settle credential (real mode): the facilitator requires the SHA-256
+# digest of the shared settle token (FACILITATOR_SETTLE_TOKEN_SHA256) and
+# the resource server requires the token itself
+# (AGENTTRUST_FACILITATOR_SETTLE_TOKEN). Both are preserved from the
+# existing env files when present; on a fresh host (no env files yet) the
+# operator supplies them through this script's environment. This script
+# never generates a token or digest and never prints either value.
+# Resolved here, before anything is changed, so a missing or mismatched
+# credential refuses the run with the existing deployment untouched
+# instead of regenerating env files the services cannot start from.
+SETTLE_TOKEN_DIGEST="$(env_file_value "$FACILITATOR_ENV_FILE" FACILITATOR_SETTLE_TOKEN_SHA256)"
+[ -n "$SETTLE_TOKEN_DIGEST" ] || SETTLE_TOKEN_DIGEST="${FACILITATOR_SETTLE_TOKEN_SHA256:-}"
+[ -n "$SETTLE_TOKEN_DIGEST" ] || die "FACILITATOR_SETTLE_TOKEN_SHA256 is missing: no digest in $FACILITATOR_ENV_FILE and none in this script's environment — real mode requires the SHA-256 digest of the settle token; supply the digest (never the token) via the environment and re-run; nothing was changed"
+[[ "$SETTLE_TOKEN_DIGEST" =~ ^[0-9a-fA-F]{64}$ ]] || die "FACILITATOR_SETTLE_TOKEN_SHA256 is malformed: it must be a 64-character hex SHA-256 digest; nothing was changed"
+SETTLE_TOKEN="$(env_file_value "$RESOURCE_ENV_FILE" AGENTTRUST_FACILITATOR_SETTLE_TOKEN)"
+[ -n "$SETTLE_TOKEN" ] || SETTLE_TOKEN="${AGENTTRUST_FACILITATOR_SETTLE_TOKEN:-}"
+[ -n "$SETTLE_TOKEN" ] || die "AGENTTRUST_FACILITATOR_SETTLE_TOKEN is missing: no token in $RESOURCE_ENV_FILE and none in this script's environment — real mode requires the settle token matching FACILITATOR_SETTLE_TOKEN_SHA256; supply it via the environment and re-run; nothing was changed"
+[[ "$SETTLE_TOKEN" =~ ^[A-Za-z0-9._~+/=-]{16,512}$ ]] || die "AGENTTRUST_FACILITATOR_SETTLE_TOKEN is malformed: it must be 16-512 characters from letters, digits and . _ ~ + / = - with no surrounding whitespace; nothing was changed"
+# Rotation window: a previous digest is accepted only with its bounded
+# expiry, and regeneration must preserve the pair — dropping it would
+# reject callers still holding the previous token mid-rotation.
+SETTLE_TOKEN_PREVIOUS_DIGEST="$(env_file_value "$FACILITATOR_ENV_FILE" FACILITATOR_SETTLE_TOKEN_PREVIOUS_SHA256)"
+SETTLE_TOKEN_PREVIOUS_EXPIRES_AT="$(env_file_value "$FACILITATOR_ENV_FILE" FACILITATOR_SETTLE_TOKEN_PREVIOUS_EXPIRES_AT)"
+if [ -n "$SETTLE_TOKEN_PREVIOUS_DIGEST" ] || [ -n "$SETTLE_TOKEN_PREVIOUS_EXPIRES_AT" ]; then
+  [ -n "$SETTLE_TOKEN_PREVIOUS_DIGEST" ] && [ -n "$SETTLE_TOKEN_PREVIOUS_EXPIRES_AT" ] \
+    || die "FACILITATOR_SETTLE_TOKEN_PREVIOUS_SHA256 and FACILITATOR_SETTLE_TOKEN_PREVIOUS_EXPIRES_AT must be set together in $FACILITATOR_ENV_FILE; nothing was changed"
+  [[ "$SETTLE_TOKEN_PREVIOUS_DIGEST" =~ ^[0-9a-fA-F]{64}$ ]] || die "FACILITATOR_SETTLE_TOKEN_PREVIOUS_SHA256 is malformed: it must be a 64-character hex SHA-256 digest; nothing was changed"
+  [[ "$SETTLE_TOKEN_PREVIOUS_EXPIRES_AT" =~ ^[1-9][0-9]*$ ]] || die "FACILITATOR_SETTLE_TOKEN_PREVIOUS_EXPIRES_AT is malformed: it must be a positive epoch timestamp in ms (greater than 0); nothing was changed"
+  [ "$(printf %s "$SETTLE_TOKEN_PREVIOUS_DIGEST" | tr 'A-F' 'a-f')" != "$(printf %s "$SETTLE_TOKEN_DIGEST" | tr 'A-F' 'a-f')" ] \
+    || die "FACILITATOR_SETTLE_TOKEN_PREVIOUS_SHA256 must differ from FACILITATOR_SETTLE_TOKEN_SHA256; nothing was changed"
+fi
+# The operator credential expiry is preserved for the same reason:
+# dropping it would silently extend that credential's validity.
+OPERATOR_TOKEN_EXPIRES_AT="$(env_file_value "$FACILITATOR_ENV_FILE" FACILITATOR_OPERATOR_TOKEN_EXPIRES_AT)"
+if [ -n "$OPERATOR_TOKEN_EXPIRES_AT" ]; then
+  [[ "$OPERATOR_TOKEN_EXPIRES_AT" =~ ^[1-9][0-9]*$ ]] || die "FACILITATOR_OPERATOR_TOKEN_EXPIRES_AT is malformed: it must be a positive epoch timestamp in ms (greater than 0); nothing was changed"
+fi
+# The pair must match: a token the facilitator rejects would fail the
+# resource server's startup acceptance check after the env files were
+# already regenerated. Compare digests only; neither value is printed.
+# A token matching the previous digest is accepted only while its
+# rotation window is still open.
+SETTLE_TOKEN_COMPUTED_DIGEST="$(printf %s "$SETTLE_TOKEN" | sha256sum | cut -d' ' -f1)"
+if [ "$SETTLE_TOKEN_COMPUTED_DIGEST" = "$(printf %s "$SETTLE_TOKEN_DIGEST" | tr 'A-F' 'a-f')" ]; then
+  log "settle credential resolved (digest + matching resource token; values not printed)"
+elif [ -n "$SETTLE_TOKEN_PREVIOUS_DIGEST" ] \
+  && [ "$SETTLE_TOKEN_COMPUTED_DIGEST" = "$(printf %s "$SETTLE_TOKEN_PREVIOUS_DIGEST" | tr 'A-F' 'a-f')" ] \
+  && [ "$SETTLE_TOKEN_PREVIOUS_EXPIRES_AT" -gt "$(date +%s%3N)" ]; then
+  log "settle credential resolved (resource token matches the previous digest inside its rotation window; values not printed)"
+else
+  die "AGENTTRUST_FACILITATOR_SETTLE_TOKEN does not match FACILITATOR_SETTLE_TOKEN_SHA256 — update the caller token or the facilitator digest so they form one pair, then re-run; nothing was changed"
+fi
+unset SETTLE_TOKEN_COMPUTED_DIGEST
+# The inputs, when supplied through the environment, must not leak into
+# child processes (build tools, the proxy helper, systemctl).
+unset FACILITATOR_SETTLE_TOKEN_SHA256 AGENTTRUST_FACILITATOR_SETTLE_TOKEN
 
 SETTLEMENT_SHA_BEFORE=""
 [ -f "$SETTLEMENT_DB" ] && SETTLEMENT_SHA_BEFORE="$(sha256sum "$SETTLEMENT_DB" | cut -d' ' -f1)"
@@ -323,7 +406,9 @@ fi
 log "build verified: tsx + authz-peercred + dist/ present"
 
 # --- 6. Env files (plain KEY=value: readable by both `source` and systemd) --
-# No secrets in these files. The sponsor wallet path is a path, never contents.
+# The only secret written here is the settle token in resource.env (0600,
+# resolved in step 0e); facilitator.env carries its digest, never the
+# token. The sponsor wallet path is a path, never contents.
 # The Owner public-key hex in signing.env is a PUBLIC key, derived here from
 # the existing key file with the repo's own loader — it is never committed
 # and never printed by this script (only written to the 0600 env file).
@@ -370,6 +455,7 @@ FACILITATOR_DB_PATH=$SETTLEMENT_DB
 FACILITATOR_DB_FILE_MODE=0644
 FACILITATOR_RECONCILE_ENABLED=1
 FACILITATOR_OPERATOR_TOKEN_SHA256=f0c900fafaf067fd5599494f14b0b1d4b6cb3f3f19b610852c01bcd1e0d5193a
+FACILITATOR_SETTLE_TOKEN_SHA256=$SETTLE_TOKEN_DIGEST
 FACILITATOR_BUSY_TIMEOUT_MS=5000
 FACILITATOR_EVIDENCE_MODE=grpc
 FACILITATOR_NODE_HOST=grpc.testnet.concordium.com
@@ -387,6 +473,16 @@ FACILITATOR_SPONSOR_WALLET_FILE=$HOME_SIGNING/.agenttrust/sponsor-3xRV448Q.expor
 FACILITATOR_RECOVER_ON_STARTUP=0
 FACILITATOR_STARTUP_RECOVERY_TIMEOUT_MS=30000
 EOF
+# Preserved credential lines (step 0e): appended only when the existing
+# facilitator.env carried them, so regeneration never drops a rotation
+# window or an operator credential expiry.
+if [ -n "$SETTLE_TOKEN_PREVIOUS_DIGEST" ]; then
+  printf 'FACILITATOR_SETTLE_TOKEN_PREVIOUS_SHA256=%s\nFACILITATOR_SETTLE_TOKEN_PREVIOUS_EXPIRES_AT=%s\n' \
+    "$SETTLE_TOKEN_PREVIOUS_DIGEST" "$SETTLE_TOKEN_PREVIOUS_EXPIRES_AT" >> "$TMPDIR_ENV/facilitator.env"
+fi
+if [ -n "$OPERATOR_TOKEN_EXPIRES_AT" ]; then
+  printf 'FACILITATOR_OPERATOR_TOKEN_EXPIRES_AT=%s\n' "$OPERATOR_TOKEN_EXPIRES_AT" >> "$TMPDIR_ENV/facilitator.env"
+fi
 cat > "$TMPDIR_ENV/resource.env" <<EOF
 AGENTTRUST_X402_HOST=127.0.0.1
 AGENTTRUST_X402_PORT=4590
@@ -395,7 +491,9 @@ AGENTTRUST_X402_FACILITATOR_MODE=real
 AGENTTRUST_X402_PUBLIC_URL=$PUBLIC_URL
 AGENTTRUST_CORS_ORIGINS=$CORS_ORIGINS
 AGENTTRUST_DISCOVERY_DB=$DISCOVERY_DB
+AGENTTRUST_FACILITATOR_SETTLE_TOKEN=$SETTLE_TOKEN
 EOF
+unset SETTLE_TOKEN
 # Egress proxy lines are NOT written here. They are owned by
 # deploy/refresh-proxy-credential.sh (step 8.5): it probes the STORED
 # credential with a real TLS egress check and only swaps in this run's
@@ -433,7 +531,7 @@ for f in owner signing facilitator resource; do
     resource) RESOURCE_ENV_CHANGED=$ENV_CHANGED ;;
   esac
 done
-log "env files written: owner.env, signing.env, facilitator.env (proxy lines preserved), resource.env — mode 0600, per-service owners"
+log "env files written: owner.env, signing.env, facilitator.env (settle digest + proxy lines preserved), resource.env (settle token preserved) — mode 0600, per-service owners"
 
 # --- 7. Sponsor export: durable -> signing service home (copy only when needed)
 SVC_EXPORT="$HOME_SIGNING/.agenttrust/sponsor-3xRV448Q.export"
