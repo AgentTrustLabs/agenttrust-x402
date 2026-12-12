@@ -38,15 +38,34 @@ Skills: `wallet_get_status`, `wallet_get_permissions`, `wallet_request_payment`,
 
 - Authentication: agent identity + wallet resolution.
 - Authorization boundaries: permission checks before any payment/approval.
-- Payment and approval lifecycle: request → approval → execute → receipt.
+- Approval lifecycle: `wallet_request_approval` creates or retrieves an approval
+  request bound to exact payment parameters. An approval request is **not** payment
+  authorization — the owner must still approve.
+- Payment lifecycle: `wallet_request_payment` validates the agent-wallet
+  association, permissions, and funding, then routes through the controlled payment
+  pipeline, returning `approval_required` / `denied` / `wallet_not_funded` /
+  `executed` / `settled_unverified` / `simulated`. Only `executed` means the payment
+  was confirmed finalized on chain.
+- Approval-required policy is fail-closed at the policy layer: it can only pass
+  with a server-side verified approval check (`verifyApproval`), and no production
+  caller wires one in, so the decision stays `REQUIRE_APPROVAL`. The signing
+  boundary then proceeds only with a consumed single-use approval token bound to
+  the exact payment parameters; otherwise it refuses with `approval_required`. An
+  approval identifier alone never authorizes.
 - Error codes: `wallet_not_funded`, permission denied, etc.
 
 ## Connect wallet & agent pairing
 
-- Supported wallet: Concordium Browser Wallet (non-custodial).
+- Supported wallet: Concordium Browser Wallet (non-custodial). It provides owner
+  authorization only; it is never the Agent Wallet sender.
 - Connection flow: connect → ownership verification (signed challenge) → agent pairing.
-- Pairing protocol: links wallet to a CIS-8004 identity / Agent Card.
-- Security boundaries: no keys in the gateway process.
+- Pairing protocol: associates an Agent Wallet with a CIS-8004 identity / Agent Card
+  under Browser Wallet owner authorization. Pairing does not turn the Browser Wallet
+  into the sender.
+- Security boundaries: agent signing keys live only in the Operator Vault
+  (encrypted vault files, locked by default; no automatic unlock, no implicit
+  signing). The Agent Runtime requests scoped signatures and holds no keys;
+  agent-facing APIs and the browser never see key material.
 - Minimal permission foundation: spending limits, allowlist, network binding.
 
 ## x402 payment
@@ -93,7 +112,8 @@ Run it (loopback only, never expose publicly without an auth layer in front):
 npx tsx scripts/x402-resource-server.mts
 # env: AGENTTRUST_X402_HOST (127.0.0.1), AGENTTRUST_X402_PORT (4590),
 #   AGENTTRUST_FACILITATOR_URL (http://127.0.0.1:8787),
-#   AGENTTRUST_X402_PAY_TO (default: recipient of both verified live payments),
+#   AGENTTRUST_X402_PAY_TO (required in real mode — no default; startup refuses
+#     without the agreed provider recipient),
 #   AGENTTRUST_X402_AMOUNT (default 1 microCCD), AGENTTRUST_X402_RESOURCE_PATH (/protected),
 #   AGENTTRUST_X402_SENDER / AGENTTRUST_X402_SPONSOR (optional pins),
 #   AGENTTRUST_NODE_HOST / AGENTTRUST_NODE_PORT (Testnet node for the chain verifier)
@@ -112,8 +132,10 @@ the node genesis before serving. This process never signs and holds no keys.
   through. Exactly one paid attempt; a rejected payment is never retried
   automatically. Amount, recipient, network and resource always come from
   the server's 402 challenge, never from the caller.
-- `scripts/x402-pay.mts` — the production payload creator: sender wallet
-  export (`loadWalletExportSigner`) + live nonce (`GrpcAccountInfoProvider`)
+- `scripts/x402-pay.mts` — a legacy operator demo script, not a production payload
+  creator (production deployment has not been authorized) and not part of the
+  vault/runtime signing path: it loads a sender wallet export locally
+  (`loadWalletExportSigner`) + live nonce (`GrpcAccountInfoProvider`)
   + `Transaction.signableFromJSON` / `Transaction.sign` / `Transaction.toJSON`
   (with the SDK 12 BigInt → Number conversion for `header.nonce` and
   `header.executionEnergyAmount`). The sender signs only the sender part;
@@ -139,7 +161,9 @@ the node genesis before serving. This process never signs and holds no keys.
 - Preconditions for a live settlement (all required): sender verified, recipient verified,
   amount exact, network exact, sponsor funded, transaction finalized.
 - Deliberate omissions: no public facilitator (settlement runs through the self-hosted
-  facilitator — see [Real settlement](demo-real-payment.md)), no key custody in the gateway.
+  facilitator — see [Real settlement](demo-real-payment.md)), and no key custody in
+  the resource-server process (agent signing keys are in the Operator Vault; the
+  sponsor key is in the sponsor signing service).
 
 ### Verification status
 
@@ -151,10 +175,16 @@ the node genesis before serving. This process never signs and holds no keys.
   throw → 503, settle without hash → 402, pending → 402, chain mismatch →
   402, chain unavailable → 503, client 402 → pay → 200, client payload
   failure never reaches settle, malformed 402, facilitator envelope contract.
-- **Live end-to-end run (real facilitator + real chain + real signed payment)
-  has NOT been run yet** — the deployment is down (VM replacement) and a live
-  payment needs a separate operator authorization. See [runbook](demo-runbook.md)
-  for the live-test procedure.
+- **Live settlement evidence**: the evidence-backed finalized settlement total is
+  one payment of 1 microCCD on Testnet through the self-hosted facilitator;
+  mock/simulated settlements are never counted in that total. Any further live
+  payment needs a separate, explicit operator authorization for one payment.
+- **Staging verification** (loopback only): S1 app load PASS (6/6, zero page
+  errors), S2 agents page Partial (owner-gated; without an owner session it
+  honestly reports unavailable), S3 A2A receipts PASS and S4 commerce preflight
+  PASS (both fail-closed without a session). Owner-authenticated end-to-end checks
+  and the wallet session scenarios remain pending actual verification with a real
+  Browser Wallet. See [runbook](demo-runbook.md) for the live-test procedure.
 
 ### MCP interface (audit)
 
@@ -193,29 +223,37 @@ the node genesis before serving. This process never signs and holds no keys.
 - Schema: `{ type: 'module', value: <base64 module schema> }`.
 - `schemaVersion` may be omitted.
 
-## Live end-to-end HTTP x402 run: implemented, not yet run live
+## Live end-to-end HTTP x402 status
 
-**Status: implemented + verified locally with mocks; live run pending.**
+**Status: implemented; real Testnet settlement evidence-backed; owner-session
+verification pending.**
 
-The complete HTTP loop is now implemented (see [HTTP x402 resource
+The complete HTTP loop is implemented (see [HTTP x402 resource
 server](#http-x402-resource-server-the-402--payment--grant-loop) above):
 a 402 requirement served by the resource server, paid through the
 self-hosted facilitator, and granted only after independent on-chain
-verification. The provider gate was validated read-only against live Testnet
+verification. The evidence-backed finalized settlement total is one payment of
+1 microCCD on Testnet; mock/simulated settlements are never counted in that
+total. The provider gate was validated read-only against live Testnet
 (`scripts/verify-testnet-chain.mts`); the HTTP transport + client were
 verified locally against fake facilitator + fake chain
 (`test/http-x402-resource-server.test.mts`, 19/19).
 
-What remains for a live run (all outside the current authorization):
+Staging verification (loopback only): S1 app load PASS (6/6, zero page errors),
+S2 agents page Partial (owner-gated; without an owner session it honestly
+reports unavailable), S3 A2A receipts PASS and S4 commerce preflight PASS (both
+fail-closed without a session).
 
-1. **Re-provision the deployment** (services are down after the VM
-   replacement) — needs separate operator authorization.
-2. **Start the resource server** against the live facilitator
-   (`scripts/x402-resource-server.mts`).
-3. **One authorized live payment** via `scripts/x402-pay.mts` (separate
-   authorization + preflight: sender nonce, balances, facilitator health),
-   then verify: 200 + `PAYMENT-RESPONSE` with the real transaction hash,
+What remains pending (all outside the current authorization):
+
+1. **Owner-authenticated end-to-end checks** and the wallet session scenarios,
+   with a real Browser Wallet session.
+2. **Any further live payment** via `scripts/x402-pay.mts` (separate, explicit
+   authorization for one payment + preflight: sender nonce, balances, facilitator
+   health), then verify: 200 + `PAYMENT-RESPONSE` with the real transaction hash,
    explorer confirmation, and a second identical `X-PAYMENT` returning 409.
+3. **Production deployment** of the current build has not been authorized;
+   the system is Testnet-only.
 
 Constraints honoured: no unrestricted public facilitator access, no automatic retry, no
 private key exposure.

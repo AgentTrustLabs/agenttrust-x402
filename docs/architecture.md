@@ -58,37 +58,65 @@ are `INCONCLUSIVE` with `failure_kind: "unavailable"`.
 - `payments/x402Sdk.ts`: adapts to `@x402/concordium` and `@x402/core` SDKs.
 - HTTP provider (`src/x402/provider.ts`): serves protected resource, emits 402, verifies
   payment proof against live Testnet, grants 200 only on finalized matching transfer.
-- HTTP x402 is **BLOCKED** for complete end-to-end real settlement: no public CCD
-  facilitator exists. See integration doc.
+- HTTP x402 settles for real on Testnet through the self-hosted facilitator; there is
+  no public CCD facilitator. The evidence-backed finalized settlement total is one
+  payment of 1 microCCD. Mock/simulated settlements on the MCP/CLI commerce paths are
+  never counted in that total. See integration doc.
 
 ## Agent wallet architecture
 
-The gateway runs a full agent-wallet stack on top of trust and payment layers:
+Four roles are deliberately separate. Confusing them breaks the security model:
 
-- **Connect Wallet page**: non-custodial Concordium Browser Wallet connection. No keys in
-  this process.
-- **Ownership verification**: signed challenge proving wallet control.
-- **Agent pairing**: links a wallet to a CIS-8004 identity / Agent Card.
+- **Agent Wallet**: the agent's own operational wallet. Its account is the **sender**
+  for agent payments. It is not the owner's Browser Wallet and not a personal wallet
+  for website users.
+- **Browser Wallet**: the owner's Concordium Browser Wallet (non-custodial). It
+  provides **owner authorization** only — connect plus a signed ownership challenge.
+  It is never the agent's sender.
+- **Operator Vault**: custody for agent signing keys, **locked by default**. It stays
+  locked after restart; there is no automatic unlock and no implicit signing — a
+  locked vault refuses with `vault_locked`. Unlock is an operator action in a
+  protected operator context, never a public-UI action.
+- **Agent Runtime**: requests **scoped signatures** for specific, policy-checked
+  actions. It does not own or hold the signing keys; key material never leaves the
+  control plane.
+
+On top of that split:
+
+- **Agent pairing**: associates an Agent Wallet with a CIS-8004 identity / Agent Card
+  under Browser Wallet owner authorization. Pairing does not turn the Browser Wallet
+  into the sender.
 - **Permissions**: per-agent spending limits, recipient allowlist, network binding,
   manual approval, reservations.
-- **Dedicated agent wallets**: independent signing identities with local key custody.
 - **Agent Wallet Skills**: `wallet_get_status`, `wallet_get_permissions`,
   `wallet_request_payment`, `wallet_request_approval`, `wallet_get_activity`.
-- **Signing boundary**: four-stage (authorization → signing request → out-of-process signing
-  → settlement gate). Private keys stay in a local key store; agent-facing APIs and the
-  browser never see key material.
+- **Signing boundary**: authorization → signing request → signing → settlement gate.
+  Signing is **sponsored V1 transactions only**; other transaction versions are
+  refused. Agent-facing APIs and the browser never see key material.
 
 ### Permission model
 
 - Schema: spending limits, allowlist, network binding, pause/revoke.
-- Enforcement: limits, recipient allowlist, network binding, manual approval, reservations
-  are checked before any facilitator call.
-- Storage: in-memory store (production persistence not yet wired).
+- Enforcement: limits, recipient allowlist, network binding, manual approval, and
+  reservations are checked before any facilitator call. Approval-required policy is
+  fail-closed at the policy layer: it can only pass with a server-side verified
+  approval check (`verifyApproval`), and no production caller wires one in, so the
+  decision stays `REQUIRE_APPROVAL`. The signing boundary then proceeds only with a
+  consumed single-use approval token bound to the exact payment parameters;
+  otherwise it refuses with `approval_required`. An approval identifier alone never
+  authorizes.
+- Storage: SQLite-backed persistent stores; there is no in-memory fallback.
 
 ### Key custody
 
-- Signing keys live in a local SQLite store (metadata only, never key material in logs).
-- `AccountSigner` is never imported by the gateway; signing happens out-of-process.
+- Agent signing keys live only as encrypted Operator Vault files (mode 0600),
+  locked by default. SQLite stores hold pairing, permission, and session state —
+  not plaintext key material, and key material never appears in logs.
+- The local sender-signing module (`src/x402/localSenderSigning.ts`) imports the
+  `AccountSigner` type and accepts an already-constructed signer built by the
+  caller from the sender's own wallet export; it never accepts a key, mnemonic, or
+  wallet file. That operator-local path is separate from the vault/runtime scoped
+  signing path above, and sponsor signing happens out-of-process.
 - MCP clients cannot supply `OperatorAuthorization` — rejected with
   `AUTHORIZATION_NOT_ACCEPTED`.
 
@@ -146,7 +174,11 @@ The gateway runs a full agent-wallet stack on top of trust and payment layers:
 
 ## Known limitations
 
-1. No real settlement — no CCD facilitator exists.
+1. Testnet only — real settlement is proven on Testnet through the self-hosted
+   facilitator (finalized total: one payment of 1 microCCD; simulated settlements
+   excluded). There is no public CCD facilitator, no Mainnet settlement or Mainnet
+   readiness claim, and production deployment of the current build has not been
+   authorized.
 2. No operator authorization channel — refused at MCP boundary by design.
 3. stdio only — no HTTP/SSE transport.
 4. Unauthenticated — any local process can spawn the server (acceptable: tools cannot spend
@@ -156,4 +188,3 @@ The gateway runs a full agent-wallet stack on top of trust and payment layers:
 7. Third-party agent cards vary — dead URLs, localhost URLs, re-published cards with
    mismatched hashes.
 8. On-chain agent account creation / funding not implemented.
-9. No real on-chain settlement.
