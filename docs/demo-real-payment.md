@@ -1,9 +1,13 @@
 # AgentTrust x402 — Real Testnet Payment Demo
 
-**Status: VERIFIED LIVE.** On 2026-11-11, the self-hosted AgentTrust facilitator settled one
-real sponsored payment on Concordium Testnet: 1 microCCD from sender to recipient, fee paid
-by the sponsor, transaction finalized on chain. This document explains what was proven, how
-it works, and how to verify it without trusting this repository.
+**Status: verified on Testnet on 2026-11-11.** On that date, the self-hosted AgentTrust
+facilitator settled one real sponsored payment on Concordium Testnet: 1 microCCD from
+sender to recipient, fee paid by the sponsor, transaction finalized on chain. That
+payment remains the evidence-backed finalized settlement total: one payment of
+1 microCCD. Scope is Testnet only — no Mainnet deployment or readiness is claimed, and
+production deployment of the current build has not been authorized. This document
+explains what was proven, how it works, and how to verify it without trusting this
+repository.
 
 - Transaction: `b271dc8b69fcd0296b4087c01cb308646d7bc55c22f35001fb9702b6eddcfdbb`
 - Explorer: https://testnet.ccdscan.io/?dcount=1&dentity=transaction&dhash=b271dc8b69fcd0296b4087c01cb308646d7bc55c22f35001fb9702b6eddcfdbb
@@ -22,17 +26,33 @@ private key to a facilitator, trust a facilitator to decide what it may spend, o
 without on-chain payment at all. AgentTrust x402 splits the job so no single component
 can spend on its own:
 
-- the **sender** pays the amount and signs the transfer with its own key;
+- the **sender** pays the amount and signs the transfer with its own key. In the
+  recorded 2026-11-11 payment the sender was the owner account itself, from before
+  the current identity split was in place. That is a historical fact about that
+  payment, not the current model: today the Agent Wallet account is the operational
+  sender for agent payments, and the owner's Browser Wallet provides owner
+  authorization only — it is never the agent's sender;
 - the **sponsor** pays only the transaction fee, never the amount;
-- the **Authorization Owner** decides whether a payment may proceed, but never signs;
+- the **Authorization Owner** decides whether a payment may proceed. It never
+  signs a transaction, but it does sign one authorization certificate per
+  approval (see Separation of duties);
 - the **Signing Service** holds the sponsor key and signs only what the Owner approved,
   but never decides;
 - the **Facilitator** orchestrates the flow and talks to the chain, but holds no key at all.
 
-A payment settles only when all of them agree, in order, and every step is recorded in a
-shared database before the transaction is broadcast.
+A payment settles only when all of them agree, in order, and the transaction hash is
+recorded durably before the transaction is broadcast.
 
 ## Architecture
+
+The diagram and component notes in this section describe the deployment as it ran for
+the recorded payment on 2026-11-11: one OS user, and a database shared between the
+Facilitator and the Authorization Owner. The current deployment definitions differ —
+split storage (an Owner-private authorization database, with the facilitator
+settlement database opened read-only by the Owner), distinct service users, and
+Owner-signed authorization certificates that the Signing Service consumes before
+signing. See [`docs/authorization-owner.md`](authorization-owner.md) for the current
+model; do not rebuild the shared-database arrangement from this historical section.
 
 ```
 Client (sender, holds its own key)
@@ -55,9 +75,12 @@ Authorization Owner      Signing Service            Concordium Testnet
 
 - **Facilitator** (`services/facilitator/src/server.ts`, `core.ts`): HTTP service, `GET /healthz`,
   `GET /supported`, `POST /verify`, `POST /settle`. Real mode requires `FACILITATOR_MODE=real`,
-  SDK sender verification, the Owner socket, and the signing-service socket — all fail-closed
-  at startup. It never reads the sponsor wallet file (it only validates its path) and never
-  holds a private key.
+  SDK sender verification and the signing-service socket, which are fail-closed
+  at startup. The Owner socket is the exception: an Owner unreachable at startup
+  logs a warning and the Facilitator still starts, with `/healthz` reporting
+  unhealthy (HTTP 503, `ownerReachable: false`) until the Owner appears; a
+  reachable Owner on a shared database still refuses startup. It never reads the
+  sponsor wallet file (it only validates its path) and never holds a private key.
 - **Authorization Owner** (`scripts/authz-owner.mts`): separate process, protocol
   `agenttrust-authz v1` over a Unix socket, peer UID checked with `SO_PEERCRED`. It enforces
   the policy (network, version, asset, sponsor, recipient, amount, expiry, energy cap) and
@@ -67,14 +90,21 @@ Authorization Owner      Signing Service            Concordium Testnet
   sponsor wallet export once at startup, listens on a Unix socket, signs only 32-byte
   digests for the configured sponsor and network, refuses any other peer UID (root included)
   and any other sponsor.
-- **Shared DB**: Owner and Facilitator open the same `facilitator.db`. The Owner proves it is
-  on the right file with the `db_identity` operation (device + inode); the Facilitator
-  refuses to start if the Owner is on a different database.
+- **Shared DB (2026-11-11 deployment only)**: Owner and Facilitator opened the same
+  `facilitator.db`, and the Owner proved it was on the right file with the
+  `db_identity` operation (device + inode). Current code rejects that arrangement as
+  a misconfiguration: the Owner keeps its own private database and opens the
+  settlement database read-only, and startup refuses if the two resolve to the same
+  file or directory.
 
 ## Payment flow, request to finality
 
-The Facilitator's `settle` path (`services/facilitator/src/core.ts`) runs in this exact order.
-No step is skipped, and no later step runs if an earlier one fails:
+The Facilitator's `settle` path (`services/facilitator/src/core.ts`) ran in this order
+for the recorded payment. No step is skipped, and no later step runs if an earlier one
+fails. One ordering detail has since changed: current code converts the transaction to
+canonical wire form before asking the Owner to authorize, so the authorization binds
+the exact digest that will be signed (see
+[`docs/authorization-owner.md`](authorization-owner.md)).
 
 1. **Requirements.** The client builds x402 requirements with
    `buildPaymentRequirements` (`src/payments/x402.ts`): scheme `exact`, network
@@ -113,12 +143,16 @@ No step is skipped, and no later step runs if an earlier one fails:
 | Component | Can do | Cannot do |
 |---|---|---|
 | Facilitator | validate, claim, verify sender signature, submit, record | sign anything, read the sponsor key, authorize alone |
-| Authorization Owner | approve / reject a payment, record the decision durably | sign, submit, spend |
+| Authorization Owner | approve / reject a payment, record the decision durably, sign one authorization certificate per approval | sign a transaction or the sponsor digest, submit, spend |
 | Signing Service | sign a 32-byte digest as the sponsor | decide whether a payment is allowed, read other files, broadcast |
 | Sender | pay the amount, sign its own transfer | pay the fee, change the sponsor |
 | Sponsor | pay the transaction fee | receive the amount, change the recipient or amount |
 
-The sponsor key lives only in the Signing Service process. The Facilitator's log line on
+The Owner does hold a private key of its own: the Ed25519 certificate-signing
+key, in a mode-0600 file owned by the Owner UID. Its custody matters — a stolen
+Owner key could forge approval certificates — but it cannot sign a Concordium
+transaction or the sponsor digest, and it cannot spend. The sponsor key lives
+only in the Signing Service process. The Facilitator's log line on
 startup says it plainly: *"this process holds no private keys."*
 
 ## Sponsor-paid transaction
@@ -137,7 +171,9 @@ refuses the payment if the estimate exceeds the cap.
 
 ## Idempotency and recovery state
 
-The shared DB records the whole lifecycle as a state machine (`transitions` table):
+The facilitator database records the whole lifecycle as a state machine
+(`transitions` table). In the 2026-11-11 deployment the authorization records lived in
+that same file; they now live in the Owner-private database.
 
 ```
 created (verified) → claimed for settlement → prepared (hash persisted pre-broadcast)
@@ -145,8 +181,10 @@ created (verified) → claimed for settlement → prepared (hash persisted pre-b
   → finalized (verified finalized)
 ```
 
-- **One payment, one approval.** `sign_events` holds exactly one `approved` row for the
-  payment digest; a unique index enforces at most one approval.
+- **One payment, one approval.** The Owner-private database's `authorizations`
+  table holds exactly one row with `decision = 'approved'` for the recorded
+  payment digest; a partial unique index enforces at most one unconsumed
+  approval per payment.
 - **One payment, one settlement.** `settlements` holds exactly one row with the transaction hash.
 - **Replay is safe.** Re-submitting the same envelope returns `success: true` with the same
   hash and `idempotentReplay: true` — no second broadcast, no second transaction. Verified
@@ -167,14 +205,14 @@ Verified 2026-11-11 ~09:17 WIB. All values below are public on-chain data.
 | Network | Concordium Testnet (`ccd:4221332d34e1694168c2a0c0b3fd0f27`) |
 | Status | `finalized` |
 | Type | `transfer` (account transaction) |
-| Sender | `4dWn8miA4PB7qE7mQpAPtG71JNWz5BBsNJPuq98znRF5evZg4d` (nonce 13 → 14) |
+| Sender | `4dWn8miA4PB7qE7mQpAPtG71JNWz5BBsNJPuq98znRF5evZg4d` (nonce 13 → 14; the owner account, as sender of this historical payment — not the current Agent Wallet sender, and not a Browser Wallet authorization) |
 | Sponsor (fee payer) | `3xRV448QMiTDyeAdiS9FfzZLWFUnKqTJZ2bx2aNd44zksrSxUK` (nonce 1, unchanged) |
 | Recipient | `3dX7PEbUkmarXKhPo6HwRK6YWZtmAgJdDRt5UELd7k63AsUwUB` |
 | Amount | 1 microCCD (0.000001 CCD) |
 | Energy | 635 NRG (policy cap 1,000) |
 | Sponsor fee | 4,620,843 microCCD (4.620843 CCD, cap 10 CCD) |
 | Payment digest | `023049af728d4f03af835ebabe667fb3ffbb7eb9eec32a65ebbf539e606c4ffa` |
-| DB records | 1 payment (`finalized`), 1 settlement, 1 approved sign event |
+| DB records | 1 payment (`finalized`), 1 settlement, 1 approved authorization record |
 | Idempotent replay | `true`, same hash, no second transaction |
 
 ### How to verify it yourself
@@ -192,8 +230,10 @@ Verified 2026-11-11 ~09:17 WIB. All values below are public on-chain data.
    It re-checks every field above against the live Testnet node, plus the local
    facilitator `/healthz` and the DB counts when they are available. Exit 0 means all
    applicable checks passed. It performs no signing, no POST, no broadcast.
-   Expected: `demo-real-payment: 15 passed, 0 failed, 0 skipped` on the deployment
-   machine (counts may show `skipped` for the DB/facilitator checks on another machine).
+   The recorded 2026-11-11 result was `demo-real-payment: 15 passed, 0 failed,
+   0 skipped` on that deployment. Elsewhere the facilitator checks may show
+   `skipped`, and on a current split-storage deployment the script's
+   single-database DB checks also skip; the on-chain checks must all pass.
 3. **gRPC (read-only).** `getBlockItemStatus` for the hash on
    `grpc.testnet.concordium.com:20000` (see `scripts/testnet-readonly.mts` for the
    read-only pattern). The summary carries `transfer: {tag: "Transferred", amount: "1",
@@ -202,46 +242,59 @@ Verified 2026-11-11 ~09:17 WIB. All values below are public on-chain data.
 
 ## Test results summary
 
+Recorded for the 2026-11-11 payment and the deployment that produced it; not a
+statement about the current build's test suite.
+
 | Check | Result |
 |---|---|
 | Static config audit (facilitator + Owner + signing) | 34/34 PASS |
 | Owner end-to-end harness (`verify-authz-owner.mts`) | 37/37 PASS |
 | Sponsor loader integration (real export) | 14/14 PASS |
-| Production IPC signing + SDK Ed25519 verification | VALID |
+| IPC signing + SDK Ed25519 verification (Testnet deployment) | VALID |
 | Facilitator `/healthz` (real mode) | 200 `{ok:true, mode:real, canSign:true, ownerReachable:true}` |
 | Facilitator `/supported` | exact, feePayer + signer = sponsor |
 | Testnet read-only checks (`testnet-readonly.mts`) | 8/8 PASS |
 | `POST /verify` | `isValid: true` |
 | `POST /settle` | `success: true`, `finality: "finalized"` |
 | On-chain verification | `finalized`, all fields match |
-| DB consistency | 1 payment / 1 settlement / 1 approved sign event |
+| DB consistency | 1 payment / 1 settlement / 1 approved authorization record |
 | Idempotent replay | same hash, `idempotentReplay: true` |
 
 Earlier controlled transactions (the sender-wallet verification and testnet demo work) are documented in
-[`docs/testnet-demo.md`](testnet-demo.md); this payment is the first one settled through
-the production three-service deployment.
+[`docs/testnet-demo.md`](testnet-demo.md); they are not facilitator settlements. This
+payment is the first — and so far only evidence-backed finalized — payment settled
+through the self-hosted three-service Testnet deployment.
 
 ## Limitations
 
-1. **Testnet only, self-hosted.** The facilitator runs on one deployment, binds loopback
-   (`127.0.0.1:8787`), and settles only on Concordium Testnet. There is still no public
-   CCD x402 facilitator, and no Mainnet settlement.
+1. **Testnet only, self-hosted.** The facilitator binds loopback (`127.0.0.1:8787`)
+   and settles only on Concordium Testnet. There is still no public CCD x402
+   facilitator and no Mainnet settlement, and production deployment of the current
+   build has not been authorized.
 2. **One payment proven.** Exactly one live payment has been settled through this
    deployment. Concurrency, expiry races, and crash-during-submit recovery are covered by
    tests and the state machine, not by live traffic.
-3. **Shared UID.** Owner, Facilitator, and Signing Service currently run as the same OS
-   user (`agenttrust`, UID 1001). File permissions (0600/0700) isolate the sponsor key
-   from other UIDs, not between these three processes; inter-process isolation rests on
-   code discipline. A dedicated Owner user is documented hardening, not yet adopted.
-4. **Amount binding is facilitator-side.** The Owner cannot verify the amount against
-   the signed transaction by itself; the Facilitator binds the signed amount to the
-   authorization request. Documented as separation of duty, not a sandbox.
+3. **Shared UID in the recorded deployment.** On 2026-11-11 the Owner, Facilitator,
+   and Signing Service ran as the same OS user (`agenttrust`, UID 1001), so file
+   permissions isolated the sponsor key from other UIDs, not between the three
+   processes. The current deployment definitions in `deploy/systemd/` instead run
+   each service as its own user; that hardening postdates the recorded payment and
+   is not evidence about how it was produced.
+4. **Amount binding in the recorded deployment was facilitator-side.** The Owner
+   could not verify the amount against the signed transaction by itself. Current
+   code binds the exact transaction digest, type, and fee cap into an Owner-signed
+   authorization certificate that the Signing Service verifies and consumes before
+   signing; see [`docs/authorization-owner.md`](authorization-owner.md).
 5. **Sponsor balance is finite.** Every settlement spends the sponsor's Testnet CCD on
-   fees (~4.6 CCD per simple transfer at current rates). The sponsor held ~19,953 CCD
-   after this payment.
-6. **No systemd service yet.** The three services run under `setsid`/`nohup` in this
-   deployment and do not survive a VM replacement on their own; the deployment must be
-   re-provisioned after one (only `/home/hatch` persists).
+   fees (~4.6 CCD per simple transfer at the recorded rate). The sponsor held
+   ~19,953 CCD after the 2026-11-11 payment; that figure is dated and will have
+   changed since.
+6. **Service management.** The recorded deployment ran under `setsid`/`nohup`.
+   systemd units for the Owner, Signing Service, Facilitator, and resource server
+   now exist in `deploy/systemd/`, with `deploy/recover-deployment.sh` rebuilding
+   the deployment definitions after a VM replacement. The units' presence in the
+   repository is not a production deployment, and production deployment of the
+   current build has not been authorized.
 
 ## Links
 

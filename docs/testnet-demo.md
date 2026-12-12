@@ -1,13 +1,25 @@
 # AgentTrust x402 — Testnet Demo
 
 This document covers running and verifying the AgentTrust demo on Concordium Testnet.
+Scope is Testnet only: no Mainnet deployment or Mainnet readiness is claimed, and
+production deployment of the current build has not been authorized. The MCP/CLI demo
+below settles through a mock facilitator (`settled: false`, simulated); the separate
+self-hosted Facilitator service settles for real on Testnet, with an evidence-backed
+finalized settlement total of one payment of 1 microCCD (see
+[`docs/demo-real-payment.md`](demo-real-payment.md)). Simulated settlements are never
+counted in that total.
 
 ## Prerequisites
 
 - Node.js ≥ 22 (verified on 22.23.3 and 26.7.0).
 - `npm ci && npm run build`.
 - Outbound HTTPS for the live registry and Agent Card fetch.
-- No API keys, no wallet, no credentials required.
+- No API keys, no wallet, and no credentials are required for the read-only
+  verification and MCP demo paths in this document. Wallet and signing flows use
+  operator configuration described in [`docs/configuration.md`](configuration.md).
+- The test suite is mostly offline, but not entirely: at least one suite verifies an
+  owner against the live registry MCP service, so a full `npm test` run can fail on
+  external rate limiting (HTTP 429) even when the code is unchanged.
 
 ## Quick start
 
@@ -21,23 +33,45 @@ Verify the toolchain:
 
 ```bash
 npm run typecheck                       # tsc --noEmit
-node dist/cli/verify.js --token-id 1004  # read-only, exit 0 = TRUSTED
+node dist/cli/verify.js --token-id 1004  # read-only; exit 0 TRUSTED, 1 REJECTED,
+                                         # 2 INCONCLUSIVE, 3 usage/transport error
 ```
+
+The exit code reports the decision computed by that verification run only. It is not
+a standing property of the agent: `verifyAgent` is still pending, so no standing
+`TRUSTED` claim and no trust score is made for token 1004.
 
 ## Demo (≈3 minutes)
 
 ```bash
-cd /home/ubuntu/projects/agenttrust
+# from the root of a checkout of this repository
 npm run build            # the demo drives dist/mcp/server.js
-node scripts/mcp-demo.mjs --out docs/evidence/mcp-demo
+node scripts/mcp-demo.mjs --out "$(mktemp -d /tmp/agenttrust-mcp-demo.XXXXXX)"
 ```
+
+Always pass `--out` pointing at a fresh scratch directory, as above: the
+script's default output directory is `docs/evidence/mcp-demo`, and writing there
+would overwrite the recorded 2026-11-05 evidence artifacts.
 
 Exit `0` means all nine steps passed, evidence artifacts were written and re-read,
 `settled` is `false`, and the server shut down cleanly. Any failure — missing `dist/`,
 server crash, malformed JSON-RPC, request timeout, missing evidence — exits `3` with a
-`DEMO FAILED:` line on stderr and writes no success artifact.
+`DEMO FAILED:` line on stderr. A failure before the evidence step writes no
+artifacts, but once the steps complete the script writes `demo-results.json` and
+`demo-transcript.jsonl` into `--out` and re-reads them *before* its final
+all-steps-passed check. The demo script also requires that run's trust decision
+to be `TRUSTED` before it reports success, so a run that computes
+`INCONCLUSIVE` (for example when a live check is unavailable) still leaves those
+artifacts in `--out`, then exits `3`; artifacts from a failed run are not
+success evidence — the exit code and the trust decision recorded inside them
+decide. That is a per-run outcome, not a standing verdict.
 
-Drives the real server over stdio and prints:
+The transcript below is the recorded evidence run of 2026-11-05
+(`docs/evidence/mcp-demo/`), kept as a dated artifact. It lists 6 tools because that
+was the tool count then; the current MCP server exposes 8 tools, and a current run
+prints the actual tool count and that run's trust decision. Byte counts, hashes, and
+the second agent's identity and decision likewise reflect the recorded run and can
+differ on a re-run against the live registry.
 
 ```
 tools                6
@@ -58,7 +92,9 @@ Narrative, in order:
 
 1. **Discovery** — `registry.search` finds AgentTrust (token 1004) in the live registry.
 2. **Card** — 2 777 bytes, SHA-256 `3f614404…` — the same value the chain records.
-3. **Verification** — every required check PASS → `TRUSTED`.
+3. **Verification** — in the recorded run every required check passed, so that run's
+   decision was `TRUSTED`. A re-run computes its own decision; with `verifyAgent`
+   pending there is no standing `TRUSTED` claim or trust score.
 4. **A second, independent agent** — token 19 from the live registry, `REJECTED` because
    its card lacks the Concordium badge extension. Real third party, real rejection.
 5. **Commerce** — trust gate passes, mock payment verifies, mock settlement, access granted.
@@ -72,13 +108,19 @@ Narrative, in order:
 
 ## Live read-only Testnet evidence
 
-Executed against `grpc.testnet.concordium.com:20000` (read-only).
+Recorded evidence, executed against `grpc.testnet.concordium.com:20000` (read-only).
+The three transactions below are not three settlements: the first two are controlled
+sponsored transfers from sender-wallet verification and demo work, and only the third
+is a payment settled through the Facilitator service. The evidence-backed finalized
+settlement total is therefore one payment of 1 microCCD; the mock settlement in the
+MCP demo above is simulated and excluded.
 
 ### Registration (token 1004)
 
 - Agent: `JyP9YLib1wYgFmztkcKJL`
 - Agent Card: 2 777 bytes, SHA-256 `3f614404…` (on-chain metadata hash).
-- Trust verdict: `TRUSTED` (read-only, exit 0).
+- Trust verdict in the recorded run: `TRUSTED` (read-only, exit 0). Per-run decision
+  only; no standing `TRUSTED` claim is made while `verifyAgent` is pending.
 
 ### First controlled sponsored transaction (sender-wallet verification)
 
@@ -97,17 +139,21 @@ Executed against `grpc.testnet.concordium.com:20000` (read-only).
 
 ### Third transaction — real facilitator payment (2026-11-11)
 
-The first payment settled through the production three-service deployment (Facilitator +
-Authorization Owner + Signing Service) is documented in
+The first — and so far only evidence-backed finalized — payment settled through the
+self-hosted three-service Testnet deployment (Facilitator + Authorization Owner +
+Signing Service) is documented in
 [`docs/demo-real-payment.md`](demo-real-payment.md): transaction
 `b271dc8b69fcd0296b4087c01cb308646d7bc55c22f35001fb9702b6eddcfdbb`, finalized, 1 microCCD,
 635 NRG, sponsor fee 4.620843 CCD. Verify it with `npx tsx scripts/demo-real-payment.mts`.
 
 ### Provider end-to-end over the real verifier
 
+Recorded results; the retained evidence does not date this run, so no date is
+claimed for it.
+
 | Scenario | Result |
 |---|---|
-| Correct recipient + amount (T65) | **200 paid** |
+| Correct recipient + amount | **200 paid** |
 | Wrong recipient | 402 `chain_mismatch` (`recipient mismatch`) |
 | Wrong amount | 402 `chain_mismatch` (`amount mismatch`) |
 | Unknown transaction | 503 `verification_unavailable` (no release) |
@@ -122,7 +168,7 @@ Authorization Owner + Signing Service) is documented in
 ## Configuration for demo
 
 - `AGENTTRUST_AUDIT_ROOT` — audit trail directory (default `/tmp/agenttrust-audit`).
-- `AGENTTRUST_REGISTRY_MCP` — registry base URL.
+- `AGENTTRUST_REGISTRY_MCP` — registry base URL (default `https://agent-registry-mcp.concordium.com`).
 
 ## Troubleshooting
 
@@ -144,12 +190,24 @@ Authorization Owner + Signing Service) is documented in
 
 ## Limitations
 
-1. No real settlement — no CCD facilitator exists.
-2. No operator authorization channel — refused at MCP boundary.
-3. stdio only — no HTTP/SSE transport.
-4. Unauthenticated — any local process can spawn the server.
+1. The MCP/CLI commerce paths settle through a mock facilitator only: simulated,
+   `settled: false`, no transaction signed or submitted. Real settlement exists only
+   through the self-hosted Facilitator service on Testnet, with one evidence-backed
+   finalized payment of 1 microCCD. There is no public CCD x402 facilitator, no
+   Mainnet settlement, and production deployment of the current build has not been
+   authorized.
+2. The MCP surface cannot accept operator authorization — authorization-shaped
+   requests are refused at the MCP boundary (`AUTHORIZATION_NOT_ACCEPTED`).
+3. The MCP server is stdio only — no HTTP/SSE transport for that surface.
+4. The MCP server is unauthenticated locally — any local process can spawn it. This
+   is acceptable only because its tools cannot settle or sign.
 5. Audit trail not immutable without external anchor.
 6. `AGENTTRUST_AUDIT_ROOT` defaults to `/tmp/agenttrust-audit`, shared by all runs.
 7. Third-party agent cards vary — dead URLs, localhost URLs, mismatched hashes.
-8. On-chain agent account creation / funding not implemented.
-9. No real on-chain settlement.
+8. On-chain agent account creation / funding is Partial: credential deployment
+   exists in code, but end-to-end creation of a new funded agent wallet is not part
+   of the verified demo path.
+9. `verifyAgent` is pending: trust decisions are computed per run, with no standing
+   `TRUSTED` claim and no trust score. Owner-authenticated browser flows likewise
+   remain pending actual verification with a real Browser Wallet; without an owner
+   session they report unavailable rather than passing.
