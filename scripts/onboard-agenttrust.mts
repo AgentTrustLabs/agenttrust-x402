@@ -38,14 +38,19 @@
  *                                AGENTTRUST_X402_RESOURCE_PATH
  *                                (defaults 127.0.0.1 / 4590 / /protected).
  *   AGENTTRUST_VERIFY_TIMEOUT_MS optional verification deadline (ms).
- *   AGENTTRUST_VERIFY_PROXY_FETCH  set to '1' only in an environment whose
- *                                egress goes through a proxy (this VM):
- *                                the production verifier then uses the
- *                                proxy-aware global fetch as its transport.
- *                                The verification checks are unchanged —
- *                                only the transport differs, and the choice
- *                                is explicit and logged, never silent.
- *                                Default (unset): the pinned transport.
+ *   AGENTTRUST_VERIFY_PROXY_FETCH  legacy opt-in for proxy-egress
+ *                                environments. On its own it no longer
+ *                                selects a transport: the global fetch
+ *                                resolves the card hostname itself, which
+ *                                would discard destination pinning. Set
+ *                                AGENTTRUST_VERIFY_PROXY_URL as well.
+ *   AGENTTRUST_VERIFY_PROXY_URL  explicit http: proxy URL for the pinned
+ *                                card transport. The proxy is used only
+ *                                as a CONNECT tunnel to the validated
+ *                                destination address; it performs no DNS
+ *                                resolution for the destination and TLS
+ *                                still verifies the destination hostname.
+ *                                Default (unset): direct pinned transport.
  *
  * Run: npx tsx scripts/onboard-agenttrust.mts
  */
@@ -54,6 +59,7 @@ import { createServiceRegistry, toServiceView } from '../src/discovery/registry.
 import { SqliteServiceStore } from '../src/discovery/store.js';
 import { createProductionVerifier } from '../src/discovery/verify.js';
 import { onboardAgentTrustService, AGENTTRUST_SERVICE_ID } from '../src/discovery/firstProvider.js';
+import { parseProxyUrl } from '../src/verify/crossAgent.js';
 
 const DEFAULT_DB = '/home/hatch/agenttrust-state/discovery.db';
 
@@ -103,12 +109,27 @@ async function main(): Promise<void> {
   try {
     console.error(`onboarding ${AGENTTRUST_SERVICE_ID} (endpoint ${endpoint}) into ${dbPath}…`);
     const proxyFetch = process.env.AGENTTRUST_VERIFY_PROXY_FETCH === '1';
-    if (proxyFetch) {
-      console.error('verification transport: proxy-aware fetch (explicit opt-in for proxy-egress environments); verification checks unchanged');
+    const proxyUrl = process.env.AGENTTRUST_VERIFY_PROXY_URL?.trim() || undefined;
+    if (proxyFetch && !proxyUrl) {
+      console.error(
+        'AGENTTRUST_VERIFY_PROXY_FETCH=1 no longer selects the global fetch: that transport ' +
+          'resolves the card hostname itself and would discard destination pinning.\n' +
+          'Set AGENTTRUST_VERIFY_PROXY_URL to an explicit http: proxy URL so the pinned ' +
+          'transport can tunnel to the validated destination address, or unset ' +
+          'AGENTTRUST_VERIFY_PROXY_FETCH to connect directly.',
+      );
+      process.exit(1);
+    }
+    if (proxyUrl && !parseProxyUrl(proxyUrl)) {
+      console.error('AGENTTRUST_VERIFY_PROXY_URL is not a usable http: proxy URL; refusing to fall back to a direct connection');
+      process.exit(1);
+    }
+    if (proxyUrl) {
+      console.error('verification transport: pinned, through the explicit proxy as a CONNECT tunnel to the validated destination address');
     }
     const verifier = createProductionVerifier({
       ...(timeoutMs !== undefined ? { timeoutMs } : {}),
-      ...(proxyFetch ? { fetchImpl: fetch } : {}),
+      ...(proxyUrl ? { cardProxy: proxyUrl } : {}),
     });
     const result = await onboardAgentTrustService(registry, verifier, endpoint, {
       actor: process.env.USER ?? 'operator',

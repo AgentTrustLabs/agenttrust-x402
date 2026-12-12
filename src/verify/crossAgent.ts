@@ -562,11 +562,21 @@ export async function httpGetPinned(
   // Proxy resolution. Only an explicitly passed proxy is honoured; the
   // environment is NEVER consulted for a pinned fetch (see the NOTE above
   // `connectViaProxy`). `undefined`/`null` ⇒ direct; a string ⇒ that proxy
-  // URL. An unparseable proxy URL is treated as "no proxy" — the direct
-  // path is attempted instead of failing the fetch on a misconfigured
-  // value. The pin is preserved either way: direct connects to the
-  // validated address, and a proxy tunnel goes to the pinned IP (below).
+  // URL, used only as a CONNECT tunnel to the pinned IP. An explicit
+  // proxy value this transport cannot use fails closed: silently
+  // connecting directly would discard the operator's stated egress path.
   const proxy = opts.proxy ? parseProxyUrl(opts.proxy) : null;
+  if (opts.proxy && !proxy) {
+    return {
+      ok: false,
+      status: 0,
+      url: url.toString(),
+      bytes: null,
+      contentType: null,
+      error: 'explicit proxy is not a usable http: proxy URL; refusing to connect directly',
+      failure: 'permanent',
+    };
+  }
 
   // Explicit proxy: open a CONNECT tunnel to the pinned IP *before* the
   // request is built. The tunnel is a byte pipe to the validated address —
@@ -965,9 +975,12 @@ export async function fetchCardBytes(
     ca?: string | Buffer | (string | Buffer)[];
   } = {},
 ): Promise<CardFetchResult> {
-  // Injected fetch ⇒ caller owns the transport (tests, fixtures). Default ⇒ the pinned
-  // transport, so a real deployment can never fall back to validating a URL and then
-  // connecting wherever DNS says.
+  // Injected fetch is a test seam only: the caller owns the transport and
+  // a hostname fetched through it is resolved by that transport, not
+  // pinned here — the literal URL check below cannot stop a hostname that
+  // resolves to a private address, a rebinding answer, or a redirect to
+  // an internal target. Production callers must omit it so the pinned
+  // transport below is used.
   if (!fetchImpl) {
     return httpGetPinned(url, {
       lookup: opts.lookup ?? defaultLookup,
@@ -1084,9 +1097,11 @@ export interface PostJsonResult {
  * caller reads the payment challenge from `body` — while a refused
  * destination, a timeout, or an oversized body is `ok: false`.
  *
- * `fetchImpl` replaces the socket layer (tests, fixtures). The URL
- * check still runs first, so an injected fetch can never smuggle a
- * loopback or private destination past validation.
+ * `fetchImpl` replaces the socket layer (tests, fixtures only). The
+ * literal URL check still runs first, but a hostname fetched through an
+ * injected transport is resolved by that transport, not pinned here:
+ * it can still reach a private address by name, by rebinding, or by
+ * redirect. Production callers must omit it.
  */
 export async function postJsonPinned(
   rawUrl: string,

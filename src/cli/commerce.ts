@@ -143,14 +143,9 @@ async function main(): Promise<number> {
     sessionId: `cs_${new Date().toISOString().replace(/[-:.TZ]/g, '')}_${Math.random().toString(36).slice(2, 8)}`,
   });
 
+  // No injected fetch: the registry-supplied card URL is reached through
+  // the pinned transport (resolve, validate, pin), never a plain fetch.
   const deps: OrchestratorDeps = {
-    fetchImpl: (u: string) =>
-      fetch(u).then(r => ({
-        ok: r.ok,
-        status: r.status,
-        headers: { get: (n: string) => r.headers.get(n) },
-        arrayBuffer: () => r.arrayBuffer(),
-      })),
     facilitator,
     createPaymentPayload: async req => structuralPayload(req),
     discover: async (c, target) => {
