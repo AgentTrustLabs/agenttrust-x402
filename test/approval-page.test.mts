@@ -106,6 +106,80 @@ test('05. decision is an intent to the parent; the page never calls the decision
   ok(contextSrc.includes('requestHash: body.requestHash'), 'page stores the minted request hash');
 });
 
+
+function loadBridge() {
+  const els: Record<string, StubEl> = {};
+  const mkEl = (): StubEl => ({ textContent: '', title: '', hidden: false, disabled: false, addEventListener: () => {} });
+  const document = { getElementById: (id: string) => (els[id] ??= mkEl()) };
+  let handler: ((event: unknown) => Promise<void>) | null = null;
+  const posted: unknown[] = [];
+  const window = {
+    addEventListener: (_type: string, fn: (event: unknown) => Promise<void>) => { handler = fn; },
+    parent: { postMessage: (message: unknown) => { posted.push(message); } },
+  };
+  const fetchCalls: Array<{ url: string; init: { method?: string; body?: string } }> = [];
+  const fetch = async (url: string, init: { method?: string; body?: string }) => {
+    fetchCalls.push({ url, init });
+    return {
+      ok: true,
+      status: 200,
+      json: async () => ({
+        ok: true, requestId: 'req-1', sessionId: 'pairing-1', nonce: 'nonce-1',
+        approvalToken: 'token-1', requestHash: 'ab'.repeat(32), summary: SUMMARY,
+      }),
+    };
+  };
+  const ctx = vm.createContext({ document, window, console, fetch });
+  vm.runInContext(contextSrc, ctx);
+  const dispatch = async (origin: string) => {
+    if (!handler) throw new Error('message handler was not registered');
+    await handler({
+      origin,
+      data: {
+        type: 'embedded-wallet/sign-transaction/request',
+        requestId: 'req-1', sessionId: 'pairing-1', nonce: 'nonce-1', txJson: {},
+      },
+    });
+  };
+  return { dispatch, fetchCalls, posted };
+}
+
+test('06. allowed parent origins reach the request endpoint; unrelated origins are ignored', async () => {
+  for (const origin of [
+    'https://api.sabokun.my.id',
+    'https://wallet.sabokun.my.id',
+    'http://127.0.0.1:4518',
+    'http://localhost:4518',
+    'http://127.0.0.1:4517',
+    'http://localhost:4517',
+  ]) {
+    const bridge = loadBridge();
+    await bridge.dispatch(origin);
+    eq(bridge.fetchCalls.length, 1, `${origin} is accepted`);
+    eq(bridge.fetchCalls[0].url, 'api/agent-wallet/request', 'request path stays relative to the page');
+    eq(bridge.fetchCalls[0].init.method, 'POST', 'request method unchanged');
+    eq(JSON.parse(bridge.fetchCalls[0].init.body ?? '{}').origin, origin, 'parent origin forwarded for backend validation');
+  }
+  const bridge = loadBridge();
+  await bridge.dispatch('https://evil.example');
+  eq(bridge.fetchCalls.length, 0, 'unrelated origin never reaches the request endpoint');
+  eq(bridge.posted.length, 0, 'unrelated origin is rejected silently');
+});
+
+test('07. relative request path resolves under the canonical prefix and at a loopback root', () => {
+  eq(
+    new URL('api/agent-wallet/request', 'https://api.sabokun.my.id/agenttrust/agent-wallet.html').pathname,
+    '/agenttrust/api/agent-wallet/request',
+    'canonical prefix is preserved, not site root',
+  );
+  eq(
+    new URL('api/agent-wallet/request', 'http://127.0.0.1:4518/agent-wallet.html').pathname,
+    '/api/agent-wallet/request',
+    'loopback root mounting still resolves to the pairing endpoint',
+  );
+  notOk(contextSrc.includes("fetch('/api/agent-wallet/request'"), 'no absolute-root request fetch remains');
+});
+
 // ── runner ──────────────────────────────────────────────────────────────
 
 let failed = 0;
