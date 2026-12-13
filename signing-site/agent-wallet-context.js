@@ -45,6 +45,7 @@ const ALLOWED_ORIGINS = [
   'http://127.0.0.1:4517',
   'http://localhost:4517',
   'https://wallet.sabokun.my.id',
+  'https://api.sabokun.my.id',
 ];
 
 const statusEl = document.getElementById('status');
@@ -142,7 +143,7 @@ window.addEventListener('message', async (event) => {
   }
   setStatus('Checking the signing request…');
   try {
-    const res = await fetch('/api/agent-wallet/request', {
+    const res = await fetch('api/agent-wallet/request', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({

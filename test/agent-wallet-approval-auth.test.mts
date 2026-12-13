@@ -31,6 +31,8 @@ const OTHER = '3xRV448QMiTDyeAdiS9FfzZLWFUnKqTJZ2bx2aNd44zksrSxUK';
 const AGENT_ACCOUNT = '3whdieGHx43KKRwQYbC5pAUdmWZ61B7yreNRU9i36MtdCvajR8';
 const PAY_TO = '4EfgogKPXiP1PZpEE4YVZkU4KYFMyvtRKCQ8JEJLdhtaPdQuT5';
 const ORIGIN = 'http://127.0.0.1:4518';
+const CANONICAL_ORIGIN = 'https://api.sabokun.my.id';
+const WALLET_ORIGIN = 'https://wallet.sabokun.my.id';
 const PAIRING_ID = 'pairing-approval-1';
 
 function validTx() {
@@ -69,7 +71,7 @@ async function build() {
   const other = sessions.createSession({ walletAddress: OTHER, agentId: '1500', network: CAIP2, pairingId: 'pairing-other' });
   let signCalls = 0;
   const ctx = createEmbeddedWalletContext({
-    allowedOrigins: [ORIGIN],
+    allowedOrigins: [ORIGIN, CANONICAL_ORIGIN, WALLET_ORIGIN],
     sessionId: PAIRING_ID,
     walletId: 'wallet-1',
     expectedSender: AGENT_ACCOUNT,
@@ -335,6 +337,28 @@ test('06. skills, x402 access, and checkout capability routes require the bound 
     eq(s.checkoutCalls(), 0, 'checkout not mutated anonymously');
     eq((await s.api('/api/x402/cancel', { checkoutId: 'checkout-1' }, s.ownerToken)).status, 200, 'bound checkout cancel accepted');
     eq(s.checkoutCalls(), 1, 'checkout mutated once by bound session');
+  } finally { await s.close(); }
+});
+
+
+test('07. configured canonical and wallet origins mint requests; unrelated origin stays refused', async () => {
+  const s = await build();
+  try {
+    for (const [index, origin] of [CANONICAL_ORIGIN, WALLET_ORIGIN].entries()) {
+      const accepted = await s.api('/api/agent-wallet/request', {
+        origin, requestId: `req-origin-${index}`, sessionId: PAIRING_ID,
+        nonce: `nonce-origin-${index}`, txJson: validTx(),
+      });
+      eq(accepted.status, 200, `${origin} accepted when configured`);
+      ok(/^[0-9a-f]{64}$/.test(accepted.json.requestHash ?? ''), 'request hash returned');
+    }
+    const refused = await s.api('/api/agent-wallet/request', {
+      origin: 'https://evil.example', requestId: 'req-origin-x', sessionId: PAIRING_ID,
+      nonce: 'nonce-origin-x', txJson: validTx(),
+    });
+    eq(refused.status, 422, 'unrelated origin refused');
+    eq(refused.json.error, 'origin_not_allowed', 'unrelated origin reason');
+    eq(s.signCalls(), 0, 'origin checks never sign');
   } finally { await s.close(); }
 });
 
