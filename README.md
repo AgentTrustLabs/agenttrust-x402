@@ -135,8 +135,8 @@ npm run build          # tsc — emits dist/  (type-check only: npm run typechec
 npm test               # pretest builds, then runs all suites
 ```
 
-The repository contains **231 test suites** (`test/*.test.*`); CI on the current main
-build passes all 231. `npm test` builds first (`pretest`), so `npm ci && npm test` works
+The repository contains **232 test suites** (`test/*.test.*`); CI on the current main
+build passes all 232. `npm test` builds first (`pretest`), so `npm ci && npm test` works
 from a clean checkout — subject to the live-registry caveat above.
 
 Verify the toolchain:
@@ -273,7 +273,7 @@ services/
   facilitator/  self-hosted x402 facilitator (Testnet)
 web/          web app + landing page (build.mjs emits dist/)
 scripts/      server launchers, runtime, demo and verification scripts
-test/         231 suites (mostly offline; see the live-registry caveat)
+test/         232 suites (mostly offline; see the live-registry caveat)
 docs/         architecture, configuration, integration, discovery, demos
 ```
 

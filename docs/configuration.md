@@ -49,7 +49,7 @@ rather than substituting a silent default.
 | `AGENTTRUST_RUNTIME_ENROLMENT` | unset | Optional operator-issued enrolment proof for first runtime registration (`POST /api/runtime/register`), presented by the runtime in the `X-AgentTrust-Enrolment` header and compared by hash in constant time. Env-only: never logged and never passed in argv. When unset or blank, first runtime registration cannot succeed (fail closed); heartbeats use per-runtime credentials, never this token. |
 | `AGENTTRUST_MAX_SINGLE_PAYMENT_MICRO_CCD` | `1` | Single-payment ceiling in microCCD: no single payment above this amount is authorized, and no per-transaction grant cap above it is accepted. Must be a positive integer string; a malformed value refuses startup. The default challenge amount (`AGENTTRUST_X402_AMOUNT`, `500`) exceeds the default ceiling, so that challenge is refused until one of the two is set deliberately. |
 | `AGENTTRUST_AGENT_WALLET_ALLOWED_ORIGINS` | loopback origins for the pairing port | Comma-separated origins allowed to ask the embedded-wallet contexts to sign. When unset, `http://127.0.0.1:<port>` and `http://localhost:<port>` are allowed. |
-| `AGENTTRUST_OWNER_PRIMARY_ACCOUNT` | unset | Owner primary account shown by the page and used as the expected operator grantor. Display/role value only — authorization always uses the pairing record's wallet address. When unset, `/api/config` reports no owner (null, fail closed) instead of a static default. |
+| `AGENTTRUST_OWNER_PRIMARY_ACCOUNT` | unset | Owner primary account shown by the page and used as the expected operator grantor. Not display only: when set to a non-blank value, the pairing launcher also passes it as `ownerAuthorizationAllowedOwner`, so only that account may hold an owner authorization grant (any other wallet is refused with `owner_account_mismatch`). When unset or blank, `/api/config` reports no owner (null, fail closed) instead of a static default, and the owner-authorization allowed owner falls back to the default agent's known owner, if any. |
 | `AGENTTRUST_VAULT_DIR` | `<repo>/agent-vault` | Encrypted Operator Vault root (mode 0700). Never a shared or world-readable directory. |
 | `AGENTTRUST_VAULT_IDLE_TTL_SECONDS` | `900` | Lock the vault after this many seconds without unlock, staging, sealing, or signing use. `0` or negative disables the idle lock; shutdown still locks. A non-numeric value falls back to `900`. |
 | `AGENTTRUST_VAULT_PASSPHRASE` | not read | The pairing launcher never reads this variable: a value present in its environment is deleted unseen at startup and never unlocks anything. The vault always starts locked; the operator unlocks after startup from the hidden terminal prompt or `POST /api/vault/unlock`, which requires a live owner-paired bearer session matching the configured operator (when no operator is configured, any live paired session is the gate). Loopback reachability alone is not access control. |
@@ -59,6 +59,52 @@ rather than substituting a silent default.
 | `AGENTTRUST_X402_AMOUNT` | `500` | Payment amount in microCCD (pairing-server default). Note: the payment path enforces a 1 microCCD single-payment ceiling, so a challenge at the 500 default is refused until the ceiling is raised or the amount lowered (operator decision). |
 | `AGENTTRUST_X402_RESOURCE` | `https://example.com/protected` | Protected resource URL. |
 | `AGENTTRUST_X402_MOCK_CHAIN` | unset | Set to `1` to use a mock chain verifier (testing only). |
+
+### A2A server (`scripts/a2a-server.mts`)
+
+The A2A launcher serves one provider agent over loopback HTTP and never
+signs or holds keys. Several variables below are also read by the pairing
+and resource servers, but with different defaults there — the values in
+this table are the A2A launcher's own. Where a flag and a variable both
+exist, the flag wins. A missing or unreachable facilitator does not abort
+startup: free skills keep working and paid skills are disabled. There is
+no A2A unit under `deploy/systemd/`; the operator supplies this
+environment to the launcher process directly.
+
+| Variable | Default | Description |
+|---|---|---|
+| `AGENTTRUST_STATE_DB` | required — no default | SQLite state DB file for the durable A2A task store and the policy backend (the `--state-db` flag wins). Missing or blank refuses startup; no database is created in a repo location by default. If the named file does not exist it is created empty and a warning is logged — check the path before serving if it was meant to hold live state. Unlike the pairing server, there is no `<repo>/pairing-permissions.db` fallback. |
+| `AGENTTRUST_WALLET_DB` | required — no default | SQLite wallet DB file (the `--wallet-db` flag wins). Missing or blank refuses startup. If the named file does not exist it is created empty and a warning is logged. Paid skills are offered only when a wallet record exists in this DB for the registry-resolved owner; a lookup miss disables paid skills (fail-closed) and is never retried under a different owner. Unlike the pairing server, there is no `<repo>/wallets.db` fallback. |
+| `AGENTTRUST_FACILITATOR_URL` | required — no default | Facilitator base URL (the `--facilitator-url` flag wins). Missing, malformed, non-`http:`/`https:`, credential-bearing, query/fragment-bearing, or non-root-path values refuse startup. Unlike the resource server, there is no `http://127.0.0.1:8787` default. A URL on port `8787` (the production facilitator port) is accepted only when `AGENTTRUST_ENV` is explicitly `local` or `production`; staging and undeclared environments are refused on that port. |
+| `AGENTTRUST_ENV` | unset | Declared deployment environment (the `--environment` flag wins): `local`, `staging`, or `production`, case-insensitive with surrounding whitespace ignored; any other value refuses startup. It gates the facilitator port above: staging must declare `AGENTTRUST_ENV=staging` and name its own facilitator (for example `http://127.0.0.1:8788`), while `production` only labels the deployment environment for that gate — the system remains Concordium Testnet only and production deployment has not been authorized. |
+| `AGENTTRUST_ATTRIBUTION_TOKEN` | unset | Dedicated facilitator attribution token (secret; the `--attribution-token` flag wins, then this variable, then `AGENTTRUST_FACILITATOR_ATTRIBUTION_TOKEN`). Sent as a bearer token only on POST `/settle`, and only when the settle carries agent/wallet attribution. Without it, payments still settle but stay unattributed. Never logged. |
+| `AGENTTRUST_FACILITATOR_ATTRIBUTION_TOKEN` | unset | Fallback name for the same dedicated attribution token, read only when neither `--attribution-token` nor `AGENTTRUST_ATTRIBUTION_TOKEN` is set. Same handling as above. |
+| `AGENTTRUST_FACILITATOR_SETTLE_TOKEN` | unset | Bearer token for the facilitator's gated POST `/verify` and POST `/settle` (secret, env-only — there is no flag). For the facilitator client, surrounding whitespace is trimmed and a blank value (empty or whitespace-only) counts as unset, so no bearer is sent. The startup acceptance check is different: it reads the raw environment value, runs whenever the raw value is non-empty and the attribution token is `undefined`, and verifies that raw, untrimmed value with an empty-body POST `/verify`, exiting if the facilitator does not accept it — so a whitespace-only value still triggers the check (and can exit startup) even though the client treats it as unset. An attribution token set to the empty string (`""`) counts as configured for this check and skips it, even though no attribution bearer is sent. Optional at startup, but a token-gated facilitator rejects verify/settle without it, so paid skills fail closed. Never logged. |
+| `AGENTTRUST_NODE_HOST` | `https://grpc.testnet.concordium.com` when unset | Concordium Testnet node host for independent on-chain settlement verification. When unset, the default is `https://grpc.testnet.concordium.com` and TLS is on. An explicitly set bare host (no scheme) is used as-is with plaintext (no TLS). An `https://` prefix is stripped for the gRPC host and selects TLS. An `http://` prefix is likewise stripped, leaving the bare host, and the connection is plaintext (no TLS). |
+| `AGENTTRUST_NODE_PORT` | `20000` | Concordium node gRPC port for the chain verifier. The launcher converts it with `Number(...)` and does not range-check it, so set a valid numeric port. |
+| `AGENTTRUST_REGISTRY_URL` | `https://agent-registry-mcp.concordium.com/mcp` | Registry MCP URL used to resolve the provider agent's owner (env-only, no flag). |
+| `AGENTTRUST_OWNER_PRIMARY_ACCOUNT` | unset | Operator-configured owner fallback (env-only, no flag). Used only when `--owner` is not given and the registry owner cannot be resolved; startup then logs a loud warning that the value is not registry-verified. With `--owner` there is no fallback: a registry mismatch or an unreachable registry refuses startup. With neither a resolvable registry owner nor this variable, startup refuses. This differs from the pairing server, where the same variable is shown as the owner / expected operator grantor and, when set, also gates owner authorization as `ownerAuthorizationAllowedOwner` — it is not a display-only value there. |
+| `AGENTTRUST_X402_PAY_TO` | unset | Explicit paid-skill recipient (the `--pay-to` flag wins). Optional for startup: when unset or blank, paid skills are disabled and free skills still work; it is never taken from the wallet record or a hardcoded default. When a wallet record exists for the resolved owner and a recipient is configured, it must be the agreed provider recipient (`4dWn8miA4PB7qE7mQpAPtG71JNWz5BBsNJPuq98znRF5evZg4d`) or startup refuses. Unlike the pairing server, a missing value does not refuse startup. |
+| `AGENTTRUST_A2A_TASK_TOKEN` | unset | Bearer token gating the task API — the JSON-RPC task methods and `GET /api/a2a/tasks*` (secret; the `--task-token` flag wins). When neither is set, a random token is generated for the process and only an 8-character fingerprint is logged, so no client can use the task API until the server is restarted with an explicit token. Set the same value on the server and on every task client (`scripts/a2a-e2e-driver.mts` reads this same variable); the Agent Card stays public. Never logged in full. |
+| `AGENTTRUST_A2A_POLICY_ALLOW_SKILLS` | unset | Comma-separated skill ids to allow for this provider (env-only, no flag), for example `reverse_text`. Each non-blank entry is trimmed and seeded at startup as an active `payment.authorize` allow policy for the resolved owner, agent, and network in the state DB. Without a seeded or otherwise configured policy, paid execution is denied (fail-closed). Entries are not checked against the known skill list, so an id must match the skill id exactly to take effect. |
+
+Flag-only launcher settings (no environment variable): `--agent-id` is
+required with no default agent; `--host` defaults to `127.0.0.1` and a
+non-loopback host is refused; `--port` defaults to `4020` (`0` binds an
+ephemeral port); `--network` defaults to the Concordium Testnet CAIP-2
+(`ccd:4221332d34e1694168c2a0c0b3fd0f27`) and any other network refuses
+startup; `--owner` names the expected owner and is verified against the
+registry (see `AGENTTRUST_OWNER_PRIMARY_ACCOUNT` above); `--fee-payer`
+overrides the sponsor address and must be a valid Concordium account.
+A mismatch with the facilitator's announced sponsor refuses startup
+only when `/supported` returns a usable response that announces a
+`feePayer` different from the override — mere reachability is not
+enough: if the facilitator is unreachable, or `/supported` is not
+usable, or it announces no `feePayer`, the mismatch check does not run
+and the override stands. Without an override, the sponsor is read from
+that usable announcement and is never invented; without an override
+and with no usable announcement there is no sponsor and paid skills
+stay disabled.
 
 ### x402 resource server (`scripts/x402-resource-server.mts`)
 
