@@ -10,7 +10,8 @@
  * into a `storage_unavailable` result and never falls back to in-memory state.
  */
 
-import { DatabaseSync } from 'node:sqlite';
+import type { DatabaseSync } from 'node:sqlite';
+import { openSharedDatabase } from '../core/sharedDatabase.js';
 
 export type WalletStatus = 'provisioned' | 'awaiting_funding' | 'active' | 'paused' | 'revoked' | 'recovery_required';
 export type FundingStatus = 'unknown' | 'unfunded' | 'funded';
@@ -176,7 +177,7 @@ export interface WalletStoreOptions {
 export class WalletStore {
   private readonly db: DatabaseSync;
   constructor(opts: WalletStoreOptions) {
-    this.db = new DatabaseSync(opts.path);
+    this.db = openSharedDatabase(opts.path);
     this.db.exec(SCHEMA);
     migrateAgentWallets(this.db);
   }

@@ -39,7 +39,8 @@
  * temporary file and never touch a production database.
  */
 
-import { DatabaseSync } from 'node:sqlite';
+import type { DatabaseSync } from 'node:sqlite';
+import { openSharedDatabase } from '../core/sharedDatabase.js';
 
 /** Current schema version. Bump when a new migration is appended. */
 export const STATE_SCHEMA_VERSION = 7;
@@ -463,7 +464,7 @@ const MIGRATIONS: string[] = [MIGRATION_V1, MIGRATION_V2, MIGRATION_V3, MIGRATIO
  * migration failure (the failed migration is rolled back).
  */
 export function openStateDb(path: string): DatabaseSync {
-  const db = new DatabaseSync(path);
+  const db = openSharedDatabase(path);
   try {
     db.exec('PRAGMA journal_mode = WAL');
     db.exec('PRAGMA synchronous = FULL');
