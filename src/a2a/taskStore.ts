@@ -23,7 +23,8 @@
  * rejected, invalid, or unsettled).
  */
 
-import { DatabaseSync, type SQLInputValue } from 'node:sqlite';
+import type { DatabaseSync, SQLInputValue } from 'node:sqlite';
+import { openSharedDatabase } from '../core/sharedDatabase.js';
 import type { Task, TaskState } from './types.js';
 
 export type A2APaymentStatus = 'not_required' | 'required' | 'submitted' | 'settled' | 'failed';
@@ -137,7 +138,7 @@ export class A2ATaskStore {
   private readonly db: DatabaseSync;
 
   constructor(opts: A2ATaskStoreOptions) {
-    this.db = new DatabaseSync(opts.path);
+    this.db = openSharedDatabase(opts.path);
     // Multi-process access: the pairing server mounts this same store (on
     // the same state DB file) while the A2A server writes to it, so the
     // two processes may both hold the file open. Mirror the pairing
